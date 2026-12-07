@@ -557,15 +557,7 @@ const TOUCH_VOICE = {
     grab: ['呀，突然被拎起来了…', '唔…要抱我去哪儿呀'],
     drop: ['放、放我下来啦', '嗯…这里还行，就这么待着吧'],
     throw: ['哇啊——别扔我！', '要、要飞出去了——！'],
-    crash: ['呜…撞到了啦', '头好晕…下次轻一点嘛'],
-    /* 0.98.53-rc.6：补齐 canonical 细粒度部位反应短语 */
-    face: ['别捏我的脸啦，会变形的', '唔…脸颊被戳到啦'],
-    shoulder: ['嗯？拍我肩膀有事吗', '肩、肩膀有点痒'],
-    palm: ['要牵手吗……那就一下下哦', '别光顾着玩我的手啦'],
-    thigh: ['哇、别随便碰大腿啦！', '那里很敏感的，快拿开'],
-    calf: ['唔，小腿被戳到了…有点痒', '别踢我小腿啦'],
-    foot: ['脚、脚不许乱摸！超怕痒的！', '呜哇！别挠脚心！'],
-    private_area: ['喂！你在摸哪里啊！快住手！', '绝对不行！再这样真的生气了！']
+    crash: ['呜…撞到了啦', '头好晕…下次轻一点嘛']
   },
   ja: {
     head: ['ん…頭を撫でないで〜髪が乱れちゃう', 'えっ？頭なら…まあ今回だけ許してあげる', 'うぅ…頭がぐしゃぐしゃになっちゃう'],
@@ -577,14 +569,7 @@ const TOUCH_VOICE = {
     grab: ['わっ、急に持ち上げないで〜！', 'え、どこに連れて行くの…？'],
     drop: ['お、おろしてよ〜', 'うん…ここならいいかな'],
     throw: ['わああっ、投げないでー！', '飛、飛んでいっちゃうー！'],
-    crash: ['うぅ…ぶつかっちゃった', '頭がくらくらする…次は優しくしてね'],
-    face: ['ほっぺ引っ張らないでよ〜', 'んっ…顔つついてどうしたの？'],
-    shoulder: ['ん？肩をトントンして、どうしたの？', 'わっ、急に肩に触らないで'],
-    palm: ['手、繋ぎたいの？ちょっとだけだよ', '手ばっかりいじらないでよ〜'],
-    thigh: ['ひゃっ！太ももはダメだってば！', 'そこは敏感なんだから、やめて！'],
-    calf: ['んっ、すねをつつかないで…くすぐったい', '足元いじらないでよ〜'],
-    foot: ['あし！足はくすぐったいからダメー！', 'うわっ、こちょこちょ禁止！'],
-    private_area: ['ちょっと！どこ触ってるの！やめて！', '本気で怒るからね！']
+    crash: ['うぅ…ぶつかっちゃった', '頭がくらくらする…次は優しくしてね']
   },
   en: {
     head: ['Hey, stop ruffling my hair!', 'Hmm? Okay, just this once...', 'Ah, you are messing up my hair!'],
@@ -596,14 +581,7 @@ const TOUCH_VOICE = {
     grab: ['Whoa, warn me before you pick me up!', 'H-hey, where are we going?'],
     drop: ['P-put me down already~', 'Hmm, this spot is fine I guess'],
     throw: ['Waaah, do not throw me!', 'I-I am flying——!'],
-    crash: ['Oof… I hit something', 'My head is spinning… be gentler next time'],
-    face: ['Hey, stop poking my cheek!', 'My face is going to squish if you keep doing that!'],
-    shoulder: ['Hmm? Need something, tapping my shoulder?', 'Whoa, that startled me!'],
-    palm: ['Hold hands? Well... just for a moment.', 'Stop playing with my fingers~'],
-    thigh: ['Hey! Watch where you touch on my leg!', 'T-that spot is sensitive, stop it!'],
-    calf: ['Ack, poking my shin tickles!', 'Leave my legs alone~'],
-    foot: ['N-not my feet! I am super ticklish!', 'Hey! No tickling!'],
-    private_area: ['Hey!! Watch where your hands go!', 'Stop that right now, seriously!']
+    crash: ['Oof… I hit something', 'My head is spinning… be gentler next time']
   }
 }
 let touchLang = 'zh'
@@ -624,17 +602,13 @@ function reactNow (part) {
   }
   return false // quiet：当场不出声，主进程会记着等下次开口
 }
-let lastTouchVoiceAt = 0
-function speakTouch (part, categoryKey) {
+function speakTouch (part) {
   if (!petHosted) return // 触摸反应语只由角色所在屏播报（否则两块屏各合成一次 = 双声道）
-  if (!reactNow(categoryKey || part)) return // 回应模式：安静/未勾选的类别，只演动作不出声
+  if (!reactNow(part)) return // 回应模式：安静/未勾选的类别，只演动作不出声
   if (isQuiet()) return // pet_quiet 期间不出声（触摸反馈只有动作）
-  const now = Date.now()
-  if (now - lastTouchVoiceAt < 1200) return // 轻节流：连点不反复打断重发 TTS（感知与动作仍保留）
   const set = TOUCH_VOICE[touchLang] || TOUCH_VOICE.zh
-  const lines = set[part] || (categoryKey && set[categoryKey]) || set.body // 优先 canonical 专属语，其次兼容键，最后 body 兜底
+  const lines = set[part] || set.body // 新部位没有专属语音 → body 兜底（B04：有反馈不吞事件）
   if (!lines || !window.aura || !window.aura.petSpeak) return
-  lastTouchVoiceAt = now
   const text = lines[Math.floor(Math.random() * lines.length)]
   cancelSpeechPlayback()
   const my = readSeq
@@ -2577,83 +2551,57 @@ async function showSpine (v) {
       } catch (e) { console.warn('[pet-ov] 薄纱扫描失败:', e.message) }
     }
     const _v = GL.Vector3 ? new GL.Vector3() : null
-    function isCanvasFlippedX (el) {
-      if (!el) return false
-      const inlineTf = (el.style && el.style.transform) || ''
-      if (/scaleX\(\s*-1\s*\)/i.test(inlineTf)) return true
-      try {
-        const tf = typeof getComputedStyle === 'function' ? getComputedStyle(el).transform : ''
-        if (tf && tf !== 'none') {
-          const m = tf.match(/^matrix\(([^,]+),/)
-          if (m && Number(m[1]) < 0) return true
-        }
-      } catch {}
-      return false
-    }
     function screenToSkeletonWorld (cssX, cssY) {
-      const target = canvas || stage
-      if (!target) return null
-      const r = target.getBoundingClientRect()
+      if (!stage) return null
+      const r = stage.getBoundingClientRect()
       if (!r.width || !r.height) return null
       // cssX/cssY 是窗口内坐标（触摸点击的 clientX/Y）；gaze 传全局光标前需先减 window.screenX/Y。
-      // 必须使用真实绘制画布 canvas 的 rect（含 videoHeadroom 纵向偏移）+ DPR 物理像素比 + scaleX(-1) 翻转。
+      // 正交相机：世界 delta = 屏幕 delta * zoom，骨架 y 向上需翻转屏幕 y。
+      // 画布中心的世界坐标 = 相机位置（锁定时对准包围盒中心并绘制在画布中心）
       const zoom = (cam && cam.zoom) || 1
+      const cx = r.left + r.width / 2
+      const cy = r.top + r.height / 2
       const px = cam && cam.position ? cam.position.x : 0
       const py = cam && cam.position ? cam.position.y : 0
-      const cw = (canvas && canvas.width) || r.width
-      const ch = (canvas && canvas.height) || r.height
-      const flipX = isCanvasFlippedX(canvas)
-      const Parts = window.RyzaSpineParts
-      let world = null
-      if (Parts && typeof Parts.screenToWorld === 'function') {
-        world = Parts.screenToWorld({ cssX, cssY, rect: r, canvasWidth: cw, canvasHeight: ch, camX: px, camY: py, zoom, flipX })
-      } else {
-        const cx = r.left + r.width / 2
-        const cy = r.top + r.height / 2
-        const dxPx = (flipX ? -(cssX - cx) : (cssX - cx)) * (cw / r.width)
-        const dyPx = (cssY - cy) * (ch / r.height)
-        world = { x: px + dxPx * zoom, y: py - dyPx * zoom, z: 0 }
-      }
-      if (!world) return null
-      if (_v) { _v.x = world.x; _v.y = world.y; _v.z = 0; return _v }
-      return world
+      if (_v) { _v.x = px + (cssX - cx) * zoom; _v.y = py - (cssY - cy) * zoom; _v.z = 0; return _v }
+      return { x: px + (cssX - cx) * zoom, y: py - (cssY - cy) * zoom, z: 0 }
     }
     /* 0.94.0 B 任务书 §5.2：开发者命中叠层（debugHitOverlay 时把区域轮廓与最近命中
-     * 画在 2D 画布上；生产默认关）。直接使用物理画布像素坐标系，与 screenToSkeletonWorld 严格互逆。 */
+     * 画在 2D 画布上；生产默认关）。骨架→css 与 screenToSkeletonWorld 互逆，同一相机。 */
     function drawHitOverlayFx () {
       if (!lastHitFx || Date.now() - lastHitFx.at > 4000) return
       const zoom = (cam && cam.zoom) || 1
-      const cw = canvas.width || 1
-      const ch = canvas.height || 1
+      const r = stage.getBoundingClientRect()
+      const cx = r.left + r.width / 2
+      const cy = r.top + r.height / 2
       const px = cam && cam.position ? cam.position.x : 0
       const py = cam && cam.position ? cam.position.y : 0
-      const Parts = window.RyzaSpineParts
-      const toCanvas = (wx, wy) => (Parts && typeof Parts.worldToCanvas === 'function')
-        ? Parts.worldToCanvas({ wx, wy, canvasWidth: cw, canvasHeight: ch, camX: px, camY: py, zoom })
-        : { x: cw / 2 + (wx - px) / zoom, y: ch / 2 - (wy - py) / zoom }
+      const toCss = (wx, wy) => ({ x: cx + (wx - px) / zoom, y: cy - (wy - py) / zoom })
+      const dpr = window.devicePixelRatio || 1
       ctx2d.save()
-      ctx2d.lineWidth = Math.max(1.2, window.devicePixelRatio || 1)
+      ctx2d.scale(dpr, dpr)
+      ctx2d.lineWidth = 1.2
       ctx2d.strokeStyle = 'rgba(0,255,204,0.85)'
-      ctx2d.font = Math.round(11 * (window.devicePixelRatio || 1)) + 'px sans-serif'
+      ctx2d.font = '11px sans-serif'
       ctx2d.fillStyle = 'rgba(0,255,204,0.95)'
       for (const reg of lastHitFx.regions) {
         if (reg.poly) {
           ctx2d.beginPath()
           for (let i = 0; i < reg.poly.length; i += 2) {
-            const p = toCanvas(reg.poly[i], reg.poly[i + 1])
+            const p = toCss(reg.poly[i], reg.poly[i + 1])
             i ? ctx2d.lineTo(p.x, p.y) : ctx2d.moveTo(p.x, p.y)
           }
           ctx2d.closePath(); ctx2d.stroke()
         } else if (reg.circle) {
-          const c = toCanvas(reg.circle.cx, reg.circle.cy)
+          const c = toCss(reg.circle.cx, reg.circle.cy)
           ctx2d.beginPath(); ctx2d.arc(c.x, c.y, reg.circle.r / zoom, 0, Math.PI * 2); ctx2d.stroke()
         }
       }
       // 最近命中：名字打在命中点旁（tap 的 css 坐标没存，用区域标记 bone/质心代替）
       const h = lastHitFx.hit
       let ax = null, ay = null
-      if (h.circle) { const c = toCanvas(h.circle.cx, h.circle.cy); ax = c.x; ay = c.y }
-      else if (h.poly) { let sx = 0, sy = 0, n = 0; for (let i = 0; i < h.poly.length; i += 2) { sx += h.poly[i]; sy += h.poly[i + 1]; n++ } const c = toCanvas(sx / n, sy / n); ax = c.x; ay = c.y }
+      if (h.circle) { const c = toCss(h.circle.cx, h.circle.cy); ax = c.x; ay = c.y }
+      else if (h.poly) { let sx = 0, sy = 0, n = 0; for (let i = 0; i < h.poly.length; i += 2) { sx += h.poly[i]; sy += h.poly[i + 1]; n++ } const c = toCss(sx / n, sy / n); ax = c.x; ay = c.y }
       if (ax != null) {
         ctx2d.fillStyle = 'rgba(255,225,77,0.95)'
         ctx2d.fillText('hit: ' + h.part + (h.side && h.side !== 'unknown' ? ':' + h.side : '') + ' (' + h.source + ')', ax + 6, ay - 6)
@@ -2942,9 +2890,9 @@ async function showSpine (v) {
         // dispatcher as pet:cmd so limb reactions honor their own track and
         // temporarily yield the persistent leg layer instead of losing intent.
         playTouchMotion(hit.part, hit.side)
-        // ③ 触摸语音反馈（优先 canonical 部位短语，类别/兜底按 legacyKeyOf 对齐；不打断感知）
+        // ③ 触摸语音反馈（canonical 无专属语音时 body 兜底；不打断感知）
         const lk = legacyKeyOf(hit.part, hit.side)
-        speakTouch(hit.part, lk)
+        speakTouch(lk)
       } catch (e) { console.warn('[pet-ov] 触摸反应失败:', e.message) }
     }
     spineLoadGen++ // 骨架重载 = 新代次（在途触摸事件的 poseGen 立刻过期）
