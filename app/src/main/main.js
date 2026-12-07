@@ -15,6 +15,9 @@ const fs = require('node:fs')
 const { pathToFileURL } = require('node:url')
 
 const datadir = require('./datadir')
+const smokeIsolation = require('./smokeIsolation')
+const smokeBoot = datadir.applySmokeIsolation({ app, argv: process.argv, env: process.env })
+if (smokeBoot.enabled) smokeIsolation.installNetworkGuard(smokeBoot)
 // 数据目录必须在任何模块读 userData 之前定下来（单实例锁、session、日志都以它为基准）。
 // 便携版 → <程序目录>/data；否则用指针文件记录的目录；都没有就默认 %APPDATA%。
 datadir.applyRoot({ app, log: (m) => { try { require('./logger').log(m) } catch {} } })
@@ -810,11 +813,19 @@ app.whenReady().then(async () => {
   log('[boot] build-info ' + buildInfo.formatBanner())
   // 数据目录继承：换过目录/丢了数据时，当前目录是空的但附近有旧数据 → 先问主人
   // 除「新建空数据」外都会 app.relaunch()，所以这里的 return 就是让本轮直接结束
+  let ensureDataResult = null
   if (!CAPTURE) {
     try {
       const dd = await datadir.ensureData({ app, dialog, log })
+      ensureDataResult = dd
       if (dd.restarted) return
-    } catch (e) { log('[datadir] 继承询问异常: ' + (e && e.message)) }
+    } catch (e) {
+      if (e && e.fatalSmokeIsolation) {
+        process.exit(1)
+        return
+      }
+      log('[datadir] 继承询问异常: ' + (e && e.message))
+    }
   }
   // 常驻透明桌面层依赖持续合成上屏：阻止系统/Chromium 出于节能挂起渲染
   try {
@@ -846,6 +857,32 @@ app.whenReady().then(async () => {
     if (ct) headers.set('content-type', ct)
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
   })
+
+  if (smokeBoot.enabled) {
+    companion.registerIpc()
+    let assistantInitOk = false
+    try {
+      await assistant.init({
+        logDir: path.join(app.getPath('userData'), 'logs'),
+        dataRoot: app.getPath('userData'),
+        bcast: () => {}
+      })
+      assistantInitOk = true
+    } catch (e) {
+      log('[smoke] assistant.init 异常: ' + (e && e.message))
+    }
+    await smokeIsolation.runSmokeBootCheck({
+      app,
+      BrowserWindow,
+      datadir,
+      buildInfo,
+      store,
+      ensureDataResult,
+      assistantInitOk,
+      log
+    })
+    return
+  }
 
   if (CAPTURE) return runCaptureMinimal()
 
