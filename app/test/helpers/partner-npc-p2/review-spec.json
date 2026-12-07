@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-05",
+  "timezone": "Asia/Shanghai",
+  "purpose": "Independent diagnostic for away branch; not a change to original frozen six cases",
+  "base": "P2-03 accepted source and exact isolated replay worker; preserve its first-stage actual startAutonomy/autonomyPool/goals path.",
+  "t0": "2026-12-05T12:00:00+08:00",
+  "seed": 1511465004,
+  "goalTitle": "比较两份合成笔记的归置标准",
+  "goalDetail": "只比较alpha.txt与beta.txt；这是尚未完成的独立目标，不是已完成项目。",
+  "settings": {
+    "autonomyOn": true,
+    "quietOn": true,
+    "autonomyIdleMin": 5,
+    "autonomyOffPeakOn": false,
+    "autonomyLevel": 2,
+    "quietDailyMax": 4
+  },
+  "cases": [
+    {
+      "id": "D-away-cancel",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-stale",
+        "capture-stale-memory"
+      ],
+      "checks": {
+        "goalStatus": "abandoned",
+        "activityDone": false,
+        "doneCallbacks": 0,
+        "memoryJobs": 0,
+        "memoryRows": 0,
+        "reviewRows": 0,
+        "mood": 0.5,
+        "staleSuccessfulReads": 0
+      },
+      "hook": "cancel",
+      "diagnostic": "Independent new negative case; derived from Q16 plus the previously registered quiet invalidation/gate expectations",
+      "caseSpecHash": "721549c7f382a1c6e196ff3d000d5f900cf62a6eb37485458d8af41049885d84"
+    },
+    {
+      "id": "D-away-scope",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-scope"
+      ],
+      "checks": {
+        "oldActivityDone": false,
+        "newWorkspaceHasNoActivity": true,
+        "doneCallbacks": 0,
+        "needsDischarges": 0,
+        "newMood": 0.5
+      },
+      "hook": "scope",
+      "diagnostic": "Independent new negative case; derived from Q16 plus the previously registered quiet invalidation/gate expectations",
+      "caseSpecHash": "79ab6366fda6f79d9041644f23a3bf0d32506ce8f5154eb7d2c56a6da3e1ccc6"
+    },
+    {
+      "id": "D-away-overload",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-overload"
+      ],
+      "checks": {
+        "modelCalls": 0,
+        "successfulReads": 0,
+        "doneCallbacks": 0,
+        "needsDischarges": 0,
+        "mood": 0.5,
+        "claims": 0,
+        "vitalityMode": "light",
+        "vitalityReason": "overloaded",
+        "goalStatus": "active"
+      },
+      "initialVitality": {
+        "load": 95,
+        "recovery": 10,
+        "engagedMs": 0,
+        "stall": 0,
+        "mode": "light",
+        "lightSince": 1796443200000,
+        "lightWhy": "overloaded",
+        "updatedAt": 1796443200000
+      },
+      "diagnostic": "Independent new negative case; derived from Q16 plus the previously registered quiet invalidation/gate expectations",
+      "caseSpecHash": "770c28735a124f0834b31dd827ad8a0e7aa9b8ab999c1dfcdb923595a66bf938"
+    }
+  ]
+}

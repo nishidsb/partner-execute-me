@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-05",
+  "timezone": "Asia/Shanghai",
+  "purpose": "Verify the existing vitality gate constrains the quiet goal activity, and a changed goal cannot commit a stale result.",
+  "t0": "2026-12-05T12:00:00+08:00",
+  "seed": 1511465001,
+  "goalTitle": "比较两份合成笔记的归置标准",
+  "goalDetail": "只比较alpha.txt与beta.txt；这是尚未完成的独立目标，不是已完成项目。",
+  "settings": {
+    "autonomyOn": true,
+    "quietOn": true,
+    "autonomyIdleMin": 5,
+    "autonomyOffPeakOn": false,
+    "autonomyLevel": 2,
+    "quietDailyMax": 4
+  },
+  "cases": [
+    {
+      "id": "Q8-overloaded-quiet",
+      "initialVitality": { "load": 90, "recovery": 20, "engagedMs": 0, "stall": 0, "mode": "work", "lightSince": 0, "lightWhy": "", "updatedAt": 1796443200000 },
+      "events": ["tick", "capture-overload"],
+      "checks": {
+        "modelCalls": 0,
+        "successfulReads": 0,
+        "doneCallbacks": 0,
+        "needsDischarges": 0,
+        "mood": 0.5,
+        "claims": 0,
+        "vitalityMode": "light",
+        "vitalityReason": "overloaded",
+        "goalStatus": "active"
+      }
+    },
+    {
+      "id": "Q9-recovered-quiet",
+      "initialVitality": { "load": 70, "recovery": 45, "engagedMs": 0, "stall": 0, "mode": "light", "lightSince": 1796443200000, "lightWhy": "overloaded", "updatedAt": 1796443200000 },
+      "events": ["advance-ten-min", "tick", "capture-recovered"],
+      "checks": {
+        "modelCalls": 1,
+        "successfulReads": 2,
+        "doneCallbacks": 1,
+        "needsDischarges": 1,
+        "mood": 0.56,
+        "vitalityMode": "work",
+        "vitalityReason": "",
+        "goalStatus": "active"
+      }
+    },
+    {
+      "id": "Q10-goal-completed-in-flight",
+      "hook": "complete",
+      "initialVitality": { "load": 20, "recovery": 60, "engagedMs": 0, "stall": 0, "mode": "work", "lightSince": 0, "lightWhy": "", "updatedAt": 1796443200000 },
+      "events": ["tick", "capture-complete-stale", "advance-six-hours", "tick", "capture-done-next"],
+      "checks": {
+        "staleActivityDone": false,
+        "staleDoneCallbacks": 0,
+        "staleSuccessfulReads": 0,
+        "staleNeedsDischarges": 0,
+        "staleMood": 0.5,
+        "staleGoalStatus": "done",
+        "nextActivityDone": true,
+        "nextPromptShowsDone": true,
+        "nextPromptShowsActive": false,
+        "nextGoalStatus": "done",
+        "nextActiveGoalReference": false,
+        "nextDoneCallbacks": 1
+      }
+    }
+  ]
+}

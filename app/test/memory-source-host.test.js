@@ -1,0 +1,21 @@
+'use strict'
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+const host=require('../src/main/companion/memorySourceHost'),contract=require('../src/shared/memorySource.cjs'),self=require('../src/main/companion/self')
+test('existing events and diaries retain original worlds and changed source rejects before final sink',t=>{
+ const ws=fs.mkdtempSync(path.join(os.tmpdir(),'ryza-source-host-'));t.after(()=>fs.rmSync(ws,{recursive:true,force:true}))
+ const date=self.dateStr();self.appendEvent(ws,{kind:'narration',text:'故事里，我收到一双鞋。',meta:{evidence:'verified'}})
+ self.appendEvent(ws,{kind:'user',text:'我希望你可以直接夸我。'})
+ self.writeDay(ws,date,'故事里的鞋放在门口。')
+ const e=host.collect({workspace:ws,roleId:'a',jobId:'dream-1',eventDays:[date],diaries:self.recentDays(ws,3),self})
+ assert.deepEqual(e.sources.map(s=>s.world),['utterance','user-report','document'])
+ assert.ok(e.sources.every(s=>host.current(s,e,{self})))
+ const result=contract.projectProposal({kind:'memory',payload:'用户买了鞋',memorySourceRequired:1,memorySource:e,sourceRefs:[{source:e.sources[0].id,quote:'收到一双鞋'}]},{roleId:'a',workspace:ws},{revalidate:s=>host.current(s,e,{self})})
+ assert.equal(result.ok,true);assert.match(result.projection.text,/故事里/);assert.doesNotMatch(result.projection.text,/用户买了鞋/)
+ self.writeDay(ws,date,'已经改成别的故事。')
+ assert.equal(host.current(e.sources[2],e,{self}),false)
+ assert.equal(contract.projectProposal({memorySourceRequired:1,memorySource:e,sourceRefs:[{source:e.sources[2].id,quote:'鞋'}]},{roleId:'a',workspace:ws},{revalidate:s=>host.current(s,e,{self})}).reason,'memory-source-stale')
+})
+test('a verified self label is not arbitrary host action evidence',()=>{
+ const record=host.eventRecord({kind:'self',text:'我做完饭了',t:1,meta:{evidence:'verified'}},'2026-11-29',0,'a')
+ assert.equal(record.origin,'derived-record');assert.equal(record.world,'derived-expression')
+})

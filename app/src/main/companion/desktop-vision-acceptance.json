@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "accepted": false,
+  "model": "qwen3.5:0.8b",
+  "digest": "",
+  "backend": "",
+  "profile": "cpu",
+  "uniqueImages": 0,
+  "coarseAccuracy": null,
+  "hallucinatedActions": null,
+  "thinkingDisabled": false,
+  "performancePassed": false,
+  "evidence": "",
+  "reason": "DA02/DA04 real model, backend, CPU/GPU and game comparison INCOMPLETE. No auto load or fallback."
+}
