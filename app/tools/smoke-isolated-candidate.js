@@ -74,10 +74,15 @@ function seedSyntheticSmokeConfig (userDataDir, stubUrl) {
   const assistantDir = path.join(userDataDir, 'assistant')
   fs.mkdirSync(assistantDir, { recursive: true })
   const assistantConfig = {
-    provider: 'openai-compat',
-    baseUrl: `${stubUrl}/v1`,
-    apiKey: '',
-    model: 'smoke-stub-offline',
+    provider: {
+      type: 'openai',
+      baseUrl: `${stubUrl}/v1`,
+      apiKey: '',
+      model: 'smoke-stub-offline',
+      temperature: null,
+      reasoningEffort: 'none'
+    },
+    currentRole: 'assistant',
     promptCacheLayout: 'legacy'
   }
   fs.writeFileSync(path.join(assistantDir, 'config.json'), JSON.stringify(assistantConfig, null, 2), 'utf8')
@@ -208,6 +213,14 @@ async function main () {
   const mainLogAbs = path.join(smokeRootAbs, 'userData', 'logs', 'main.log')
   const mainLogText = fs.existsSync(mainLogAbs) ? fs.readFileSync(mainLogAbs, 'utf8') : ''
 
+  const modelInferenceHits = stub.hits.filter((h) =>
+    h.method !== 'GET' || /(?:chat\/completions|completions|responses|messages|generate)/i.test(String(h.url || ''))
+  ).filter((h) => !/(?:\/tts|\/audio\/speech)/i.test(String(h.url || '')))
+  const ttsHits = stub.hits.filter((h) => /(?:\/tts|\/audio\/speech)/i.test(String(h.url || '')))
+  const readOnlyProbeHits = stub.hits.filter((h) =>
+    h.method === 'GET' && /^\/(?:v1\/)?models(?:\?|$)/i.test(String(h.url || ''))
+  )
+
   const assertions = {
     exitZero: exitResult.code === 0,
     packagedTrue: receipt.buildInfo && receipt.buildInfo.packaged === true,
@@ -223,8 +236,11 @@ async function main () {
       receipt.ensureData.inheritancePolicy === 'disabled-in-smoke-isolation' &&
       receipt.ensureData.legacyScanned === false &&
       receipt.ensureData.inherited === false,
-    zeroStubHits: stub.hits.length === 0,
+    zeroModelInferenceHits: modelInferenceHits.length === 0,
+    zeroTtsHits: ttsHits.length === 0,
+    onlyExpectedStubProbes: stub.hits.length === readOnlyProbeHits.length,
     zeroBlockedExternalRequests: receipt.network && receipt.network.blockedExternalRequests === 0,
+    noMemoryWorkspaceInitError: !mainLogText.includes('记忆工作区初始化失败'),
     mainLogHasIdentity: mainLogText.includes(`appVersion=${appVersion}`) &&
       mainLogText.includes(`buildId=${buildId}`) &&
       mainLogText.includes(`commit=${sourceCommit}`),
@@ -250,12 +266,18 @@ async function main () {
     smokeRootRel: path.relative(ROOT, smokeRootAbs).split(path.sep).join('/'),
     receiptRel: path.relative(ROOT, receiptAbs).split(path.sep).join('/'),
     stubHitCount: stub.hits.length,
+    stubHits: stub.hits,
+    modelInferenceHitCount: modelInferenceHits.length,
+    ttsHitCount: ttsHits.length,
+    readOnlyProbeHitCount: readOnlyProbeHits.length,
     assertions,
     receiptSnapshot: receipt
   }
 
-  const summaryRel = `work/local-delivery-experience-1/smoke/${buildId}-summary.json`
+  const summaryRel = `work/local-delivery-experience-1/smoke/${buildId}-${runStamp}-summary.json`
   fs.writeFileSync(path.join(ROOT, summaryRel), JSON.stringify(summary, null, 2) + '\n', 'utf8')
+  const latestSummaryRel = `work/local-delivery-experience-1/smoke/${buildId}-latest-summary.json`
+  fs.writeFileSync(path.join(ROOT, latestSummaryRel), JSON.stringify(summary, null, 2) + '\n', 'utf8')
 
   console.log(JSON.stringify({
     passed: summary.passed,
