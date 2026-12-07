@@ -18,7 +18,7 @@ import { logger } from '../logger.js'
 import { buildReferenceFrame } from './reference-frame.js'
 import { groundingReasons, groundingMessages, MEMORY_SOURCE_SCOPE, SOURCE_SCOPE_RULES, TOOL_CAPABILITY_RULES } from './reply-grounding.js'
 
-import { recordUsage, cacheUsageFromProvider } from './usage.js'
+import { recordUsage, cacheUsageFromProvider, recordCacheDiagnostic } from './usage.js'
 import { vendorByBaseUrl, ctxOf, priceOf } from '../vendors.js'
 // 0.18.0 第二批：外部内容注入防御（网页/搜索/截图/聊天记录里的文字都只是资料）
 import { EXTERNAL_RULES } from '../security/untrusted.js'
@@ -450,6 +450,7 @@ export class Session {
       if (life.justsaid) pushDynamic(String(life.justsaid))
       if (life.touchFacts) pushDynamic(String(life.touchFacts))
       if (life.desktopActivity) pushDynamic(String(life.desktopActivity))
+      if (life.lifeNarrative) pushDynamic(String(life.lifeNarrative))
       if (life.ownActivity) pushDynamic(String(life.ownActivity))
       if (life.sharedExperience) pushDynamic(String(life.sharedExperience))
     }
@@ -624,16 +625,62 @@ export class Session {
     const referenceFrame = buildReferenceFrame(userText)
     if (referenceFrame) pushDynamic(referenceFrame)
     const selectedLayout = layout || getConfig().promptCacheLayout
-    if (selectedLayout !== 'stable-prefix' || externalRulesIndex < 0) return parts.join('\n\n')
+    const shortHash = (s) => createHash('sha256').update(String(s || ''), 'utf8').digest('hex').slice(0, 12)
+    if (selectedLayout !== 'stable-prefix' || externalRulesIndex < 0) {
+      const firstDyn = parts.findIndex((_, idx) => dynamicPartIndexes.has(idx))
+      const stableJoined = (firstDyn >= 0 ? parts.slice(0, firstDyn) : parts).join('\n\n')
+      let stableChars = 0
+      let dynamicChars = 0
+      const sectionDigests = parts.map((part, idx) => {
+        const isExt = idx === externalRulesIndex
+        const isDyn = dynamicPartIndexes.has(idx)
+        const kind = isExt ? 'external-rules' : (isDyn ? 'dynamic' : 'stable')
+        if (isDyn || isExt) dynamicChars += part.length
+        else stableChars += part.length
+        return { kind, len: part.length, hash: shortHash(part) }
+      })
+      this._lastPromptDigest = {
+        layout: selectedLayout || 'legacy',
+        stableChars,
+        dynamicChars,
+        stablePrefixHash: shortHash(stableJoined),
+        sectionDigests
+      }
+      return parts.join('\n\n')
+    }
     // Experimental order only: keep every section, group nonvolatile policy first,
     // append complete turn-specific context, and retain the untrusted-content guard last.
     const stable = []
     const dynamic = []
+    const stableDigests = []
+    const dynamicDigests = []
+    let stableChars = 0
+    let dynamicChars = 0
     for (let i = 0; i < parts.length; i++) {
       if (i === externalRulesIndex) continue
-      ;(dynamicPartIndexes.has(i) ? dynamic : stable).push(parts[i])
+      const isDyn = dynamicPartIndexes.has(i)
+      const part = parts[i]
+      if (isDyn) {
+        dynamic.push(part)
+        dynamicChars += part.length
+        dynamicDigests.push({ kind: 'dynamic', len: part.length, hash: shortHash(part) })
+      } else {
+        stable.push(part)
+        stableChars += part.length
+        stableDigests.push({ kind: 'stable', len: part.length, hash: shortHash(part) })
+      }
     }
-    dynamic.push(parts[externalRulesIndex])
+    const extPart = parts[externalRulesIndex]
+    dynamic.push(extPart)
+    dynamicChars += extPart.length
+    dynamicDigests.push({ kind: 'external-rules', len: extPart.length, hash: shortHash(extPart) })
+    this._lastPromptDigest = {
+      layout: 'stable-prefix',
+      stableChars,
+      dynamicChars,
+      stablePrefixHash: shortHash(stable.join('\n\n')),
+      sectionDigests: stableDigests.concat(dynamicDigests)
+    }
     return stable.concat(dynamic).join('\n\n')
   }
 
@@ -653,22 +700,45 @@ export class Session {
     // recovery and retry paths. Measure only the tools passed for this request.
     const definitions = Array.isArray(options.tools) ? options.tools : []
     let definitionBytes = null
+    let orderedToolsHash = ''
     try {
-      definitionBytes = definitions.length ? Buffer.byteLength(JSON.stringify(definitions), 'utf8') : 0
+      const serialized = definitions.length ? JSON.stringify(definitions) : ''
+      definitionBytes = serialized ? Buffer.byteLength(serialized, 'utf8') : 0
+      orderedToolsHash = serialized ? createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 12) : ''
     } catch { }
 
     try {
       const cache = cacheUsageFromProvider(usage)
+      const promptLayout = usageMeta.usageKind || usageMeta.promptLayout || (getConfig().promptCacheLayout || 'legacy')
       recordUsage({
         model: (this.provider && this.provider.model) || (getConfig().provider || {}).model,
         role: this.role.id,
-        promptLayout: usageMeta.usageKind || usageMeta.promptLayout || (getConfig().promptCacheLayout || 'legacy'),
+        promptLayout,
         prompt: usage.prompt_tokens,
         completion: usage.completion_tokens,
         cached: cache.tokens,
         cacheStatus: cache.status,
         toolDefinitionCount: definitionBytes == null ? undefined : definitions.length,
         toolDefinitionBytes: definitionBytes
+      })
+      const callKind = String(usageMeta.usageKind || 'chat')
+      const digest = callKind === 'chat' && this._lastPromptDigest ? this._lastPromptDigest : null
+      recordCacheDiagnostic({
+        model: (this.provider && this.provider.model) || (getConfig().provider || {}).model,
+        role: this.role.id,
+        callKind,
+        layout: digest ? digest.layout : promptLayout,
+        prompt: usage.prompt_tokens,
+        completion: usage.completion_tokens,
+        cached: cache.tokens,
+        cacheStatus: cache.status,
+        stableChars: digest ? digest.stableChars : 0,
+        dynamicChars: digest ? digest.dynamicChars : 0,
+        stablePrefixHash: digest ? digest.stablePrefixHash : '',
+        sectionDigests: digest ? digest.sectionDigests : [],
+        toolCount: definitionBytes == null ? 0 : definitions.length,
+        toolBytes: definitionBytes || 0,
+        orderedToolsHash
       })
     } catch { /* telemetry failure must never affect a reply */ }
   }

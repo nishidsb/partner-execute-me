@@ -627,4 +627,54 @@ function estCost (d, price) {
   return +(((d.prompt || 0) * price.inp + (d.completion || 0) * price.out) / 1000000).toFixed(3)
 }
 
+const CACHE_DIAG_MAX_ENTRIES = 200
+
+/**
+ * 隐私安全缓存断点与有序工具载荷摘要（仅本地短期诊断，上限 200 条）。
+ * 严禁写入用户正文、角色记忆、提示词文本、schema 原文或密钥。
+ */
+export function recordCacheDiagnostic (entry = {}) {
+  try {
+    const file = dataPath('cache-diag.json')
+    let store = { schemaVersion: 1, entries: [] }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (parsed && Array.isArray(parsed.entries)) {
+        store = { schemaVersion: 1, entries: parsed.entries }
+      }
+    } catch { }
+    const digests = Array.isArray(entry.sectionDigests)
+      ? entry.sectionDigests.map((d) => ({
+        kind: String(d && d.kind ? d.kind : 'unknown'),
+        len: num(d && d.len),
+        hash: String((d && d.hash) || '').slice(0, 16)
+      }))
+      : []
+    const clean = {
+      at: String(entry.at || new Date().toISOString()),
+      role: String(entry.role || ''),
+      model: String(entry.model || ''),
+      callKind: String(entry.callKind || 'chat'),
+      layout: String(entry.layout || 'unknown'),
+      prompt: num(entry.prompt),
+      completion: num(entry.completion),
+      cached: num(entry.cached),
+      cacheStatus: String(entry.cacheStatus || 'unsupported'),
+      stableChars: num(entry.stableChars),
+      dynamicChars: num(entry.dynamicChars),
+      stablePrefixHash: String(entry.stablePrefixHash || '').slice(0, 16),
+      sectionDigests: digests,
+      toolCount: num(entry.toolCount),
+      toolBytes: num(entry.toolBytes),
+      orderedToolsHash: String(entry.orderedToolsHash || '').slice(0, 16)
+    }
+    store.entries.push(clean)
+    if (store.entries.length > CACHE_DIAG_MAX_ENTRIES) {
+      store.entries = store.entries.slice(-CACHE_DIAG_MAX_ENTRIES)
+    }
+    fs.mkdirSync(dataPath(), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify(store, null, 2))
+  } catch { /* diagnostic failure must never affect replies */ }
+}
+
 export { todayKey as dayKeyLocal, shiftKey as dayShift, bucketKeyOf }

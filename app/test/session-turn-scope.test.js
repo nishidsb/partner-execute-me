@@ -68,7 +68,7 @@ test('wait_and_return keeps the originating role, scope, and user question throu
 })
 
 test('usage telemetry stores only the actual role-filtered tool payload size beside provider cache usage', async () => {
-  const { Session, dir } = await setup('tool-payload-usage')
+  const { Session, dir, config } = await setup('tool-payload-usage')
   try {
     const role = { id: 'schema-meter', name: 'Meter', persona: 'Synthetic test role', worldInfo: [], tools: ['pet_act'] }
     const session = new Session(role)
@@ -92,14 +92,15 @@ test('usage telemetry stores only the actual role-filtered tool payload size bes
 
     const ledgerText = fs.readFileSync(path.join(dir, 'usage.json'), 'utf8')
     const day = Object.values(JSON.parse(ledgerText).days)[0]
+    const activeLayout = config.getConfig().promptCacheLayout || 'legacy'
     assert.equal(day.calls, 1)
     assert.equal(day.cacheReportedHits, 40)
     assert.equal(day.toolPayloadTrackedCalls, 1)
     assert.equal(day.toolPayloadUntrackedCalls, 0)
     assert.equal(day.toolDefinitionCountTotal, sentTools.length)
     assert.equal(day.toolDefinitionBytesTotal, Buffer.byteLength(JSON.stringify(sentTools), 'utf8'))
-    assert.equal(day.byLayout.legacy.calls, 1)
-    assert.equal(day.byLayout.legacy.toolDefinitionCountTotal, sentTools.length)
+    assert.equal(day.byLayout[activeLayout].calls, 1)
+    assert.equal(day.byLayout[activeLayout].toolDefinitionCountTotal, sentTools.length)
     assert.equal(ledgerText.includes('pet_act'), false, 'the aggregate never stores the allowed tool name')
     assert.equal(ledgerText.includes('Synthetic test role'), false, 'no persona or prompt text enters usage telemetry')
   } finally {

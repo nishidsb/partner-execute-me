@@ -25,8 +25,8 @@ export const DEFAULT_CONFIG = {
   currentRole: 'assistant', // 当前激活角色 id
   memoryTopK: 5, // 每轮注入 prompt 的相关记忆条数
   languageGuard: true, // 回复语言守卫（错语时自动纠正重试一次）
-  // 缓存友好提示词只作为显式试验；默认保持旧顺序，完成真实体验验收后再评估是否启用。
-  promptCacheLayout: 'legacy'
+  // 缓存友好前缀布局（候选默认开启；保留 'legacy' 作为显式配置回退开关）
+  promptCacheLayout: 'stable-prefix'
 }
 
 export function initDataDir (dir) {
