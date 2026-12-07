@@ -295,5 +295,39 @@
     return (SIDE_DISPLAY[side] || '') + (DISPLAY[part] || part)
   }
 
-  return { SLOT_REGIONS, BONE_REGIONS, deriveRegions, hitTest, polyContains, polyArea, slotPolygon, boneWorld, displayOf }
+  /**
+   * 屏幕 CSS 坐标 → Spine 骨架世界坐标（唯一权威换算，支持 DPR、videoHeadroom、petScale 与 CSS scaleX(-1) 水平翻转）。
+   */
+  function screenToWorld ({ cssX, cssY, rect, canvasWidth, canvasHeight, camX = 0, camY = 0, zoom = 1, flipX = false } = {}) {
+    if (!rect || !rect.width || !rect.height) return null
+    const cw = Number(canvasWidth) > 0 ? Number(canvasWidth) : rect.width
+    const ch = Number(canvasHeight) > 0 ? Number(canvasHeight) : rect.height
+    const z = Number(zoom) || 1
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    const rawDx = cssX - cx
+    const dxPx = (flipX ? -rawDx : rawDx) * (cw / rect.width)
+    const dyPx = (cssY - cy) * (ch / rect.height)
+    return {
+      x: (Number(camX) || 0) + dxPx * z,
+      y: (Number(camY) || 0) - dyPx * z,
+      z: 0
+    }
+  }
+
+  /**
+   * Spine 骨架世界坐标 → 显示画布物理像素坐标（与 screenToWorld 互逆，供 2D 叠层直接在 canvas 像素空间绘制）。
+   * 注意：画布本身的 CSS scaleX(-1) 会自动翻转画布显示，故画布内部像素坐标不重复翻转。
+   */
+  function worldToCanvas ({ wx, wy, canvasWidth, canvasHeight, camX = 0, camY = 0, zoom = 1 } = {}) {
+    const cw = Number(canvasWidth) || 1
+    const ch = Number(canvasHeight) || 1
+    const z = Number(zoom) || 1
+    return {
+      x: cw / 2 + ((Number(wx) || 0) - (Number(camX) || 0)) / z,
+      y: ch / 2 - ((Number(wy) || 0) - (Number(camY) || 0)) / z
+    }
+  }
+
+  return { SLOT_REGIONS, BONE_REGIONS, deriveRegions, hitTest, polyContains, polyArea, slotPolygon, boneWorld, displayOf, screenToWorld, worldToCanvas }
 })
