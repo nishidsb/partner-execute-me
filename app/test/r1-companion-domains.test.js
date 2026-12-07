@@ -58,3 +58,52 @@ test('R1-1: presenceGate 导入无副作用，睡眠门禁与用户回归判定�
   // 切角色 resetContactSession 安全可调用
   gate.resetContactSession()
 })
+
+test('R1-2: studyCoordinator 开始/停止与取消仅执行一次并保持端口先后顺序', async () => {
+  const studyMod = require('../src/main/companion/study')
+  const { createStudyCoordinator } = require('../src/main/companion/studyCoordinator')
+  const events = []
+  let sess = null
+  let watchSt = null
+  const coord = createStudyCoordinator({
+    study: studyMod,
+    studyWatch: { normGoal: s => String(s || '').trim(), levelOf: () => 'calm', sulking: () => false, report: () => '' },
+    cfg: () => ({ apiBaseUrl: 'http://127.0.0.1:11434/v1', apiModel: 'qwen', studyOn: true }),
+    patchCfg: (p) => events.push(['patchCfg', p]),
+    getStudySess: () => sess,
+    setStudySess: (s) => { sess = s; events.push(['setStudySess', !!s?.on]) },
+    getWatchSt: () => watchSt,
+    startStudyTimer: () => events.push(['startStudyTimer']),
+    stopStudyTimer: () => events.push(['stopStudyTimer']),
+    watchBegin: (o) => { watchSt = { on: true, ...o }; events.push(['watchBegin']) },
+    watchEnd: (silent, o) => { watchSt = { on: false }; events.push(['watchEnd', !!silent, !!(o && o.quiet)]) },
+    watchOnce: async () => null,
+    studyTrayPoke: () => events.push(['studyTrayPoke']),
+    studySpeak: async (kind) => events.push(['studySpeak', kind]),
+    studyEndMemory: () => events.push(['studyEndMemory']),
+    ledgerSummary: () => ({}),
+    log: () => { }
+  })
+
+  const r1 = await coord.start({ goal: '写测试' })
+  assert.equal(r1.ok, true)
+  const rDup = await coord.start({ goal: '写测试' })
+  assert.equal(rDup.ok, false)
+  assert.equal(rDup.reason, 'already')
+
+  const rStop = await coord.stop(false)
+  assert.equal(rStop.ok, true)
+  // 再次 stop 只会返回 not-active，不重复触发 stopStudyTimer / studyEndMemory / studySpeak
+  const rStopDup = await coord.stop(false)
+  assert.equal(rStopDup.ok, false)
+  assert.equal(rStopDup.reason, 'not-active')
+
+  assert.equal(events.filter(e => e[0] === 'startStudyTimer').length, 1)
+  assert.equal(events.filter(e => e[0] === 'stopStudyTimer').length, 1)
+  assert.equal(events.filter(e => e[0] === 'studyEndMemory').length, 1)
+  assert.deepEqual(events.map(e => e[0]), [
+    'patchCfg', 'setStudySess', 'startStudyTimer', 'watchBegin', 'studyTrayPoke', 'studySpeak',
+    'setStudySess', 'stopStudyTimer', 'watchEnd', 'studyTrayPoke', 'studyEndMemory', 'studySpeak'
+  ])
+})
+
