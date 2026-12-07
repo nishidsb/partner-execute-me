@@ -1,6 +1,7 @@
 'use strict'
 
 const crypto = require('node:crypto')
+const { performance } = require('node:perf_hooks')
 
 const VERSION = 1
 const MAX_SEGMENTS = 512
@@ -131,6 +132,7 @@ function createController ({ currentScope, startBatch, startDynamicBatch, append
       prefixes: [emptyPrefix],
       totalChars: 0,
       createdAt,
+      createdMonoMs: performance.now(),
       touchedAt: createdAt,
       status: mode === 'dynamic' ? 'opening' : 'open',
       batchRef: null,

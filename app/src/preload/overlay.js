@@ -130,6 +130,7 @@ contextBridge.exposeInMainWorld('aura', {
   // 多句独白/自语靠它等「真播完」再接下一句（估时不准——没算 Fish 合成延迟）
   petVoiceDone: (payload) => ipcRenderer.send('pet:voice-done', payload || {}),
   petDelivery: (payload) => ipcRenderer.send('pet:delivery', payload || {}),
+  ttsTimingEvent: (payload) => ipcRenderer.send('companion:tts-timing', payload || {}),
   petDeliveryCurrent: (payload) => ipcRenderer.invoke('pet:delivery-current', payload || {}),
   // 0.18.0 第二批：把骨架里的动画名回报给主进程（设置页「动作」用）
   petAnimReport: (d) => ipcRenderer.send('pet:anim-report', d || {}),

@@ -212,7 +212,7 @@ async function ensureServer (cfgGet) {
         log('就绪（用时 ' + Math.round((Date.now() - t0) / 1000) + 's，端口 ' + port + '）')
         return port
       }
-      await new Promise((r) => setTimeout(r, 1500))
+      await new Promise((r) => setTimeout(r, 300))
     }
     stopServer()
     throw new Error('模型加载超时（' + Math.round(READY_TIMEOUT_MS / 1000) + 's），详见 ' + logFile)
@@ -494,7 +494,7 @@ async function ensureSovits (cfgGet) {
         log('SoVITS 就绪（用时 ' + Math.round((Date.now() - t0) / 1000) + 's，端口 ' + port + '）')
         return port
       }
-      await new Promise((r) => setTimeout(r, 1500))
+      await new Promise((r) => setTimeout(r, 300))
     }
     stopSovits()
     throw new Error('SoVITS 模型加载超时（' + Math.round(SOVITS_READY_TIMEOUT_MS / 1000) + 's），详见 ' + logFile)
@@ -582,7 +582,7 @@ function sovitsDefaultRef () {
  * SoVITS 合成一句。返回 { ok:true, url, local:true } 或 throw。
  * cfgGet 提供 sovitsDir / sovitsRef / sovitsPromptText。
  */
-async function synthesizeSovits (text, langHint, cfgGet) {
+async function synthesizeSovits (text, langHint, cfgGet, opts = {}) {
   const c = cfgGet() || {}
   const lang = guessLang(text, langHint)
   const ref = c.sovitsRef || sovitsDefaultRef()
@@ -591,6 +591,9 @@ async function synthesizeSovits (text, langHint, cfgGet) {
     ? String(c.sovitsPromptText).trim()
     : DEFAULT_PROMPT_TEXT
   const promptLang = guessLang(promptText, 'ja')
+  const cid = opts && opts.correlationId ? String(opts.correlationId) : ''
+  const ttsTiming = cid ? require('./ttsTiming') : null
+  if (ttsTiming) ttsTiming.setMeta(cid, { provider: 'sovits-local', mode: svState.proc ? 'warm' : 'cold' })
   return new Promise((resolve, reject) => {
     const job = {
       run: async () => {
@@ -600,6 +603,7 @@ async function synthesizeSovits (text, langHint, cfgGet) {
         const t0 = Date.now()
         log('SoVITS 合成中（' + lang + '，' + text.length + ' 字）…')
         checkJobCancelled(job)
+        if (ttsTiming) ttsTiming.mark(cid, 'synthSubmit')
         const wav = await postSovits(port, {
           text: String(text),
           text_lang: lang,
@@ -614,12 +618,15 @@ async function synthesizeSovits (text, langHint, cfgGet) {
         if (!wav || wav.length < 2000) throw new Error('合成结果为空')
         log('SoVITS 完成（' + Math.round((Date.now() - t0) / 1000) + 's，' + Math.round(wav.length / 64000) + 's 音频）')
         checkJobCancelled(job)
-        const w3 = wavToFileUrl(wav); return { ok: true, url: w3.url, env: w3.env, local: true }
+        const w3 = wavToFileUrl(wav)
+        if (ttsTiming) ttsTiming.mark(cid, 'audioReady')
+        return { ok: true, url: w3.url, env: w3.env, local: true }
       },
       resolve,
       reject
     }
     svState.queue.push(job)
+    if (ttsTiming) ttsTiming.mark(cid, 'queued')
     drain(svState).catch(() => { })
   })
 }

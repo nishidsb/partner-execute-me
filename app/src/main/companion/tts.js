@@ -19,6 +19,8 @@ const { log } = require('../logger')
 // （用户 11-02：TTS 变成日语念一遍、中文念一遍——那段中文其实是字幕，不该念）。
 const { plainText } = require('../../shared/reply-text')
 const { createEndpointLane } = require('./ttsEndpointLane')
+const ttsTiming = require('./ttsTiming')
+const gsvWarmedEndpoints = new Set()
 
 function throwIfAborted (signal) {
   if (!signal || !signal.aborted) return
@@ -154,9 +156,11 @@ function spokenOnly (text) {
  * 根本不需要代理就能到 Fish。_direct 标记防死循环（直连再失败就真失败了）。 */
 async function speak (opts) {
   throwIfAborted(opts.signal)
+  const cid = opts.correlationId ? String(opts.correlationId) : ''
   const text = spokenOnly(opts.text)
   const fn = opts.provider === 'fish' ? speakFish
     : opts.provider === 'gptsovits' ? speakGptSovits : speakOpenAI
+  if (cid) ttsTiming.setMeta(cid, { provider: opts.provider || 'openai' })
   let err = null
   try {
     return await fn({ ...opts, text })
@@ -178,8 +182,9 @@ async function speak (opts) {
   if (fb && fb.baseUrl) {
     try {
       log('[tts] 主链失败（' + ((err && err.message) || err) + '），回退本地 GPT-SoVITS：' + fb.baseUrl)
+      if (cid) ttsTiming.setMeta(cid, { provider: 'gptsovits-fallback' })
       throwIfAborted(opts.signal)
-      const audio = await speakGptSovits({ ...fb, text, speed: opts.speed, signal: opts.signal })
+      const audio = await speakGptSovits({ ...fb, text, speed: opts.speed, signal: opts.signal, correlationId: cid })
       throwIfAborted(opts.signal)
       // Synthesis prepares an audio file; only the renderer can confirm actual
       // playback. A memory-save failure must never repeat the synthesis.
@@ -199,15 +204,15 @@ async function speak (opts) {
   throw err
 }
 
-async function writeAudio (buf, ext, key, signal) {
+async function writeAudio (buf, ext, key, signal, precomputedEnv = null) {
   throwIfAborted(signal)
   if (buf.length < 512) throw new Error('TTS 返回内容过短')
   const file = path.join(tmpDir(), crypto.createHash('md5').update(key + Date.now()).digest('hex').slice(0, 12) + ext)
   fs.writeFileSync(file, buf)
   log('[companion-tts] 合成', buf.length, 'bytes', ext)
-  // 0.46.63 口型包络：wav 才有 PCM 可解析（mp3 跳过，渲染层走正弦兜底）
-  let env = null
-  if (ext === '.wav') {
+  // 0.46.63 口型包络：wav 才有 PCM 可解析（mp3 跳过，渲染层走正弦兜底）；已解析包络直接复用，避免二次解码
+  let env = precomputedEnv || null
+  if (!env && ext === '.wav') {
     try { env = require('./envelope').envelopeFromWav(buf) } catch { }
   }
   return { url: require('node:url').pathToFileURL(file).href, env }
@@ -375,21 +380,26 @@ function enhanceFishText (text, feeling, density) {
 function expectedMsOf (text) {
   return Math.max(400, String(text || '').length * 130)
 }
-function auditGsvAudio (buf, text) {
+function auditGsvAudioWithEnv (buf, text) {
   try {
     const parsed = require('./envelope').envelopeFromWav(buf)
     if (!parsed || !parsed.rawRms || !parsed.rawRms.length) return null
     const rms = parsed.rawRms
     const peak = Math.max(...rms)
-    if (!(peak > 0)) return { voicedMs: 0, expectedMs: expectedMsOf(text) }
+    if (!(peak > 0)) return { voicedMs: 0, expectedMs: expectedMsOf(text), env: parsed }
     const thr = peak * 0.12
-    return { voicedMs: rms.filter((v) => v > thr).length * parsed.frameMs, expectedMs: expectedMsOf(text) }
+    return { voicedMs: rms.filter((v) => v > thr).length * parsed.frameMs, expectedMs: expectedMsOf(text), env: parsed }
   } catch { return null }
+}
+function auditGsvAudio (buf, text) {
+  const res = auditGsvAudioWithEnv(buf, text)
+  if (!res) return null
+  return { voicedMs: res.voicedMs, expectedMs: res.expectedMs }
 }
 
 /** GPT-SoVITS api_v2：POST /tts，JSON 参数，返回 wav 音频流。
  * 0.66.2 合成后体检，不过（有声 < 期望 55%）自动重试一次、两版取有声更足的——宁要弱不要哑。 */
-async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, promptLang, speed = 1, signal, localOnly = false }) {
+async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, promptLang, speed = 1, signal, localOnly = false, correlationId = '' }) {
   const base = String(baseUrl || '').replace(/\/+$/, '')
   const url = /\/tts$/.test(base) ? base : base + '/tts'
   const t0 = String(text).slice(0, 1000)
@@ -420,34 +430,46 @@ async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, 
     streaming_mode: false
   })
   if (!refAudio) throw new Error('GPT-SoVITS 需要参考音频路径（设置里填 ref_audio_path）')
+  const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url)
+  const useDirect = !!(localOnly || isLoopback)
+  const cid = String(correlationId || '')
+  if (cid) ttsTiming.setMeta(cid, { mode: gsvWarmedEndpoints.has(url) ? 'warm' : 'cold' })
   let best = null
   for (let attempt = 1; attempt <= 2; attempt++) {
     throwIfAborted(signal)
+    if (cid) ttsTiming.setMeta(cid, { attempts: attempt })
     // User cancellation detaches delivery, not this submitted HTTP transport.
     // Keep ownership through the complete body; failure quarantines the endpoint.
     const response = await gsvLane().run(url, async () => {
       const res = await nfetch(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
         _timeoutMs: GSV_TRANSPORT_TIMEOUT_MS,
-        ...(localOnly ? { redirect: 'error', _direct: true } : {})
+        ...(useDirect ? { _direct: true } : {}),
+        ...(localOnly ? { redirect: 'error' } : {})
       })
       if (!res.ok) return { ok: false, status: res.status, text: await res.text() }
       return { ok: true, buf: Buffer.from(await res.arrayBuffer()) }
-    }, { signal })
+    }, { signal, onTiming: cid ? (stage) => ttsTiming.mark(cid, stage) : undefined })
     throwIfAborted(signal)
     if (!response.ok) throw new Error('GPT-SoVITS ' + response.status + ': ' + response.text.slice(0, 200))
     const buf = response.buf
-    const audit = auditGsvAudio(buf, text)
+    const audit = auditGsvAudioWithEnv(buf, text)
     const ratio = audit ? audit.voicedMs / audit.expectedMs : 1
-    if (!best || ratio > best.ratio) best = { buf, ratio, audit }
-    if (best.ratio >= 0.55) return writeAudio(best.buf, '.wav', text, signal)
+    if (!best || ratio > best.ratio) best = { buf, ratio, audit, env: audit && audit.env ? audit.env : null }
+    if (best.ratio >= 0.55) {
+      gsvWarmedEndpoints.add(url)
+      if (cid) ttsTiming.mark(cid, 'audioReady')
+      return writeAudio(best.buf, '.wav', text, signal, best.env)
+    }
     if (attempt < 2) {
       log('[tts] 本地合成体检不过（有声 ' + (audit ? Math.round(audit.voicedMs) : '?') + 'ms < 期望 ≥' +
         (audit ? Math.round(audit.expectedMs * 0.55) : '?') + 'ms），重试一次')
     }
   }
   log('[tts] 本地合成重试后仍偏空，用有声更足的一版（宁要弱不要哑）')
-  return writeAudio(best.buf, '.wav', text, signal)
+  gsvWarmedEndpoints.add(url)
+  if (cid) ttsTiming.mark(cid, 'audioReady')
+  return writeAudio(best.buf, '.wav', text, signal, best.env)
 }
 
 /** Fish Audio 我的声音库（设置页「获取我的声音列表」用）：GET /model?self=true */

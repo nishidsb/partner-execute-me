@@ -108,6 +108,7 @@ function createEndpointLane ({ load, save } = {}) {
     }
     // No asynchronous gap between the final check and submitting the transport.
     if (job.signal?.aborted) { terminal(state, job, null); return }
+    try { job.onTiming && job.onTiming('synthSubmit') } catch { }
     let pending
     try { pending = job.transport() } catch (error) { terminal(state, job, error, undefined, true); return }
     Promise.resolve(pending).then(
@@ -116,7 +117,7 @@ function createEndpointLane ({ load, save } = {}) {
     )
   }
 
-  function run (endpoint, transport, { signal } = {}) {
+  function run (endpoint, transport, { signal, onTiming } = {}) {
     if (signal?.aborted) return Promise.reject(abortError())
     if (storageFailed) return Promise.reject(storageError())
     let key
@@ -125,7 +126,16 @@ function createEndpointLane ({ load, save } = {}) {
     if (!state) { state = { active: null, queue: [], unknown: null }; endpoints.set(key, state) }
     if (state.unknown) return Promise.reject(unknownError())
     return new Promise((resolve, reject) => {
-      const job = { requestId: randomUUID(), startedAt: 0, transport, signal, resolve, reject, settled: false }
+      const job = {
+        requestId: randomUUID(),
+        startedAt: 0,
+        transport,
+        signal,
+        onTiming: typeof onTiming === 'function' ? onTiming : null,
+        resolve,
+        reject,
+        settled: false
+      }
       job.abort = () => {
         const queuedIndex = state.queue.indexOf(job)
         if (queuedIndex >= 0) state.queue.splice(queuedIndex, 1)
@@ -134,6 +144,7 @@ function createEndpointLane ({ load, save } = {}) {
       }
       signal?.addEventListener('abort', job.abort, { once: true })
       state.queue.push(job)
+      try { job.onTiming && job.onTiming('queued') } catch { }
       if (signal?.aborted) job.abort()
       pump(state)
     })

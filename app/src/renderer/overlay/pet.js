@@ -460,6 +460,9 @@ function playVoice (url, speed, vol, env, delivery = {}) {
     try {
       if (nowPlaying) { nowPlaying.pause(); nowPlaying = null }
       settleVoice(true, 'interrupt') // 上一段被打断 → 它的等待者立即收尾（并按「被打断」回传）
+      const reqId = String(delivery.requestId || '')
+      const monoNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now())
+      const playerPrepareStart = monoNow()
       const a = new Audio(url)
       if (speed && speed !== 1) a.playbackRate = speed
       // 0.46.11 嘀咕音量：自言自语用低音量播（缺省 1 = 正常说话）
@@ -475,6 +478,15 @@ function playVoice (url, speed, vol, env, delivery = {}) {
         done = true
         if (nowPlaying === a) nowPlaying = null
         setTalking(false)
+        if (reqId) {
+          try {
+            window.aura?.ttsTimingEvent?.({
+              requestId: reqId,
+              phase: interrupted ? 'cancel' : (reason === 'ended' ? 'end' : 'failed'),
+              reason: String(reason || (interrupted ? 'interrupt' : 'ended'))
+            })
+          } catch {}
+        }
         resolve({ completed: !interrupted && reason === 'ended', reason: reason || 'interrupt' })
       }
       voiceSettle = finish
@@ -491,6 +503,15 @@ function playVoice (url, speed, vol, env, delivery = {}) {
         const announce=()=>{
           if(voiceSettle!==finish||nowPlaying!==a)return
           setTalking(true)
+          if (reqId) {
+            try {
+              window.aura?.ttsTimingEvent?.({
+                requestId: reqId,
+                phase: 'onplaying',
+                playerPrepareMs: Math.max(0, Math.round(monoNow() - playerPrepareStart))
+              })
+            } catch {}
+          }
           try { delivery.onStart?.() } catch {}
           reportPetDelivery(Number(delivery.seq)||0,'playback-started','delivered', {segmentIndex:delivery.segmentIndex,segmentCount:delivery.segmentCount})
         }
@@ -839,6 +860,7 @@ function speakScriptBatch (script, vol, my, deliverySeq, requestId, onCaption, o
           let playback
             if (!cur.err) playback = await playVoice(cur.url, cur.speed, vol, cur.env, {
               seq: deliverySeq,
+              requestId,
               canPlay:options.sourceCurrent,
               final: dynamic ? (sealed && Number.isInteger(finalCount) && nextI >= finalCount) : nextI >= script.length,
               onStart: open,
@@ -1095,7 +1117,7 @@ async function speakReplyText (content, opts) {
       reportPetDelivery(deliverySeq,'failed','tts-failed')
       return false
     }
-    const playback = await playVoice(voice.url, voice.speed, vol, voice.env, {seq:deliverySeq,canPlay:sourceCurrent,onStart:() => {
+    const playback = await playVoice(voice.url, voice.speed, vol, voice.env, {seq:deliverySeq,requestId,canPlay:sourceCurrent,onStart:() => {
       if (my !== readSeq || !petHosted) return
       if (hasActs) { try { playActions(script.flatMap(s => s.acts)) } catch {} }
       try { opts?.onPlayingUnit?.(wholeText, 0); onCaption?.(voice.caption || opts?.display || wholeText) } catch {}
@@ -1114,7 +1136,7 @@ async function speakReplyText (content, opts) {
   try { r = await window.aura.speakReply(wholeText, requestId) } catch {}
   if (my !== readSeq) return false // 合成期间来了新朗读 → 这份作废
   if (r && r.ok && r.url) {
-    await playVoice(r.url, r.speed, vol, r.env, {seq:deliverySeq,canPlay:sourceCurrent,onStart:() => {
+    await playVoice(r.url, r.speed, vol, r.env, {seq:deliverySeq,requestId,canPlay:sourceCurrent,onStart:() => {
       if (my !== readSeq) return
       if (hasActs) { try { playActions(script.flatMap(s => s.acts)) } catch {} }
       try { opts?.onPlayingUnit?.(wholeText, 0); onCaption?.(opts?.display || wholeText) } catch {}

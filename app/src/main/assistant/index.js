@@ -824,6 +824,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
       log('[assistant] 语义反应（主人消息情绪触发）：' + moods.join('/'))
     }
   } catch { }
+  try { require('../companion/ttsTiming').noteUserSubmit(turnScope.roleId) } catch { }
   const { session } = getSession(turnScope.roleId)
   /* 0.93.0（JR 任务书 B2）：文本「选第二版」只在唯一有效取舍中解析成决策（带采用），
      「B 挺好」仍是评价不解析；无取舍时这条消息就是普通消息，零副作用。 */

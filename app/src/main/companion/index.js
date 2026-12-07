@@ -7034,6 +7034,26 @@ function registerSpeechIpc () {
   // Prepared audio does not call a synthesis IPC. Its authenticated existing
   // speech-requested receipt must still bind the actual playing window/token.
   ipcMain.on('pet:delivery', (e, payload) => capturePreparedSpeechOwner(e,payload))
+  ipcMain.on('companion:tts-timing', (_e, payload) => {
+    try {
+      const p = payload || {}
+      const id = String(p.requestId || '')
+      if (!id) return
+      const ttsTiming = require('./ttsTiming')
+      if (p.phase === 'onplaying') {
+        ttsTiming.mark(id, 'onplaying')
+        if (Number.isFinite(Number(p.playerPrepareMs))) {
+          ttsTiming.setMeta(id, { playerPrepareMs: Number(p.playerPrepareMs) })
+        }
+        const snap = ttsTiming.summary(id)
+        if (snap && snap.line) log(snap.line)
+      } else if (p.phase === 'end') {
+        ttsTiming.finish(id, p.reason || 'played')
+      } else if (p.phase === 'cancel' || p.phase === 'failed') {
+        ttsTiming.cancel(id, p.reason || p.phase)
+      }
+    } catch { }
+  })
 }
 
 /** 用当前 TTS 配置合成一段语音：{ok,url,speed,lang} 或 {ok:false,fallback:true} */
@@ -7085,10 +7105,14 @@ function cancelSpeech (reason = 'cancelled', owner = null) {
   // not abort a different renderer's active batch or prepared-audio handoff.
   if (owner && !activeOwner) return true
   if (typeof narrationPreparation !== 'undefined') narrationPreparation?.invalidate(reason)
+  const cancellingReqId = speakOwner && speakOwner.requestId ? String(speakOwner.requestId) : ''
   speakRunSeq++
   try { speakAbortCtl?.abort() } catch { }
   speakAbortCtl = null
   speakOwner = null
+  if (cancellingReqId) {
+    try { require('./ttsTiming').cancel(cancellingReqId, reason) } catch { }
+  }
   try { ttsLocal.cancelPending(reason) } catch { }
   if (!owner) {
     for (const controller of imSpeechRuns.values()) controller.abort()
@@ -7136,8 +7160,8 @@ function registerSpeechSessionIpc (ipcMain) {
 /** 0.53.4 GPU 槽收敛：云端 TTS（Fish/OpenAI 口）不进槽——它不占本机 GPU，进槽只会白等
  *  （真机 21:23 实锤：挂机活动本地 27b 占槽几分钟，云端 Fish 每段硬等 90s 防饿死放行才开口）。
  *  只有本地兜底链（SoVITS/IndexTTS）才进槽与 Ollama/ASR 互斥。 */
-async function synthesizeOne (spoken, c, ac, isCurrent, roleId) {
-  return _synthesizeOne(spoken, c, ac, isCurrent, roleId)
+async function synthesizeOne (spoken, c, ac, isCurrent, roleId, correlationId = '') {
+  return _synthesizeOne(spoken, c, ac, isCurrent, roleId, correlationId)
 }
 function ttsSlotRun (fn, signal) {
   return require('./inferBus').singleton.run('tts', fn, { maxWaitMs: 90 * 1000, signal })
@@ -7184,7 +7208,7 @@ function ttsRouteConfig (c) {
     }
   }
 }
-async function _synthesizeOne (spoken, c, ac, isCurrent, roleId) {
+async function _synthesizeOne (spoken, c, ac, isCurrent, roleId, correlationId = '') {
   if (!isCurrent() || ac.signal.aborted) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
   /* 0.72.7 台词语种守卫（主人 11-15 20:19「tts 是日语就可以了」、20:27「角色主动说话
    * 时有时候会是中文」）：提示词层（主聊天 lang 块 / 自语 monologueLangBlock）都是概率性的，
@@ -7224,7 +7248,8 @@ async function _synthesizeOne (spoken, c, ac, isCurrent, roleId) {
       fishModel: c.fishModel, asmrVoiceId: c.fishAsmrVoiceId,
       format: c.fishFormat, latency: c.fishLatency, feeling: c.fishFeeling, tagDensity: c.fishTagDensity,
       speed: c.ttsSpeed || 1, text: voiced,
-      signal: ac.signal
+      signal: ac.signal,
+      correlationId
     })
     if (!isCurrent()) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
     return { ok: true, url: r.url, env: r.env, speed: r.speed, lang: c.replyLang || 'zh' }
@@ -7241,7 +7266,7 @@ async function _synthesizeOne (spoken, c, ac, isCurrent, roleId) {
       try {
         const sv = await ttsSlotRun(() => {
           if (!isCurrent() || ac.signal.aborted) throw Object.assign(new Error('TTS cancelled'), { name: 'AbortError' })
-          return ttsLocal.synthesizeSovits(spoken, c.replyLang || 'zh', () => c)
+          return ttsLocal.synthesizeSovits(spoken, c.replyLang || 'zh', () => c, { correlationId })
         }, ac.signal)
         if (!isCurrent()) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
         return { ok: true, url: sv.url, env: sv.env, lang: c.replyLang || 'zh', local: true }
@@ -7307,9 +7332,21 @@ async function speakWithCurrentConfig (text, owner = null) {
     const voiceName = (cur && cur.voice && cur.voice.sysVoiceName) || c.sysVoiceName || ''
     return { ok: false, fallback: true, message: '语音合成未启用（当前为系统语音/关闭）', lang: c.replyLang || 'zh', voiceName }
   }
-  const r = await synthesizeOne(spoken, c, ac, () => speechScopeCurrent(my, roleId, workspace, ac.signal), roleId)
+  const correlationId = (owner && owner.requestId) ? String(owner.requestId) : ('speak-' + my)
+  const ttsTiming = require('./ttsTiming')
+  ttsTiming.start(correlationId, {
+    roleId,
+    charLength: spoken.length,
+    provider: c.ttsLocalPreferred ? 'gptsovits' : (c.ttsProvider || 'openai')
+  })
+  ttsTiming.mark(correlationId, 'textReady')
+  const r = await synthesizeOne(spoken, c, ac, () => speechScopeCurrent(my, roleId, workspace, ac.signal), roleId, correlationId)
   if (r && r.ok) return { ok: true, url: r.url, env: r.env, speed: r.speed, lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
-  if (r && r.stale) return { ok: false, stale: true, lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
+  if (r && r.stale) {
+    ttsTiming.cancel(correlationId, 'stale')
+    return { ok: false, stale: true, lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
+  }
+  ttsTiming.cancel(correlationId, 'synth-failed')
   return { ...r, voiceName: sysVoiceName() }
 }
 
