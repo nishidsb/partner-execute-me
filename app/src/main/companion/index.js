@@ -90,30 +90,35 @@ let hearFirstLogged = false
  * 三条主动通道（看屏 / 时间观念 / 黏人 / 废话）都必须过这道闸。 */
 const activeCompanionship = require('./activeCompanionship')
 const { createPresenceGate } = require('./presenceGate')
-const presenceGate = createPresenceGate({
-  presence,
-  inputSource,
-  activeCompanionship,
-  contactSessionMod: require('./contactSession'),
-  sleepQuietNow,
-  getNudgeRec: () => nudgeRec,
-  cfg,
-  study,
-  getStudySess: () => studySess,
-  inner,
-  chatBusy,
-  isGameHeavyNow,
-  getPetBridge: () => require('../petBridge'),
-  getPowerMonitor: () => require('electron').powerMonitor,
-  getInUse: () => require('./inUse'),
-  log
-})
-function getPresence () { return presenceGate.getPresence() }
-function presenceState () { return presenceGate.presenceState() }
-function contactSessionInfo () { return presenceGate.contactSessionInfo() }
-function chatterPresenceState () { return presenceGate.chatterPresenceState() }
-function activeExpressionGate (opts) { return presenceGate.activeExpressionGate(opts) }
-function userAwakeNow () { return presenceGate.userAwakeNow() }
+let presenceGateInst = null
+function getPresenceGate () {
+  if (presenceGateInst) return presenceGateInst
+  presenceGateInst = createPresenceGate({
+    presence,
+    inputSource,
+    activeCompanionship,
+    contactSessionMod: require('./contactSession'),
+    sleepQuietNow,
+    getNudgeRec: () => nudgeRec,
+    cfg,
+    study,
+    getStudySess: () => studySess,
+    inner,
+    chatBusy,
+    isGameHeavyNow,
+    getPetBridge: () => require('../petBridge'),
+    getPowerMonitor: () => require('electron').powerMonitor,
+    getInUse: () => require('./inUse'),
+    log
+  })
+  return presenceGateInst
+}
+function getPresence () { return getPresenceGate().getPresence() }
+function presenceState () { return getPresenceGate().presenceState() }
+function contactSessionInfo () { return getPresenceGate().contactSessionInfo() }
+function chatterPresenceState () { return getPresenceGate().chatterPresenceState() }
+function activeExpressionGate (opts) { return getPresenceGate().activeExpressionGate(opts) }
+function userAwakeNow () { return getPresenceGate().userAwakeNow() }
 const expressionDelivery = require('./expressionDelivery').singleton
 const talkResources = require('./localTalkResources').create({endpoint:()=>localLlm.stats().url,foreground:()=>require('../fullscreen').foreground()})
 let localTalkTask = null
@@ -6870,7 +6875,7 @@ module.exports = { activeCompanionshipStatus, activeCompanionshipControl, deskto
   onRoleSwitched: () => {
     cancelSpeech('role-switched')
     try { if (blankInst) blankInst.invalidate() } catch { }
-    presenceGate.resetContactSession()
+    getPresenceGate().resetContactSession()
     try { if (missingInst) missingInst.reset() } catch { }
     try {
       const ra = getRoleAway()

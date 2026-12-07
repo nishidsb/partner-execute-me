@@ -212,3 +212,53 @@ test('R1-4: ipcRegister 幂等防重复注册、支持清理注销、preload 通
   assert.equal(handles.has('watch:status'), true)
 })
 
+test('R1-boot: companion/index.js 顶层加载无 TDZ，且重复 registerIpc 不重复注册', () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const Module = require('node:module')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-r1-boot-'))
+  const compPath = require.resolve('../src/main/companion')
+  const orig = Module._load
+  const handles = new Map()
+  const noop = () => { }
+  delete require.cache[compPath]
+  Module._load = function (req, parent, isMain) {
+    if (req === 'electron') {
+      return {
+        app: { getPath: () => dir, getAppPath: () => process.cwd(), getVersion: () => '0.0.0-test', relaunch: noop, exit: noop, on: noop },
+        ipcMain: {
+          handle (ch, fn) { if (handles.has(ch)) throw new Error('duplicate handle: ' + ch); handles.set(ch, fn) },
+          on: noop,
+          removeHandler (ch) { handles.delete(ch) },
+          removeListener: noop
+        },
+        BrowserWindow: class { },
+        dialog: {},
+        screen: { getAllDisplays: () => [{}], getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 }, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) },
+        powerMonitor: { getSystemIdleState: () => 'active' },
+        net: { fetch: async () => ({ ok: false }) },
+        session: { fromPartition: () => ({ setProxy: async () => { } }) },
+        clipboard: { readText: () => '' }
+      }
+    }
+    return orig.call(this, req, parent, isMain)
+  }
+  let comp = null
+  try {
+    comp = require(compPath)
+    assert.ok(typeof comp.registerIpc === 'function')
+    assert.equal(comp.registerIpc(), true)
+    assert.ok(handles.has('mind:snapshot'))
+    assert.ok(handles.has('companion:tts'))
+    const firstCount = handles.size
+    assert.equal(comp.registerIpc(), false)
+    assert.equal(handles.size, firstCount)
+  } finally {
+    try { comp && comp.stop() } catch { }
+    Module._load = orig
+    delete require.cache[compPath]
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
