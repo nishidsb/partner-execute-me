@@ -9,24 +9,7 @@
  * - usageSummary() 原样保留（assistant 窗口 10s 轮询还在用它的 today/days 结构）
  */
 import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { dataPath } from '../config.js'
-
-let cachedBuildId = null
-function readBuildId () {
-  if (cachedBuildId !== null) return cachedBuildId
-  try {
-    const here = path.dirname(fileURLToPath(import.meta.url))
-    const infoPath = path.resolve(here, '../../../../build-info.json')
-    const parsed = JSON.parse(fs.readFileSync(infoPath, 'utf8'))
-    const id = parsed && typeof parsed.buildId === 'string' ? parsed.buildId.trim() : ''
-    cachedBuildId = id || 'development/unknown'
-  } catch {
-    cachedBuildId = 'development/unknown'
-  }
-  return cachedBuildId
-}
 
 function todayKey (d = new Date()) {
   const p = (n) => String(n).padStart(2, '0')
@@ -669,7 +652,6 @@ export function recordCacheDiagnostic (entry = {}) {
       : []
     const clean = {
       at: String(entry.at || new Date().toISOString()),
-      buildId: String(entry.buildId || readBuildId()),
       role: String(entry.role || ''),
       model: String(entry.model || ''),
       callKind: String(entry.callKind || 'chat'),

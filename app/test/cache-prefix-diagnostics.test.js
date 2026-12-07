@@ -18,16 +18,12 @@ test('E2-1: DEFAULT_CONFIG.promptCacheLayout 为 stable-prefix 且保留 legacy 
     const config = cfgMod.loadConfig()
     assert.equal(config.promptCacheLayout, 'stable-prefix')
 
-    const s = new sessMod.Session({ id: 'e2-role', name: 'E2', persona: 'E2-PERSONA', replyLang: 'zh', worldInfo: [] })
+    const s = new sessMod.Session({ id: 'e2-role', name: 'E2', persona: 'E2-PERSONA', worldInfo: [] })
     const defPrompt = s.buildSystem('测试输入', { bodily: 'E2-LIFE-A', lifeNarrative: 'E2-NARRATIVE-A' })
     const stablePrompt = s.buildSystem('测试输入', { bodily: 'E2-LIFE-A', lifeNarrative: 'E2-NARRATIVE-A' }, { layout: 'stable-prefix' })
     assert.equal(defPrompt, stablePrompt)
     assert.ok(defPrompt.includes('E2-NARRATIVE-A'))
     assert.ok(defPrompt.indexOf('【动作的自动调用】') < defPrompt.indexOf('E2-NARRATIVE-A'))
-    assert.ok(defPrompt.indexOf('【本轮实际工具能力】') < defPrompt.indexOf('E2-LIFE-A'))
-    assert.ok(defPrompt.indexOf('【回忆的依据与归属】') < defPrompt.indexOf('E2-LIFE-A'))
-    assert.ok(defPrompt.indexOf('【语言要求') < defPrompt.indexOf('E2-LIFE-A'))
-    assert.ok(defPrompt.indexOf('【本轮实际工具能力】') < defPrompt.indexOf('【语言要求'))
     assert.ok(defPrompt.endsWith(EXTERNAL_RULES))
 
     // 显式回退 legacy → 与传入 layout:'legacy' 完全一致
@@ -46,7 +42,6 @@ test('E2-2/3/4: 跨轮 stablePrefixHash 与 orderedToolsHash 保持一致，诊�
   const sessMod = await import(IMP('core/session.js'))
   const usageMod = await import(IMP('core/usage.js'))
   const memMod = await import(IMP('memory/memoryStore.js'))
-  const partnerMod = await import(IMP('memory/partner.js'))
   const regMod = await import(IMP('tools/registry.js'))
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2-diag-'))
@@ -74,7 +69,6 @@ test('E2-2/3/4: 跨轮 stablePrefixHash 与 orderedToolsHash 保持一致，诊�
     }
 
     memMod.memory.add('e2-role-diag', 'SENTINEL_ROLE_MEMORY_TEXT_12345', { cat: 'fact' })
-    partnerMod.writeDoc('# PARTNER\nSENTINEL_PARTNER_DOC_TEXT_ABCDE\n', { scope: 'e2-role-diag' })
 
     let currentLife = { bodily: 'LIFE-STATE-1', lifeNarrative: 'NARRATIVE-1' }
     sessMod.setLifeBlocks(() => currentLife)
@@ -104,16 +98,11 @@ test('E2-2/3/4: 跨轮 stablePrefixHash 与 orderedToolsHash 保持一致，诊�
     assert.equal(e2.callKind, 'chat')
     assert.equal(e1.layout, 'stable-prefix')
     assert.equal(e2.layout, 'stable-prefix')
-    assert.equal(typeof e1.buildId, 'string')
-    assert.ok(e1.buildId.length > 0)
-    assert.ok(e1.stableChars > 4000, `四级分层后 stableChars 应包含规则与记忆（实得 ${e1.stableChars}）`)
     assert.ok(e1.stablePrefixHash.length >= 8)
     assert.equal(e1.stablePrefixHash, e2.stablePrefixHash, '生活状态与用户输入变化时，stable-prefix 前缀哈希必须稳定一致')
     assert.ok(e1.orderedToolsHash.length >= 8)
     assert.equal(e1.orderedToolsHash, e2.orderedToolsHash, '同工具清单的有序载荷哈希必须稳定一致')
     assert.ok(Array.isArray(e1.sectionDigests) && e1.sectionDigests.length > 0)
-    assert.ok(e1.sectionDigests.some(d => d.kind === 'stable-rule'))
-    assert.ok(e1.sectionDigests.some(d => d.kind === 'stable-memory'))
     assert.equal(e1.sectionDigests[e1.sectionDigests.length - 1].kind, 'external-rules')
 
     // 严禁任何原文/记忆/schema/密钥落入 cache-diag.json
@@ -121,7 +110,6 @@ test('E2-2/3/4: 跨轮 stablePrefixHash 与 orderedToolsHash 保持一致，诊�
       'SENTINEL_USER_PROMPT_FIRST_TURN',
       'SENTINEL_USER_PROMPT_SECOND_TURN',
       'SENTINEL_ROLE_MEMORY_TEXT_12345',
-      'SENTINEL_PARTNER_DOC_TEXT_ABCDE',
       'SENTINEL_TOOL_SCHEMA_TEXT_SHOULD_NOT_LEAK',
       'SENTINEL_PARAM_DESC',
       'SENTINEL_API_KEY_SECRET_999',

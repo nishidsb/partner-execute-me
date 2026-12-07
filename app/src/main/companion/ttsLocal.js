@@ -593,7 +593,7 @@ async function synthesizeSovits (text, langHint, cfgGet, opts = {}) {
   const promptLang = guessLang(promptText, 'ja')
   const cid = opts && opts.correlationId ? String(opts.correlationId) : ''
   const ttsTiming = cid ? require('./ttsTiming') : null
-  if (ttsTiming) ttsTiming.setMeta(cid, { provider: 'sovits-local', mode: svState.proc ? 'warm' : 'cold', attempts: 1 })
+  if (ttsTiming) ttsTiming.setMeta(cid, { provider: 'sovits-local', mode: svState.proc ? 'warm' : 'cold' })
   return new Promise((resolve, reject) => {
     const job = {
       run: async () => {

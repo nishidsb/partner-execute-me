@@ -1030,11 +1030,9 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
      屏幕前），回应在暂离情境里进行；要不要提前回桌前由她决定（⟦back⟧ 标记）。 */
   let activeResumeId = ''
   try {
-    // 非暂离阶段（planned/returned/recalled）的生活叙事已由 lifeBlocksNow().lifeNarrative 进入 system 动态段，
-    // 不再重复 pushNotice 占双份上下文；仅在暂离阶段（带 ⟦back⟧ 出口）或无 lifeProj 时走通知兜底。
-    const raBlock = (!lifeProj || lifeProj.stage === 'away')
-      ? ((lifeProj && lifeProj.chatNotice) || require('../companion').roleAwayChatBlock())
-      : ''
+    const raBlock = (lifeProj && lifeProj.chatNotice)
+      ? lifeProj.chatNotice
+      : require('../companion').roleAwayChatBlock()
     if (raBlock) session.pushNotice(raBlock)
     if (lifeProj && (lifeProj.stage === 'returned' || lifeProj.stage === 'recalled')) {
       activeResumeId = String(lifeProj.resumeId || '')
