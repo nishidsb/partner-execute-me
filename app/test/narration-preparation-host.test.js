@@ -88,13 +88,28 @@ test('adopting owned audio tolerates its own compute load while still yielding t
 })
 test('only the verified current playing parent can exempt self-speech busy; every other gate remains effective',()=>{
   const state={seq:4,parent:'playing',chat:false,locked:false,sleeping:false,paused:false,hush:true,focused:false,game:false}
-  const sandbox={require:name=>name==='electron'?{powerMonitor:{getSystemIdleState:()=>state.locked?'locked':'active'}}:{voiceStats:()=>({lastSpeakSeq:state.seq}),voiceOutcome:()=>({status:state.parent}),speaking:()=>true},
-    study:{active:()=>state.focused},studySess:null,cfg:()=>({petPaused:state.paused}),inputSource:{singleton:{snapshot:()=>({})}},getPresence:()=>({get:()=>({})}),contactSessionInfo:()=>({}),sleepQuietNow:()=>state.sleeping,inner:{hushAllows:()=>state.hush},chatBusy:()=>state.chat,isGameHeavyNow:()=>state.game,
-    activeCompanionship:{expressionGate:args=>args},Date}
-  vm.createContext(sandbox);vm.runInContext(fn('activeExpressionGate'),sandbox)
-  assert.equal(sandbox.activeExpressionGate({preparationParentSeq:4}).busy,false)
-  assert.equal(sandbox.activeExpressionGate().busy,true)
-  state.seq=5;assert.equal(sandbox.activeExpressionGate({preparationParentSeq:4}).busy,true);state.seq=4;state.parent='failed';assert.equal(sandbox.activeExpressionGate({preparationParentSeq:4}).busy,true)
-  state.parent='playing';for(const [key,value]of [['chat','busy'],['sleeping','sleeping'],['paused','paused'],['focused','focused'],['game','game'],['locked','locked']]){state[key]=true;assert.equal(sandbox.activeExpressionGate({preparationParentSeq:4})[value],true,key);state[key]=false}
-  state.hush=false;assert.equal(sandbox.activeExpressionGate({preparationParentSeq:4}).hush,true)
+  const { createPresenceGate } = require('../src/main/companion/presenceGate')
+  const gate = createPresenceGate({
+    presence: { createPresence: () => ({ get: () => ({}), state: () => 'here' }) },
+    inputSource: { singleton: { snapshot: () => ({}) }, idleSec: () => 0 },
+    activeCompanionship: { expressionGate: args => args },
+    contactSessionMod: { createContactSession: () => ({ read: () => ({}), reset: () => {} }) },
+    sleepQuietNow: () => state.sleeping,
+    getNudgeRec: () => ({}),
+    cfg: () => ({ petPaused: state.paused }),
+    study: { active: () => state.focused },
+    getStudySess: () => null,
+    inner: { hushAllows: () => state.hush },
+    chatBusy: () => state.chat,
+    isGameHeavyNow: () => state.game,
+    getPetBridge: () => ({ voiceStats: () => ({ lastSpeakSeq: state.seq }), voiceOutcome: () => ({ status: state.parent }), speaking: () => true }),
+    getPowerMonitor: () => ({ getSystemIdleState: () => state.locked ? 'locked' : 'active' }),
+    getInUse: () => ({ now: () => false }),
+    log: () => {}
+  })
+  assert.equal(gate.activeExpressionGate({preparationParentSeq:4}).busy,false)
+  assert.equal(gate.activeExpressionGate().busy,true)
+  state.seq=5;assert.equal(gate.activeExpressionGate({preparationParentSeq:4}).busy,true);state.seq=4;state.parent='failed';assert.equal(gate.activeExpressionGate({preparationParentSeq:4}).busy,true)
+  state.parent='playing';for(const [key,value]of [['chat','busy'],['sleeping','sleeping'],['paused','paused'],['focused','focused'],['game','game'],['locked','locked']]){state[key]=true;assert.equal(gate.activeExpressionGate({preparationParentSeq:4})[value],true,key);state[key]=false}
+  state.hush=false;assert.equal(gate.activeExpressionGate({preparationParentSeq:4}).hush,true)
 })

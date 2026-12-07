@@ -86,69 +86,37 @@ const voiceprint = require('./voiceprint')
 const vad = require('./vad')   // 0.52.0 Silero VAD：响但不是人声的第二道闸（sherpa 自带 VAD，模型同 AIRI）
 let hearFirstLogged = false
 
-/* ---------------- 0.35.0 在场判定（全程序唯一真相） ----------------
- * 三条主动通道（看屏 / 时间观念 / 黏人 / 废话）都必须过这道闸。
- * 10-29 实证：用户出门 6 小时，她每 15 分钟看一次屏幕还说话，回来后问「是不是不该开你」。
- * 根因是 watch.js 里 idleMs 只定义没调用，谁都不知道人走了。 */
-let presenceInst = null
-function getPresence () {
-  if (presenceInst) return presenceInst
-  presenceInst = presence.createPresence({
-    inputFacts: () => inputSource.singleton.snapshot(),
-    sleepState: () => nudgeRec,
-    idleSec: () => {
-      try { return inputSource.idleSec() } catch { return -1 }
-    },
-    /* 0.55.0「还有东西是没有做的吗」：三条证据（全屏 / 音频会话 / 听感持续有声）
-       收进 ./inUse 一处判定——0.54.x 在 index.js 与 presenceState.js 各抄一份，
-       留白回合那条链因此漏接了一整版。现在所有消费点都调 inUse.now()。 */
-    inUse: () => {
-      try { return require('./inUse').now() } catch { return false }
-    },
-    log
-  })
-  return presenceInst
-}
-/** 给各通道用的门禁：'here' | 'away' | 'gone' */
-function presenceState () {
-  try { return getPresence().state() } catch { return 'unknown' }
-}
+/* ---------------- 0.35.0 在场判定（全程序唯一真相，已提取至 presenceGate.js） ----------------
+ * 三条主动通道（看屏 / 时间观念 / 黏人 / 废话）都必须过这道闸。 */
 const activeCompanionship = require('./activeCompanionship')
+const { createPresenceGate } = require('./presenceGate')
+const presenceGate = createPresenceGate({
+  presence,
+  inputSource,
+  activeCompanionship,
+  contactSessionMod: require('./contactSession'),
+  sleepQuietNow,
+  getNudgeRec: () => nudgeRec,
+  cfg,
+  study,
+  getStudySess: () => studySess,
+  inner,
+  chatBusy,
+  isGameHeavyNow,
+  getPetBridge: () => require('../petBridge'),
+  getPowerMonitor: () => require('electron').powerMonitor,
+  getInUse: () => require('./inUse'),
+  log
+})
+function getPresence () { return presenceGate.getPresence() }
+function presenceState () { return presenceGate.presenceState() }
+function contactSessionInfo () { return presenceGate.contactSessionInfo() }
+function chatterPresenceState () { return presenceGate.chatterPresenceState() }
+function activeExpressionGate (opts) { return presenceGate.activeExpressionGate(opts) }
+function userAwakeNow () { return presenceGate.userAwakeNow() }
 const expressionDelivery = require('./expressionDelivery').singleton
 const talkResources = require('./localTalkResources').create({endpoint:()=>localLlm.stats().url,foreground:()=>require('../fullscreen').foreground()})
 let localTalkTask = null
-/* A bounded contact window bridges fresh interaction and a confirmed departure.
- * It is independent of own-work admission, evidence-backed, and never persisted. */
-const contactSession = require('./contactSession').createContactSession({
-  facts: () => getPresence().get(),
-  input: () => inputSource.singleton.snapshot(),
-  locked: () => require('electron').powerMonitor.getSystemIdleState(300) === 'locked'
-})
-function contactSessionInfo () { return contactSession.read() }
-function chatterPresenceState () {
-  const state = presenceState()
-  if (state !== 'unknown') return state
-  return contactSessionInfo().active ? 'session' : state
-}
-function activeExpressionGate ({ preparationParentSeq = 0 } = {}) {
-  let locked=true
-  try { locked=require('electron').powerMonitor.getSystemIdleState(300)==='locked' } catch {}
-  let focused=false
-  try { focused=!!study.active(studySess) || Number(cfg().focusUntil)>Date.now() } catch {}
-  const input = inputSource.singleton.snapshot()
-  const presenceFacts = (() => { try { return getPresence().get() } catch { return null } })()
-  const session = contactSessionInfo()
-  const bridge = require('../petBridge')
-  // Only this verified playing parent may exempt its own speech from busy.
-  // Chat, sleep, quiet, focus, contact and game admission remain unchanged.
-  const ownParent = preparationParentSeq > 0 && bridge.voiceStats().lastSpeakSeq === preparationParentSeq && bridge.voiceOutcome(preparationParentSeq).status === 'playing'
-  return activeCompanionship.expressionGate({input,presence:presenceFacts,session,now:Date.now(),sleeping:sleepQuietNow(),locked,
-    paused:cfg().petPaused===true||cfg().chatterOn===false,hush:!inner.hushAllows('narration'),
-    focused,busy:chatBusy()||(bridge.speaking()&&!ownParent),game:isGameHeavyNow(),gameOptIn:cfg().desktopAwarenessGameCpuTrial===true})
-}
-function userAwakeNow () {
-  try { return activeExpressionGate().ok } catch { return false }
-}
 function localTalkAdmission ({running=false}={}) {
   const expression=activeExpressionGate()
   let game=true
@@ -7977,7 +7945,7 @@ module.exports = { activeCompanionshipStatus, activeCompanionshipControl, deskto
   onRoleSwitched: () => {
     cancelSpeech('role-switched')
     try { if (blankInst) blankInst.invalidate() } catch { }
-    contactSession.reset()
+    presenceGate.resetContactSession()
     try { if (missingInst) missingInst.reset() } catch { }
     try {
       const ra = getRoleAway()
