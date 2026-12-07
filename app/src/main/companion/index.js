@@ -6130,782 +6130,274 @@ async function onComposeBackchannel () {
   return true
 }
 
-function registerIpc () {
-  // 0.50.0 本地大模型自动路由：启动即按配置接线路由 + 后台首探（在线与否都不影响云端主路）
-  try {
-    applyLocalLlm()
-    localLlm.probe().catch(() => { })
-  } catch (e) { log('[localLlm] 初始化失败：' + (e && e.message)) }
-  // 语音请求代理：启动时按配置初始化（空=跟随系统，direct=强制直连，其它=自定义规则）
-  try { require('./tts').setTtsProxy(cfg().netProxy) } catch (err) { log('[companion] 初始化 TTS 代理失败:', err.message) }
-  // 0.48.0 声纹：路径对齐 userData/voiceprint/，配置跟 global.companion 走；引擎后台预热
-  try {
-    const { app } = require('electron')
-    const vpDir = path.join(app.getPath('userData'), 'voiceprint')
-    // 0.52.0 VAD 模型与声纹模型同目录（userData/voiceprint/），懒下载、终身用
-    try {
-      vad.configure({ modelPath: path.join(vpDir, 'silero_vad.onnx'), on: cfg().vadOn !== false, log })
-    } catch (e) { log('[vad] 配置失败：' + (e && e.message)) }
-    const c0 = cfg()
-    voiceprint.configure({
-      modelPath: path.join(vpDir, 'eres2net.onnx'),
-      templatePath: path.join(vpDir, 'template.json'),
-      on: c0.voiceprintOn !== false,
-      enroll: c0.voiceprintEnroll === true,
-      same: c0.voiceprintSame, maybe: c0.voiceprintMaybe,
-      log
-    })
-    voiceprint.ensureEngine().catch(() => { }) // 后台预热（首次可能下模型），失败留 reason 由 verify 诚实降级
-    // 设置页 UI 暂未接：撤回途径=删 userData/voiceprint/template.json（导读已写明），状态看日志 [voiceprint]
-  } catch (e) { log('[voiceprint] 初始化失败：' + (e && e.message)) }
-  // 0.24.0 电脑画像：原始缓存落 <userData>/pc-profile/，摘要落角色工作区 pc/
-  try {
-    const { app } = require('electron')
-    require('../profile').init({ dataRoot: app.getPath('userData'), log })
-    // 0.24.0 健康记录：原始数据落 <userData>/health/log.jsonl（跟角色无关，是主人自己的身体数据）
-    try { require('../health').init({ dataRoot: app.getPath('userData'), log }) } catch (e) { log('[health] 初始化失败: ' + e.message) }
-    // 角色/工作区是异步加载的，等 8 秒再按开关决定要不要采样（首次采集也在里面）
-    const t = setTimeout(() => { try { syncProfile() } catch (e) { log('[profile] 启动调度失败: ' + e.message) } }, 8000)
-    if (t.unref) t.unref()
-  } catch (e) { log('[profile] 初始化失败: ' + e.message) }
-  // 自设（用户资料）开机同步进会话提示词
-  syncUserProfile()
-  // 她的记录（0.20.0）：日记 / 成长年表 / 长出来的习惯与好恶 / 当前关系状态
-  ipcMain.handle('mind:snapshot', () => {
-    try {
-      const ws = require('../assistant').workspaceDirFor((character.get() || {}).id)
-      if (!ws) return { ok: false, error: '还没初始化好，稍后再试' }
-      const s = require('./self')
-      let growth = ''
-      try { growth = fs.readFileSync(path.join(ws, 'self', 'growth.md'), 'utf8') } catch { }
-      return {
-        ok: true,
-        charName: (character.get() || {}).name || '',
-        wsDir: ws,
-        days: s.recentDays(ws, 7),
-        growth,
-        habits: s.getHabits(ws),
-        tastes: s.getTastes(ws),
-        state: s.getState(ws),
-        today: s.dayStats(ws)
-      }
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  // 手动触发（验收用，否则要等到晚上才写得出来）
-  ipcMain.handle('mind:write-now', async () => {
-    try { return await inner.writeDayDiary() } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  ipcMain.handle('mind:distill-now', async () => {
-    try { return await inner.distill() } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  /* 0.21.0 自我层：负反馈可回滚（测试期核心诉求）
-   * 三个动作分工明确：
-   *   feedback      看当前状态（安静度/冷淡/连续被无视/今日发言与回应率）
-   *   feedback-reset 只清零情绪，事件流与日记一篇不动
-   *   feedback-rollback 回到「几小时前」的状态（找当时最近的那条快照） */
-  ipcMain.handle('mind:feedback', () => {
-    try { return { ok: true, data: inner.overview() } } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  ipcMain.handle('mind:feedback-reset', () => {
-    try {
-      const r = inner.resetFeedback()
-      if (r && r.ok && r.committed) {
-        log('[inner] 情绪已清零（事件流与日记保留）' + (r.snapshotCommitted === false ? '；状态快照未保存' : ''))
-      } else {
-        log('[inner] 情绪清零未保存：' + (r && r.error || '提交未确认'))
-      }
-      return r
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  ipcMain.handle('mind:feedback-rollback', (_e, hours) => {
-    try {
-      const h = Math.max(0.1, Math.min(24 * 30, Number(hours) || 24))
-      const r = inner.rollbackFeedback(Math.round(h * 3600 * 1000))
-      if (r && r.ok && r.committed) {
-        log('[inner] 状态已回滚到 ' + new Date(r.at).toLocaleString('zh-CN', { hour12: false }) +
-          '（quiet=' + r.state.quiet.toFixed(2) + ' cold=' + r.state.cold.toFixed(2) + '）' +
-          (r.snapshotCommitted === false ? '；状态快照未保存' : ''))
-      } else {
-        log('[inner] 回滚失败：' + (r && r.error === 'no-snapshot' ? '那个时间点没有快照' : r && r.error || '提交未确认'))
-      }
-      return r
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  // 0.37.0 她自己待着：设置页看「今天她自己做了几件 / 上一件是什么」
-  ipcMain.handle('mind:curiosity', () => {
-    try {
-      const st = getCuriosity().status()
-      const log2 = inner.selfLog(6)
-      return {
-        ok: true,
-        data: Object.assign({}, st, {
-          recent: log2.map((e) => ({ at: Number(e.t) || 0, text: String(e.text || '') })).reverse(),
-          // 0.36.0 语义判读的现行状态（此前算好了却没人显示，用户根本无法确认它有没有在生效）
-          judge: (() => { try { return inner.judgeStatus() } catch { return null } })()
-        })
-      }
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  // 跨天检索（验收用：问「上周三」到底能不能找回那一天）
-  ipcMain.handle('mind:recall', (_e, q, k) => {
-    try {
-      const hits = inner.searchDays(String(q || ''), Number(k) || 5)
-      const ws = require('../assistant').workspaceDirFor((character.get() || {}).id)
-      const s = require('./self')
-      return { ok: true, hits: hits.map((h) => Object.assign({}, h, { text: ws ? s.readDay(ws, h.date).slice(0, 600) : '' })) }
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  /* ---- 第 1 期：做梦 + 审查队列 ---- */
-  ipcMain.handle('mind:dream-now', async () => {
-    try { return await dreamRun('manual') } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  /* ---- 0.45.2 自主活动：状态 + 测试跑（设置页「让她现在就跑一场」） ---- */
-  ipcMain.handle('autonomy:status', () => {
-    try { return autonomyInst ? autonomyInst.status() : { on: false, level: 1 } } catch { return null }
-  })
-  ipcMain.handle('autonomy:run-now', async () => {
-    try {
-      if (!autonomyInst) startAutonomy()
-      const r = await autonomyInst.tick({ force: true })
-      return r || { ok: false, why: 'running' }
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  ipcMain.handle('mind:dream-status', () => {
-    const ws = curWsDir
-    if (!ws) return { ok: false }
-    const st = self.getState(ws) || {}
-    const items = review.load(ws)
-    return {
-      ok: true,
-      lastDream: st.lastDream || '',
-      lastDreamAt: Number(st.lastDreamAt) || 0,
-      dreaming,
-      pending: review.pending(items).length,
-      autoApprove: cfg().dreamAutoApprove === true
-    }
-  })
-  ipcMain.handle('mind:review-list', () => {
-    if (!curWsDir) return { ok: false, pending: [], recent: [] }
-    const items = review.load(curWsDir)
-    return { ok: true, pending: review.pending(items), recent: review.recent(items, 12) }
-  })
-  ipcMain.handle('mind:review-decide', (_e, id, action) => {
-    try {
-      if (!curWsDir) return { ok: false, error: 'no-ws' }
-      const scope=Object.freeze({workspace:curWsDir,roleId:curRoleId()})
-      const loaded=review.loadReceipt(scope.workspace)
-      if(!loaded.ok)return{ok:false,error:loaded.reason||'review-read-failed'}
-      let items=loaded.items
-      const retry=action==='approve'?items.find(row=>row.id===String(id||'')&&row.status==='approved'&&row.kind==='memory'&&row.memorySourceRequired===1):null
-      const d = retry?{items,item:retry}:review.decide(items, String(id || ''), action === 'approve' ? 'approve' : 'reject')
-      items = d.items
-      let applied = false
-      let failure=''
-      if (d.item && action === 'approve') {
-        d.item.applyAttempt={status:'started',at:Date.now(),key:d.item.key}
-        review.save(scope.workspace,items)
-        const receipt=applyReviewItem(d.item,scope)
-        if(receipt?.ok===true&&receipt.committed===true){
-          items=review.markApplied(items,d.item.id,receipt.before||[]).items
-          d.item.applyAttempt={...d.item.applyAttempt,status:'committed'}
-          d.item.projectionKind=receipt.projectionKind||d.item.kind
-          applied=true
-        }else{
-          failure=receipt?.reason||'commit-unconfirmed'
-          d.item.applyAttempt={...d.item.applyAttempt,status:'not-committed',reason:failure,uncertain:receipt?.uncertain===true}
-        }
-      }
-      review.save(scope.workspace, items)
-      log('[review] ' + (action === 'approve' ? '批准' : '拒绝') + ' #' + String(id || '') + (applied ? '（已落地）' : ''))
-      return { ok: !failure, applied, ...(failure?{error:failure}:{}) }
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  ipcMain.handle('mind:review-rollback', (_e, id) => {
-    try {
-      if (!curWsDir) return { ok: false, error: 'no-ws' }
-      const items = review.load(curWsDir)
-      const r = review.rollback(items, String(id || ''))
-      if (r.item) review.save(curWsDir, r.items)
-      log('[review] 回滚 #' + String(id || '') + (r.error ? ' 失败: ' + r.error : ' 成功'))
-      return { ok: !r.error, error: r.error }
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  /* ---- 第 3 期：她的工具自迭代（面板批准部署 / 停用 / 删除） ---- */
-  ipcMain.handle('mind:ut-list', () => {
-    try { return { ok: true, tools: require('../assistant/userTools').list() } }
-    catch (err) { return { ok: false, error: err && err.message, tools: [] } }
-  })
-  ipcMain.handle('mind:ut-decide', (_e, name, action) => {
-    try {
-      const ut = require('../assistant/userTools')
-      const n = String(name || '')
-      if (action === 'enable') return ut.deploy(n)
-      if (action === 'disable') return ut.undeploy(n)
-      if (action === 'delete') return ut.remove(n)
-      if (action === 'log') return { ok: true, runs: ut.runLog(n, 5) }
-      return { ok: false, error: '未知操作 ' + action }
-    } catch (err) { return { ok: false, error: err && err.message } }
-  })
-  ipcMain.handle('companion:init', () => {
-    return {
-      characters: character.list(),
-      history: character.history(character.get().id),
-      settings: settingsView()
-    }
-  })
-  ipcMain.handle('companion:settings', () => settingsView())
-  // 0.45.14 今日互动统计（社交数据面板）
-  ipcMain.handle('companion:interact-stats', () => {
-    statRoll()
-    let rhythmToday = 0
-    try { rhythmToday = (rhythmInst ? rhythmInst.status().todayCount : 0) } catch { }
-    let autonomyToday = 0
-    try { autonomyToday = (autonomyInst ? autonomyInst.status().todayCount : 0) } catch { }
-    return {
-      day: interactStats.day,
-      saidToday: interactStats.said,
-      rhythmToday,
-      autonomyToday,
-      reviewAddedToday: interactStats.reviewAdded,
-      reachSentToday: interactStats.reachSent
-    }
-  })
+const { createIpcRegistrar } = require('./ipcRegister')
+let ipcRegistrarInst = null
 
-  ipcMain.handle('companion:models', async (_e, baseUrl, apiKey) => llm.listModels({ baseUrl, apiKey }))
-  // 0.50.0 本地大模型：设置页探测按钮 → 强制重探并回状态（在线/离线/自动选中的模型）
-  ipcMain.handle('companion:local-llm-probe', async () => {
-    applyLocalLlm()
-    await localLlm.probe({ force: true })
-    return localLlm.stats()
-  })
-  // 0.18.0 M3 屏幕监控陪伴：状态/配置（getWatch 首次调用时按现有配置排定时器）
-  ipcMain.handle('watch:status', () => getWatch().status())
-  ipcMain.handle('watch:patch', (_e, p) => { const next = getWatch().patch(p || {}); return { ok: true, config: next } })
-  // 0.18.0 第二批：桌宠渲染层回报骨架里的动画名（只有角色所在的屏会回）
-  ipcMain.on('pet:anim-report', (_e, d) => {
-    const charId = String((d && d.charId) || '')
-    const list = Array.isArray(d && d.list) ? d.list.slice(0, 300) : []
-    if (!charId) return
-    animCache.charId = charId
-    animCache.list = list
-    animCache.at = Date.now()
-    log('[pet] 动作清单 ' + charId + ' → ' + list.length + ' 个')
-  })
-  // 0.18.0 第一批 · 闹钟（列表/新增/删除/启停）
-  ipcMain.handle('companion:alarm-list', () => getAlarms().list())
-  ipcMain.handle('companion:alarm-add', (_e, a) => getAlarms().add(a || {}))
-  ipcMain.handle('companion:alarm-del', (_e, id) => getAlarms().remove(id))
-  ipcMain.handle('companion:alarm-toggle', (_e, id, on) => getAlarms().setEnabled(id, !!on))
-  // 桌宠暂停/继续（右键菜单/托盘用）：停掉自主走动与主动发声，恢复后照原档位继续
-  // 0.18.0 第二批 · 动作清单（Spine moves）：渲染层是唯一知道骨架里有哪些动画的地方，
-  // 所以由主进程发命令问它，它回 pet:anim-report；设置页再向主进程要缓存。
-  ipcMain.handle('pet:anim-list', async () => {
-    const ch = character.get()
-    animCache.requestedAt = Date.now()
-    bcast('pet:cmd', { kind: 'anim-list' })
-    await new Promise((r) => setTimeout(r, 600))
-    const fresh = animCache.charId && ch && animCache.charId === ch.id
-    return { ok: true, charId: ch ? ch.id : '', list: fresh ? animCache.list : [], stale: !fresh }
-  })
-  ipcMain.handle('pet:anim-play', (_e, name) => {
-    const n = String(name || '').slice(0, 120)
-    if (!n) return { ok: false, error: '没有动作名' }
-    bcast('pet:cmd', { kind: 'anim-play', name: n })
-    return { ok: true }
-  })
-  ipcMain.handle('pet:set-paused', (_e, on) => {
-    const next = !!on
-    patchCfg({ petPaused: next })
-    try { pet.setPaused(next) } catch { }
-    bcast('pet:config', { petPaused: next })
-    return next
-  })
-  /* ---- 0.24.0 电脑画像（只读档案：看状态 / 立即采 / 读某段 / 清空） ---- */
-  ipcMain.handle('profile:status', () => {
-    try { return { ok: true, ...require('../profile').status({ wsDir: curWsDir }) } } catch (e) { return { ok: false, error: e.message } }
-  })
-  ipcMain.handle('profile:collect', async (_e, opts) => {
+function getInteractStatsView () {
+  statRoll()
+  let rhythmToday = 0
+  try { rhythmToday = (rhythmInst ? rhythmInst.status().todayCount : 0) } catch { }
+  let autonomyToday = 0
+  try { autonomyToday = (autonomyInst ? autonomyInst.status().todayCount : 0) } catch { }
+  return {
+    day: interactStats.day,
+    saidToday: interactStats.said,
+    rhythmToday,
+    autonomyToday,
+    reviewAddedToday: interactStats.reviewAdded,
+    reachSentToday: interactStats.reachSent
+  }
+}
+
+function patchCompanionSettings (patch) {
+  let stBefore = null
+  try { stBefore = screenText.status() } catch { }
+  patchCfg(patch)
+  if (patch.feedbackMode != null) {
     try {
-      const prof = require('../profile')
-      if (!curWsDir) return { ok: false, error: '还没拿到角色工作区' }
-      const c = cfg()
-      const days = Math.max(1, Math.min(90, Number((opts && opts.days) || c.pcProfileDays) || 14))
-      const r = await prof.runCollect({ wsDir: curWsDir, days, force: true, log })
-      return r
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-  ipcMain.handle('profile:read', (_e, section) => {
-    try {
-      const text = require('../profile').readSection(curWsDir, section)
-      return { ok: !!text, text }
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-  ipcMain.handle('profile:clear', () => {
-    try {
-      const r = require('../profile').clear({ wsDir: curWsDir })
-      log('[profile] 已清空画像档案（删除 ' + r.removed + ' 个文件）')
-      return r
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  // 0.44.0 只清键盘记录（设置页单独的按钮；记录是敏感数据，必须能单独删）
-  ipcMain.handle('keys:clear', () => {
-    try {
-      const r = require('../profile/keys').clearAll()
-      log('[keys] 已清空输入记录（删除 ' + r.files + ' 个文件）')
-      return { ok: true, removed: r.files }
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  /* ---- 0.24.0 健康记录（睡眠 / 血压 / 心态 / 体重） ---- */
-  ipcMain.handle('health:log', (_e, entry) => {
-    try {
-      const h = require('../health')
-      const r = h.record(Object.assign({ source: 'settings' }, entry || {}))
-      if (r.ok) {
-        try { h.writeSummary(curWsDir, { days: 14 }) } catch { }
-        log('[health] 设置页记录 ' + r.entry.date)
-      }
-      return r
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-  ipcMain.handle('health:list', (_e, days) => {
-    try { return { ok: true, rows: require('../health').list({ days: Math.max(1, Math.min(365, Number(days) || 30)) }) } } catch (e) { return { ok: false, error: e.message } }
-  })
-  ipcMain.handle('health:stats', (_e, days) => {
-    try { return { ok: true, ...require('../health').stats({ days: Math.max(1, Math.min(365, Number(days) || 14)) }) } } catch (e) { return { ok: false, error: e.message } }
-  })
-  ipcMain.handle('health:clear', () => {
-    try {
-      const r = require('../health').clear()
-      log('[health] 已清空全部健康记录')
-      return r
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  /* ---- 0.34.0 陪看字幕：OCR 读屏幕字幕 → 每轮拼进提示词 ---- */
-  ipcMain.handle('screentext:status', () => {
-    try { return { ok: true, ...screenText.status(), peek: screenText.peek() } } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  ipcMain.handle('screentext:start', () => {
-    try {
-      attachScreenText()
-      // 先落配置再启动：patchCfg 里那段「重排」在未运行时是空操作，不会把刚起来的定时器又停掉
-      patchCfg({ screenTextOn: true })
-      const r = screenText.start()
-      if (!r.ok) return r
-      return { ok: true, status: screenText.status() }
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  ipcMain.handle('screentext:stop', () => {
-    try {
-      const wasOn = screenText.status().on
-      patchCfg({ screenTextOn: false })
-      if (wasOn && screenText.status().on) screenText.stop('手动')
-      return { ok: true, status: screenText.status() }
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  ipcMain.handle('screentext:rect', (_e, rect) => {
-    try {
-      const w = Math.round(Number(rect && rect.w) || 0)
-      const h = Math.round(Number(rect && rect.h) || 0)
-      if (w < 40 || h < 12) return { ok: false, error: '框太小了（至少 40×12）' }
-      const r = { x: Math.round(Number(rect.x) || 0), y: Math.round(Number(rect.y) || 0), w, h }
-      patchCfg({ screenTextRect: r })
-      return { ok: true, rect: r }
-    } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  ipcMain.handle('screentext:once', async () => {
-    try { return await screenText.once() } catch (e) { return { ok: false, error: e.message } }
-  })
-
-  // 框字幕：每块屏盖一层选区层，松手把 DIP 矩形存进配置
-  ipcMain.handle('screentext:pick', () => new Promise((resolve) => {
-    try {
-      require('./screentext/picker').pick((rect) => {
-        if (!rect) return resolve({ ok: false, error: '没框（或者框太小）' })
-        patchCfg({ screenTextRect: rect })
-        resolve({ ok: true, rect })
-      })
-    } catch (e) { resolve({ ok: false, error: e.message }) }
-  }))
-
-  ipcMain.handle('companion:patch-settings', (_e, patch) => {
-    // 陪看字幕：设置页每次保存都会带上全部字段，所以要先记下「改之前」的样子，
-    // 才判断得出这次是不是真的动了屏幕字幕相关的东西（不然每次保存都把定时器停一遍）
-    let stBefore = null
-    try { stBefore = screenText.status() } catch { }
-    patchCfg(patch)
-    // 0.21.0 负反馈开关：改完立刻生效（关掉后不再累加；已记录的数值保留，要归零走 mind:feedback-reset）
-    if (patch.feedbackMode != null) {
-      try {
-        const mode = inner.setFeedback(patch.feedbackMode)
-        log('[inner] 负反馈 ' + (mode === 'off' ? '已关闭（不再累加情绪）' : '已开启'))
-      } catch { }
-    }
-    // 0.24.0 随身服务：开关/端口变化 → 启动/停止/换口
-    if (patch.remoteOn != null || patch.remotePort != null) syncRemote()
-    // 0.37.0 她自己待着：开关实时启停（关掉后她已经记下的事不会删）
-    if (patch.curiosityOn != null) {
-      if (patch.curiosityOn) startCuriosity()
-      else { stopCuriosity(); log('[curiosity] 已关闭') }
-    }
-    // 0.38.0 游戏弹幕层：开关/字号/速度改完立刻生效（弹幕窗开着的时候不用重启）
-    if (patch.danmakuOn != null) {
-      try {
-        const dk = require('../danmaku')
-        if (patch.danmakuOn === false) dk.stop('setting-off')
-        else if (require('../gameMode').isActive()) dk.start('game')
-      } catch (e) { log('[danmaku] 开关切换失败: ' + (e && e.message)) }
-    }
-    if (patch.danmakuLock != null) {
-      try { require('../danmaku').setLock(patch.danmakuLock !== false) } catch { }
-    }
-    if (patch.danmakuFontSize != null || patch.danmakuSpeed != null) {
-      try { require('../danmaku').config({}) } catch { }
-    }
-    // 0.24.0 电脑画像：开关/天数变化 → 启停采样、必要时补采
-    // 0.44.0 keyLogOn 变化也要重建：键盘采集是独立的 PowerShell worker，得显式停/起
-    if (patch.pcProfileOn != null || patch.pcProfileDays != null || patch.keyLogOn != null) syncProfile()
-    // 桌面角色开关实时生效
-    if (patch.petOn === true) pet.show()
-    else if (patch.petOn === false) pet.hide()
-    // 角色大小实时生效：广播给 overlay 重新按比例布置舞台
-    if (patch.petScale != null) bcast('pet:config', { scale: patch.petScale })
-    // 回复语言实时生效：overlay 触摸语音短语跟着切语种
-    if (patch.replyLang != null) bcast('pet:config', { replyLang: patch.replyLang })
-    // 朗读 AI 回复开关实时生效
-    if (patch.readReply != null) bcast('pet:config', { readReply: !!patch.readReply })
-    // 2.x 语音：收音模式 / 打断开关实时下发（overlay 麦克风行为）
-    if (patch.micMode != null) bcast('pet:config', { micMode: patch.micMode })
-    if (patch.interruptOn != null) bcast('pet:config', { interruptOn: !!patch.interruptOn })
-    // 0.18.0 M3 屏幕监控：watch*/ts*（时间观念）字段有变化 → 重排看屏定时器（含总开关启停）
-    if (Object.keys(patch).some((k) => String(k).startsWith('watch') || String(k).startsWith('ts'))) getWatch().patch({})
-    // 0.34.0 陪看字幕：只在这几个字段**真的变了**时才重排（每次保存都带全字段，不能无脑重排）
-    if (Object.keys(patch).some((k) => String(k).startsWith('screenText')) && stBefore) {
-      const c = cfg()
-      const changed =
-        (patch.screenTextOn != null && !!patch.screenTextOn !== !!stBefore.enabled) ||
-        (patch.screenTextRect != null && JSON.stringify(patch.screenTextRect || null) !== JSON.stringify(stBefore.rect || null)) ||
-        (patch.screenTextInterval != null && Number(patch.screenTextInterval) !== Number(stBefore.interval)) ||
-        (patch.screenTextHideSelf != null && !!patch.screenTextHideSelf !== !!stBefore.hideSelf)
-      if (changed) {
-        try {
-          if (stBefore.on) screenText.stop('改配置')
-          if (c.screenTextOn) screenText.start()
-        } catch (e) { log('[screentext] 重排失败：' + (e && e.message)) }
-      }
-    }
-    // 5.5 悬停按钮的「主题/音效」动作：改配置后实时广播换外观
-    if (patch.petTheme != null) bcast('pet:config', { petTheme: patch.petTheme })
-    if (patch.petSound != null) bcast('pet:config', { petSound: !!patch.petSound })
-    // 0.18.0 第一批：气泡外观 / 说话声 / 状态气泡 / 输入气泡 / 帧率 / 暂停 实时下发
-    if (patch.petBubbleScale != null) bcast('pet:config', { petBubbleScale: Number(patch.petBubbleScale) })
-    if (patch.petFontScale != null) bcast('pet:config', { petFontScale: Number(patch.petFontScale) })
-    if (patch.petSoundKinds != null) bcast('pet:config', { petSoundKinds: patch.petSoundKinds })
-    if (patch.petVrmaActs !== undefined) bcast('pet:config', { petVrmaActs: patch.petVrmaActs })
-    if (patch.petSpeechOn != null) bcast('pet:config', { petSpeechOn: !!patch.petSpeechOn })
-    if (patch.petSpeechPitch != null) bcast('pet:config', { petSpeechPitch: patch.petSpeechPitch })
-    if (patch.petSpeechRate != null) bcast('pet:config', { petSpeechRate: patch.petSpeechRate })
-    if (patch.petStatusBubble != null) bcast('pet:config', { petStatusBubble: !!patch.petStatusBubble })
-    if (patch.petInputBubble != null) bcast('pet:config', { petInputBubble: !!patch.petInputBubble })
-    if (patch.petFps != null) bcast('pet:config', { petFps: Number(patch.petFps) || 30 })
-    if (patch.petPaused != null) {
-      try { pet.setPaused(!!patch.petPaused) } catch { }
-      bcast('pet:config', { petPaused: !!patch.petPaused })
-    }
-    // S2 桌宠行为：走动档位 / 全屏让位，改完立刻重排（关掉让位要马上把角色放回来）
-    if (patch.petWalk != null || patch.petFullscreenHide != null) {
-      try {
-        pet.refreshBehavior()
-        pet.setSuspended(require('../fullscreen').isFull())
-      } catch (err) { log('[companion] 桌宠行为刷新失败:', err.message) }
-      // 0.22.0 修复：整层让位（overlay hide）也要跟着开关重排——
-      // 不然关掉「全屏自动隐藏角色」后，全屏时整层还是被 main.js 收走
-      if (fullscreenSyncFn) { try { fullscreenSyncFn(require('../fullscreen').isFull()) } catch { } }
-    }
-    return true
-  })
-
-  // 长期记忆账本（可视化 + 手动删除）——0.18.0 起统一读助手核心账本（面板/QQ/桌宠同一份，从聊天自动产生）
-  ipcMain.handle('companion:memory-list', () => {
-    const id = character.get().id
-    migrateLegacyMemory(id)
-    const facts = (require('../assistant').memoryFacts(id) || []).slice(-120).reverse()
-    return facts.map((f) => ({ seq: f.seq, cat: f.cat, text: f.text, date: f.date, importance: f.importance, source: f.source }))
-  })
-  ipcMain.handle('companion:memory-del', (_e, seq) => {
-    try { return require('../assistant').memoryRemoveBySeq(character.get().id, seq) } catch { return false }
-  })
-
-  ipcMain.handle('companion:set-active', (_e, id) => {
-    const nc = switchChar(id)
-    return { char: nc, history: character.history(id) }
-  })
-
-  ipcMain.handle('companion:save-character', (_e, char) => {
-    character.upsert(char)
-    const nc = character.get(char.id)
-    pet.refresh(nc)
-    // 自设跟角色卡走：存的是当前角色时，立刻把该卡的用户资料同步给助手会话
-    try { if (nc && character.get().id === nc.id) syncUserProfile() } catch { }
-    return nc
-  })
-  ipcMain.handle('companion:new-character', (_e, name) => {
-    const id = character.newId(name || 'char')
-    const char = { ...JSON.parse(JSON.stringify(character.get())), id, name: name || '新角色', worldBook: [], createdAt: Date.now() }
-    character.upsert(char)
-    return char
-  })
-  ipcMain.handle('companion:del-character', (_e, id) => {
-    const chars = character.list()
-    if (chars.length <= 1) return false
-    character.remove(id)
-    pet.refresh(character.get())
-    return true
-  })
-
-  ipcMain.handle('companion:import-asset', async (_e, charId, kind) => {
-    const filters = kind === 'vrm'
-      ? [{ name: '3D 模型', extensions: ['vrm', 'glb'] }]
-      : kind === 'spine'
-        ? [{ name: 'Spine', extensions: ['skel', 'json', 'atlas', 'png'] }]
-        : [{ name: '图片', extensions: ['png', 'webp', 'jpg', 'gif'] }]
-    // Spine 支持一次多选（atlas + skel/json + png），单选时自动在同目录补齐同名三件套
-    const props = kind === 'spine' ? ['openFile', 'multiSelections'] : ['openFile']
-    const r = await dialog.showOpenDialog(win, { filters, properties: props })
-    if (r.canceled || !r.filePaths.length) return kind === 'spine' ? [] : ''
-    if (kind !== 'spine') return character.importAsset(charId, r.filePaths[0])
-    // 归一化：正斜杠 + 统一小写扩展名判断
-    let picked = r.filePaths.map((p) => path.normalize(p))
-    // 自动补齐：对每个选中的主名（stem），同目录补齐同名 atlas / skel / json / png。
-    // 之前只在单选时补，选 atlas+skel 两个文件时 png 不会跟进来，
-    // 资产目录缺贴图 → 加载一直 Couldn't load image → 小蓝星
-    const stemOf = (p) => path.basename(p).replace(/\.(atlas|skel|json|png)$/i, '')
-    const isSpineExt = (p) => /\.(atlas|skel|json|png)$/i.test(p)
-    const stems = [...new Set(picked.filter(isSpineExt).map(stemOf))]
-    for (const stem of stems) {
-      const dir = path.dirname(picked.find((p) => isSpineExt(p) && stemOf(p) === stem))
-      for (const ext of ['.atlas', '.skel', '.json', '.png']) {
-        const cand = path.join(dir, stem + ext)
-        if (!picked.some((p) => p.toLowerCase() === cand.toLowerCase()) && fs.existsSync(cand)) picked.push(cand)
-      }
-    }
-    return picked.map((p) => character.importAsset(charId, p))
-  })
-
-  // 桌面角色窗口 IPC（当前角色 getter / 配置回写）
-  pet.registerIpc(() => character.get(), patchCfg)
-  pet.setWsDirGetter(() => curWsDir) // 0.75.8 缝③补线：家具休息回喂 mood 需要 ws 目录
-
-  ipcMain.handle('companion:asset-url', (_e, p) => character.assetUrl(p))
-
-  // 渲染层贴图兜底：自定义协议 fetch 偶发 Failed to fetch（Image 的 CORS 校验更严），
-  // 这里直接主进程读本地文件转 dataURL 返回，彻底绕开协议链路
-  ipcMain.handle('companion:asset-data', (_e, p) => {
-    try {
-      const abs = String(p || '').replace(/\\/g, '/')
-      if (!/^[a-zA-Z]:\//.test(abs) || !fs.existsSync(abs)) return null
-      const ext = (abs.match(/\.([a-z0-9]+)$/i) || [])[1] || ''
-      const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }[ext.toLowerCase()]
-      if (!mime) return null
-      return 'data:' + mime + ';base64,' + fs.readFileSync(abs).toString('base64')
-    } catch (e) {
-      log('[companion] asset-data 失败:', e && e.message)
-      return null
-    }
-  })
-
-  // 诊断：把渲染层 canvas 整帧存成 png，直接看画没画、画成什么样
-  ipcMain.handle('companion:log-image', (_e, name, dataUrl) => {
-    try {
-      const b64 = String(dataUrl || '').replace(/^data:image\/\w+;base64,/, '')
-      if (!b64) return null
-      const dir = path.join(app.getPath('userData'), 'logs')
-      fs.mkdirSync(dir, { recursive: true })
-      const file = path.join(dir, String(name || 'frame').replace(/[^\w.-]/g, '_'))
-      fs.writeFileSync(file, Buffer.from(b64, 'base64'))
-      log('[companion] 画面已保存:', file)
-      return file
-    } catch (e) {
-      log('[companion] log-image 失败:', e && e.message)
-      return null
-    }
-  })
-
-  ipcMain.handle('companion:send', (_e, text) => {
-    const t = String(text || '').trim()
-    if (!t) return false
-    const c = cfg()
-    if (!c.apiBaseUrl || !c.apiModel) {
-      send('companion:error', { seq: Date.now(), message: '还没有配置 AI 服务：打开设置 → AI，填入 API 地址与模型（本地模型填 http://127.0.0.1:11434/v1 这类端点即可）' })
-      return false
-    }
-    handleMessage(character.get(), t)
-    return true
-  })
-  ipcMain.handle('companion:stop', () => { if (genAbort) genAbort.abort(); cancelSpeech('user-stop'); return true })
-  // 0.62.4 P0-2：他在输入框打字 ≥6 秒还没发（renderer 判定）→ 概率做听者反应
-  ipcMain.handle('companion:composing', () => { try { return onComposeBackchannel() } catch { return false } })
-
-  // 0.22.0 补丁⑧ 学习模式
-  ipcMain.handle('study:start', () => studyStart())
-  ipcMain.handle('study:stop', () => studyStop())
-  ipcMain.handle('study:status', () => studyStatus())
-  ipcMain.handle('companion:clear-history', (_e, id) => { character.saveHistory(id || character.get().id, []); return true })
-
-  // 0.46.55 听觉：渲染层问「听觉开没开、用什么耳朵」。
-  // hearSource: auto=先麦（听房间）失败再回环（听电脑自己）／mic=只听麦／sys=只听回环（戴耳机放歌场景）
-  ipcMain.handle('companion:hear-state', () => {
-    const on = cfg().hearOn !== false
-    hear.configure({ on })
-    const hs = String(cfg().hearSource || 'auto')
-    return { on, source: hs === 'sys' || hs === 'mic' ? hs : 'auto' }
-  })
-
-  // 0.46.54 听觉：渲染层每秒一条声音特征摘要（不录音不转写，只有几十字节数字）。
-  // hearOn 关着时收但不入库（渲染层侧的麦本来也由用户开关）。
-  let hearLastLogAt = 0
-  ipcMain.on('overlay:hear-sample', (_e, f) => {
-    try {
-      const on = cfg().hearOn !== false
-      hear.configure({ on })
-      if (!on) return
-      if (hear.ingest(f) && !hearFirstLogged) {
-        hearFirstLogged = true
-        log('[hear] 首条听觉样本进来了（耳朵已工作，特征=响度/频段/起伏）')
-      }
-      // 0.46.55 每分钟一条听感留痕：真机迭代「像什么」映射表就靠它（同类坑#8：反馈节奏慢，主动盯）
-      const nowT = Date.now()
-      if (nowT - hearLastLogAt > 60 * 1000) {
-        hearLastLogAt = nowT
-        const d = hear.describe()
-        if (d.ok) log('[hear] 此刻听感：' + d.text)
-      }
-    } catch (err) {
-      log('[hear] 样本处理失败：' + (err && err.message))
-    }
-  })
-
-  ipcMain.handle('companion:transcribe', async (_e, base64, mime, pcmB64, via) => {
-    const t0 = Date.now()
-    if (asrQueue.length >= ASR_QUEUE_MAX) {
-      log('[asr] 队列已满（' + asrQueue.length + ' 句在等），丢弃最新一段')
-      return { ok: false, message: '还在识别前面的话，等我说完再讲' }
-    }
-    const queued = asrQueue.length + (asrBusy ? 1 : 0)
-    const r = await transcribeQueued(base64, mime, pcmB64, via)
-    const ms = Date.now() - t0
-    // 说话识别失败以前只弹气泡不落日志，用户报「识别失败」时无从查起 → 成败都记一行
-    try {
-      if (r && r.ok) {
-        const txt = String(r.text || '')
-        log('[asr] 成功 ' + ms + 'ms' + (queued ? '（等了 ' + queued + ' 句）' : '') + (r.via ? ' via=' + r.via : '') +
-          (r.lang ? ' lang=' + r.lang : '') + (r.audioSec ? ' 音频' + Math.round(r.audioSec) + 's' : '') +
-          ' ' + txt.length + ' 字' + (txt ? '：' + txt.slice(0, 50) : '（空文本，可能太轻/太短）'))
-      } else {
-        log('[asr] 失败 ' + ms + 'ms：' + ((r && r.message) || '未知原因'))
-      }
+      const mode = inner.setFeedback(patch.feedbackMode)
+      log('[inner] 负反馈 ' + (mode === 'off' ? '已关闭（不再累加情绪）' : '已开启'))
     } catch { }
-    return r
-  })
-
-  /* ---------------- 备份：设置（含 API Key）+ 角色卡 + 历史 + 记忆，全部本地文件 ---------------- */
-
-  /** 读 userData/companion 下的 JSON（与 character.js 的落盘格式一致） */
-  function readCompanionJson (rel, fallback) {
-    try { return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'companion', rel), 'utf8')) } catch { return fallback }
   }
-  function writeCompanionJson (rel, data) {
-    const file = path.join(app.getPath('userData'), 'companion', rel)
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify(data, null, 1), 'utf8')
+  if (patch.remoteOn != null || patch.remotePort != null) syncRemote()
+  if (patch.curiosityOn != null) {
+    if (patch.curiosityOn) startCuriosity()
+    else { stopCuriosity(); log('[curiosity] 已关闭') }
   }
-
-  ipcMain.handle('companion:export-backup', async () => {
+  if (patch.danmakuOn != null) {
     try {
-      const r = await dialog.showSaveDialog(win, {
-        title: '导出 AuraDesk 全部设置（含 API Key，请妥善保管）',
-        defaultPath: 'AuraDesk-backup-' + new Date().toISOString().slice(0, 10) + '.json',
-        filters: [{ name: 'AuraDesk 备份', extensions: ['json'] }]
-      })
-      if (r.canceled || !r.filePath) return { ok: false, message: '' }
-      const characters = readCompanionJson('characters.json', [])
-      const backup = {
-        app: 'AuraDesk', kind: 'full-backup', exportedAt: new Date().toISOString(),
-        config: store.get(),
-        characters,
-        histories: {}, memories: {}
-      }
-      for (const ch of characters) {
-        backup.histories[ch.id] = readCompanionJson(ch.id + '/history.json', [])
-        backup.memories[ch.id] = readCompanionJson(ch.id + '/memory.json', {})
-      }
-      fs.writeFileSync(r.filePath, JSON.stringify(backup, null, 1), 'utf8')
-      log('[companion] 备份已导出:', r.filePath)
-      return { ok: true, path: r.filePath }
-    } catch (err) {
-      return { ok: false, message: err.message }
-    }
-  })
-
-  ipcMain.handle('companion:import-backup', async () => {
-    try {
-      const r = await dialog.showOpenDialog(win, {
-        title: '从备份文件导入（覆盖当前全部设置与角色数据）',
-        filters: [{ name: 'AuraDesk 备份', extensions: ['json'] }],
-        properties: ['openFile']
-      })
-      if (r.canceled || !r.filePaths.length) return { ok: false, message: '' }
-      const backup = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'))
-      if (backup.app !== 'AuraDesk' || backup.kind !== 'full-backup') {
-        return { ok: false, message: '不是有效的 AuraDesk 备份文件' }
-      }
-      // 1) 应用配置整体替换（hydrate 合并默认值 + 版本迁移），立即落盘
-      if (backup.config) store.replace(backup.config)
-      // 2) 角色卡 / 历史 / 记忆
-      if (Array.isArray(backup.characters)) {
-        writeCompanionJson('characters.json', backup.characters)
-        for (const ch of backup.characters) {
-          if (backup.histories && backup.histories[ch.id]) writeCompanionJson(ch.id + '/history.json', backup.histories[ch.id])
-          if (backup.memories && backup.memories[ch.id]) writeCompanionJson(ch.id + '/memory.json', backup.memories[ch.id])
-        }
-      }
-      log('[companion] 备份已导入:', r.filePaths[0])
-      // 3) 重启应用让桌面层/伴侣全部按新配置初始化（最干净）
-      setTimeout(() => { app.relaunch(); app.exit(0) }, 1500)
-      return { ok: true }
-    } catch (err) {
-      return { ok: false, message: err.message }
-    }
-  })
-
-  // Fish Audio 我的声音库（设置页下拉选择音色，不用再手抠 reference_id）
-  ipcMain.handle('companion:fish-voices', async () => {
+      const dk = require('../danmaku')
+      if (patch.danmakuOn === false) dk.stop('setting-off')
+      else if (require('../gameMode').isActive()) dk.start('game')
+    } catch (e) { log('[danmaku] 开关切换失败: ' + (e && e.message)) }
+  }
+  if (patch.danmakuLock != null) {
+    try { require('../danmaku').setLock(patch.danmakuLock !== false) } catch { }
+  }
+  if (patch.danmakuFontSize != null || patch.danmakuSpeed != null) {
+    try { require('../danmaku').config({}) } catch { }
+  }
+  if (patch.pcProfileOn != null || patch.pcProfileDays != null || patch.keyLogOn != null) syncProfile()
+  if (patch.petOn === true) pet.show()
+  else if (patch.petOn === false) pet.hide()
+  if (patch.petScale != null) bcast('pet:config', { scale: patch.petScale })
+  if (patch.replyLang != null) bcast('pet:config', { replyLang: patch.replyLang })
+  if (patch.readReply != null) bcast('pet:config', { readReply: !!patch.readReply })
+  if (patch.micMode != null) bcast('pet:config', { micMode: patch.micMode })
+  if (patch.interruptOn != null) bcast('pet:config', { interruptOn: !!patch.interruptOn })
+  if (Object.keys(patch).some((k) => String(k).startsWith('watch') || String(k).startsWith('ts'))) getWatch().patch({})
+  if (Object.keys(patch).some((k) => String(k).startsWith('screenText')) && stBefore) {
     const c = cfg()
+    const changed =
+      (patch.screenTextOn != null && !!patch.screenTextOn !== !!stBefore.enabled) ||
+      (patch.screenTextRect != null && JSON.stringify(patch.screenTextRect || null) !== JSON.stringify(stBefore.rect || null)) ||
+      (patch.screenTextInterval != null && Number(patch.screenTextInterval) !== Number(stBefore.interval)) ||
+      (patch.screenTextHideSelf != null && !!patch.screenTextHideSelf !== !!stBefore.hideSelf)
+    if (changed) {
+      try {
+        if (stBefore.on) screenText.stop('改配置')
+        if (c.screenTextOn) screenText.start()
+      } catch (e) { log('[screentext] 重排失败：' + (e && e.message)) }
+    }
+  }
+  if (patch.petTheme != null) bcast('pet:config', { petTheme: patch.petTheme })
+  if (patch.petSound != null) bcast('pet:config', { petSound: !!patch.petSound })
+  if (patch.petBubbleScale != null) bcast('pet:config', { petBubbleScale: Number(patch.petBubbleScale) })
+  if (patch.petFontScale != null) bcast('pet:config', { petFontScale: Number(patch.petFontScale) })
+  if (patch.petSoundKinds != null) bcast('pet:config', { petSoundKinds: patch.petSoundKinds })
+  if (patch.petVrmaActs !== undefined) bcast('pet:config', { petVrmaActs: patch.petVrmaActs })
+  if (patch.petSpeechOn != null) bcast('pet:config', { petSpeechOn: !!patch.petSpeechOn })
+  if (patch.petSpeechPitch != null) bcast('pet:config', { petSpeechPitch: patch.petSpeechPitch })
+  if (patch.petSpeechRate != null) bcast('pet:config', { petSpeechRate: patch.petSpeechRate })
+  if (patch.petStatusBubble != null) bcast('pet:config', { petStatusBubble: !!patch.petStatusBubble })
+  if (patch.petInputBubble != null) bcast('pet:config', { petInputBubble: !!patch.petInputBubble })
+  if (patch.petFps != null) bcast('pet:config', { petFps: Number(patch.petFps) || 30 })
+  if (patch.petPaused != null) {
+    try { pet.setPaused(!!patch.petPaused) } catch { }
+    bcast('pet:config', { petPaused: !!patch.petPaused })
+  }
+  if (patch.petWalk != null || patch.petFullscreenHide != null) {
     try {
-      return { ok: true, voices: await tts.listFishVoices(c.fishApiKey || c.ttsApiKey || c.apiKey) }
-    } catch (err) {
-      return { ok: false, message: err.message }
-    }
-  })
+      pet.refreshBehavior()
+      pet.setSuspended(require('../fullscreen').isFull())
+    } catch (err) { log('[companion] 桌宠行为刷新失败:', err.message) }
+    if (fullscreenSyncFn) { try { fullscreenSyncFn(require('../fullscreen').isFull()) } catch { } }
+  }
+  return true
+}
 
-  ipcMain.handle('companion:win', (_e, action) => {
-    if (!win || win.isDestroyed()) return
-    if (action === 'min') win.minimize()
-    else if (action === 'close') win.close()
-    else if (action === 'pin') {
-      const on = !win.isAlwaysOnTop()
-      win.setAlwaysOnTop(on, 'screen-saver')
-      return on
+function windowActionForIpc (action) {
+  if (!win || win.isDestroyed()) return
+  if (action === 'min') win.minimize()
+  else if (action === 'close') win.close()
+  else if (action === 'pin') {
+    const on = !win.isAlwaysOnTop()
+    win.setAlwaysOnTop(on, 'screen-saver')
+    return on
+  }
+  return true
+}
+
+async function transcribeForIpc (base64, mime, pcmB64, via) {
+  const t0 = Date.now()
+  if (asrQueue.length >= ASR_QUEUE_MAX) {
+    log('[asr] 队列已满（' + asrQueue.length + ' 句在等），丢弃最新一段')
+    return { ok: false, message: '还在识别前面的话，等我说完再讲' }
+  }
+  const queued = asrQueue.length + (asrBusy ? 1 : 0)
+  const r = await transcribeQueued(base64, mime, pcmB64, via)
+  const ms = Date.now() - t0
+  try {
+    if (r && r.ok) {
+      const txt = String(r.text || '')
+      log('[asr] 成功 ' + ms + 'ms' + (queued ? '（等了 ' + queued + ' 句）' : '') + (r.via ? ' via=' + r.via : '') +
+        (r.lang ? ' lang=' + r.lang : '') + (r.audioSec ? ' 音频' + Math.round(r.audioSec) + 's' : '') +
+        ' ' + txt.length + ' 字' + (txt ? '：' + txt.slice(0, 50) : '（空文本，可能太轻/太短）'))
+    } else {
+      log('[asr] 失败 ' + ms + 'ms：' + ((r && r.message) || '未知原因'))
     }
-    return true
-  })
-  registerSpeechIpc()
+  } catch { }
+  return r
+}
+
+function registerIpc () {
+  if (!ipcRegistrarInst) {
+    // 启动期非 IPC 初始化（只在首次注册执行一次）
+    try {
+      applyLocalLlm()
+      localLlm.probe().catch(() => { })
+    } catch (e) { log('[localLlm] 初始化失败：' + (e && e.message)) }
+    try { require('./tts').setTtsProxy(cfg().netProxy) } catch (err) { log('[companion] 初始化 TTS 代理失败:', err.message) }
+    try {
+      const { app } = require('electron')
+      const vpDir = path.join(app.getPath('userData'), 'voiceprint')
+      try {
+        vad.configure({ modelPath: path.join(vpDir, 'silero_vad.onnx'), on: cfg().vadOn !== false, log })
+      } catch (e) { log('[vad] 配置失败：' + (e && e.message)) }
+      const c0 = cfg()
+      voiceprint.configure({
+        modelPath: path.join(vpDir, 'eres2net.onnx'),
+        templatePath: path.join(vpDir, 'template.json'),
+        on: c0.voiceprintOn !== false,
+        enroll: c0.voiceprintEnroll === true,
+        same: c0.voiceprintSame, maybe: c0.voiceprintMaybe,
+        log
+      })
+      voiceprint.ensureEngine().catch(() => { })
+    } catch (e) { log('[voiceprint] 初始化失败：' + (e && e.message)) }
+    try {
+      const { app } = require('electron')
+      require('../profile').init({ dataRoot: app.getPath('userData'), log })
+      try { require('../health').init({ dataRoot: app.getPath('userData'), log }) } catch (e) { log('[health] 初始化失败: ' + e.message) }
+      const t = setTimeout(() => { try { syncProfile() } catch (e) { log('[profile] 启动调度失败: ' + e.message) } }, 8000)
+      if (t.unref) t.unref()
+    } catch (e) { log('[profile] 初始化失败: ' + e.message) }
+    syncUserProfile()
+    pet.registerIpc(() => character.get(), patchCfg)
+    pet.setWsDirGetter(() => curWsDir)
+
+    ipcRegistrarInst = createIpcRegistrar({
+      ipcMain,
+      mind: {
+        getChar: () => character.get(),
+        workspaceDirFor: (id) => require('../assistant').workspaceDirFor(id),
+        getSelfMod: () => require('./self'),
+        inner,
+        getCuriosity: () => getCuriosity(),
+        dreamRun: (kind) => dreamRun(kind),
+        getAutonomyStatus: () => (autonomyInst ? autonomyInst.status() : { on: false, level: 1 }),
+        runAutonomyNow: async () => {
+          if (!autonomyInst) startAutonomy()
+          return (await autonomyInst.tick({ force: true })) || { ok: false, why: 'running' }
+        },
+        getCurWsDir: () => curWsDir,
+        self,
+        review,
+        isDreaming: () => dreaming,
+        cfg,
+        curRoleId,
+        applyReviewItem: (item, scope) => applyReviewItem(item, scope),
+        getUserTools: () => require('../assistant/userTools'),
+        log
+      },
+      settings: {
+        character,
+        settingsView: () => settingsView(),
+        getInteractStats: () => getInteractStatsView(),
+        llm,
+        applyLocalLlm: () => applyLocalLlm(),
+        localLlm,
+        patchSettings: (patch) => patchCompanionSettings(patch),
+        cfg,
+        tts,
+        windowAction: (action) => windowActionForIpc(action)
+      },
+      watchAndPet: {
+        getWatch: () => getWatch(),
+        updateAnimCache: (charId, list) => {
+          animCache.charId = charId
+          animCache.list = list
+          animCache.at = Date.now()
+        },
+        markAnimRequested: () => { animCache.requestedAt = Date.now() },
+        getAnimCache: () => animCache,
+        getAlarms: () => getAlarms(),
+        character,
+        bcast,
+        patchCfg,
+        pet,
+        log
+      },
+      profileAndHealth: {
+        getProfile: () => require('../profile'),
+        getKeys: () => require('../profile/keys'),
+        getHealth: () => require('../health'),
+        getCurWsDir: () => curWsDir,
+        cfg,
+        log
+      },
+      screenTextDomain: {
+        screenText,
+        attachScreenText: () => attachScreenText(),
+        patchCfg,
+        pickScreenTextRect: (cb) => require('./screentext/picker').pick(cb)
+      },
+      characterAndBackup: {
+        character,
+        migrateLegacyMemory: (id) => migrateLegacyMemory(id),
+        memoryFacts: (id) => require('../assistant').memoryFacts(id),
+        memoryRemoveBySeq: (id, seq) => require('../assistant').memoryRemoveBySeq(id, seq),
+        switchChar: (id) => switchChar(id),
+        pet,
+        syncUserProfile: () => syncUserProfile(),
+        dialog,
+        getWin: () => win,
+        getUserDataPath: () => require('electron').app.getPath('userData'),
+        getStore: () => store,
+        relaunchApp: () => { require('electron').app.relaunch(); require('electron').app.exit(0) },
+        log
+      },
+      chatStudyHearAsr: {
+        cfg,
+        send,
+        character,
+        handleMessage: (ch, t) => handleMessage(ch, t),
+        stopCurrentGeneration: () => { if (genAbort) genAbort.abort() },
+        cancelSpeech: (why) => cancelSpeech(why),
+        onComposeBackchannel: () => onComposeBackchannel(),
+        studyStart: () => studyStart(),
+        studyStop: () => studyStop(),
+        studyStatus: () => studyStatus(),
+        hear,
+        getHearFirstLogged: () => hearFirstLogged,
+        setHearFirstLogged: (v) => { hearFirstLogged = v },
+        transcribe: (b64, mime, pcmB64, via) => transcribeForIpc(b64, mime, pcmB64, via),
+        log
+      },
+      afterGroups: (trackedIpc) => getSpeechOrchestrator().registerSpeechIpc(trackedIpc)
+    })
+  }
+  return ipcRegistrarInst.register()
 }
 
 // 语音编排与会话路由（R1-3 已提取至 speechOrchestrator.js）
@@ -6950,6 +6442,7 @@ async function imSynthesize (text, roleId) {
 }
 
 function stop () {
+  try { ipcRegistrarInst?.unregister() } catch { }
   try { dreamRunScope.invalidate() } catch { }
   cancelSpeech('companion-stopped')
   try { if (blankInst) blankInst.stop() } catch { }

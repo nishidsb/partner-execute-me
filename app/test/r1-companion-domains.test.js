@@ -160,3 +160,55 @@ test('R1-3: speechOrchestrator 切角取消与迟到回调不复活（复用 spe
   void capturedScopeValid
 })
 
+test('R1-4: ipcRegister 幂等防重复注册、支持清理注销、preload 通道全覆盖', async () => {
+  const { createIpcRegistrar } = require('../src/main/companion/ipcRegister')
+  const handles = new Map()
+  const listeners = new Map()
+  const fakeIpc = {
+    handle (ch, fn) {
+      if (handles.has(ch)) throw new Error('duplicate handler: ' + ch)
+      handles.set(ch, fn)
+    },
+    on (ch, fn) { listeners.set(ch, fn) },
+    removeHandler (ch) { handles.delete(ch) },
+    removeListener (ch) { listeners.delete(ch) }
+  }
+  const registrar = createIpcRegistrar({
+    ipcMain: fakeIpc,
+    watchAndPet: {
+      getWatch: () => ({ status: () => ({}), patch: () => ({}) }),
+      updateAnimCache: () => { },
+      markAnimRequested: () => { },
+      getAnimCache: () => ({ charId: '', list: [] }),
+      getAlarms: () => ({ list: () => [], add: () => ({}), remove: () => true, setEnabled: () => true }),
+      character: { get: () => ({ id: 'ryza' }) },
+      bcast: () => { },
+      patchCfg: () => { },
+      pet: { setPaused: () => { } },
+      log: () => { }
+    },
+    afterGroups: (ipc) => {
+      ipc.handle('companion:test-after', () => 'ok')
+    }
+  })
+
+  assert.equal(registrar.register(), true)
+  assert.equal(registrar.isRegistered(), true)
+  assert.equal(handles.has('watch:status'), true)
+  assert.equal(handles.has('companion:test-after'), true)
+  assert.equal(listeners.has('pet:anim-report'), true)
+  const countAfterFirst = handles.size
+
+  // 重复初始化不抛 duplicate handler 错误，返回 false 保持幂等
+  assert.equal(registrar.register(), false)
+  assert.equal(handles.size, countAfterFirst)
+
+  // 注销清理后可重新注册
+  assert.equal(registrar.unregister(), true)
+  assert.equal(registrar.isRegistered(), false)
+  assert.equal(handles.size, 0)
+  assert.equal(listeners.size, 0)
+  assert.equal(registrar.register(), true)
+  assert.equal(handles.has('watch:status'), true)
+})
+

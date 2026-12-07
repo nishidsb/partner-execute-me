@@ -90,7 +90,7 @@ test('动作清单：渲染层上报 → 主进程缓存 → preload 暴露 → 
   const ovPre = read('preload/overlay.js')
   assert.match(ovPre, /petAnimReport/, 'preload 要暴露上报通道')
 
-  const main = read('main/companion/index.js')
+  const main = read('main/companion/index.js') + '\n' + read('main/companion/ipcRegister.js')
   assert.match(main, /pet:anim-report/, '主进程要接上报')
   assert.match(main, /pet:anim-list/, '主进程要有查询通道')
   assert.match(main, /pet:anim-play/, '主进程要有预览通道')
