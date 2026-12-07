@@ -380,6 +380,25 @@ function lifeBlocksNow (roleId, userText) {
     blocks.desktopActivity = a.block({ roleId: id, userText })
   } } catch { }
   try {
+    if (scope.active && typeof getRoleAway === 'function') {
+      const ln = require('./lifeNarrative')
+      const ra = getRoleAway()
+      const proj = ln.project({
+        roleId: id,
+        now,
+        roleAwayStatus: ra.status(),
+        resumeEvent: ra.resumeEvent(id),
+        plan: ra.planNow(id),
+        userSleepActive: typeof sleepQuietNow === 'function' ? sleepQuietNow() : false,
+        userSpokeText: userText,
+        dailyPhase: dailyState.phase(now)
+      })
+      const lb = ln.lifeBlock(proj)
+      if (lb) blocks.lifeNarrative = lb
+      if (proj.suppressDeskActivity) delete blocks.desktopActivity
+    }
+  } catch { }
+  try {
     Object.assign(blocks, require('./continuityContext').select({ workspace: ws, roleId: id, query: userText, spaceDir: dpSpaceDir(ws), now }))
   } catch { }
   const days = dailyState.daysTogether(ch.createdAt, now)
@@ -1113,6 +1132,7 @@ function syncInner (char) {
   try { dreamRunScope.invalidate() } catch { }
   cancelSpeech('role-scope-changed')
   try { if (blankInst) blankInst.invalidate() } catch { }
+  try { if (roleAwayInst) roleAwayInst.onRoleSwitch(String(char.id || '')) } catch { }
   const c = cfg()
   let wsDir = ''
   try { wsDir = require('../assistant').workspaceDirFor(char.id) || '' } catch { }
@@ -2070,6 +2090,12 @@ async function sayProactive (text, opts) {
     if (!valid) return suppressed('no-return-event')
   }
   const kind = (opts && opts.kind) || ''
+  try {
+    if (getRoleAway().active() && !['alarm', 'study', 'self-return', 'chatter'].includes(kind)) {
+      log('[roleAway] 角色暂离中，收起无关主动播报（kind=' + (kind || 'default') + '）')
+      return suppressed('role-away')
+    }
+  } catch { }
   // 0.81.0 静默窗口（任务书阶段 1：用户要求安静 → 减少打扰，且与实际出口一致）。
   // 规则直判，不掷骰子：他说了「安静一点」，这段时间主动台词就不出（闹钟/陪学照常）。
   // 这是「打扰策略」；情绪走 rebuke 的 hush 档（轻），两件事分开算。
@@ -2470,6 +2496,10 @@ async function announceSelfReturn (ended) {
   if (selfReturnAnnouncing) return
   selfReturnAnnouncing = true
   try {
+    if (ended && ended.roleId && String(ended.roleId) !== curRoleId()) {
+      log('[roleAway] 回来报到跳过（角色已切换）')
+      return
+    }
     if (chatBusy()) { log('[roleAway] 他正在跟我聊，回来报到不插嘴'); return }
     const mins = Math.max(1, Math.round((Number(ended.awayMs) || 0) / 60000))
     const label = { meal: '吃完东西', errand: '办完事', rest: '歇够了' }[String(ended.kind)] || '办完事'
@@ -2480,6 +2510,10 @@ async function announceSelfReturn (ended) {
       '（提一句吃到了什么/办得顺不顺/接下来打算干什么都行），像活人回来时的自言自语，' +
       '不要汇报腔、不要客套、绝不要提「状态」「暂离」这类系统词。'
     let text = await nudgeLineByHint(hint)
+    if (ended && ended.roleId && String(ended.roleId) !== curRoleId()) {
+      log('[roleAway] 回来报到丢弃（生成期间角色已切换）')
+      return
+    }
     let rep = text ? proactiveRepeat(text) : null
     if (rep) {
       log('[roleAway] 回来报到复读闸，换角度重生成')
@@ -2496,6 +2530,7 @@ async function announceSelfReturn (ended) {
     noteProactiveSaid(text)
     try { noteSpoke({}) } catch { }
     noteTimeAfterVoice(pr && pr.seq, pr && pr.estimateSeconds)
+    try { if (ended && ended.id) getRoleAway().consumeResume(ended.id, 'self-return') } catch { }
     try { inner.noteNarration('我' + label + '，刚回到桌前，跟他说了一声') } catch { }
     log('[roleAway] 回来报到已开口：' + text.slice(0, 30))
   } catch (e) {
@@ -2698,10 +2733,27 @@ function noteAssistantReply (content, meta) {
     const roleId = curRoleId()
     const ra = getRoleAway()
     const cls = require('./awayIntent').classifyReply({ content: t, marker: m.marker, back: m.back, lang: m.lang })
+    if (m.consumedResumeId && cls.action !== 'begin') {
+      try { ra.consumeResume(m.consumedResumeId, 'chat-reply') } catch { }
+    }
     if (cls.action === 'none') return { ok: false, why: cls.why || 'no-intent' }
+    if (cls.action === 'plan') {
+      const r = ra.notePlan(cls.plan, roleId)
+      log('[roleAway] 回复出口记录延后计划' + (r.ok ? '（' + cls.plan.kind + '「' + cls.plan.reason + '」，尚未进入暂离）' : '未生效（' + r.why + '）'))
+      return r
+    }
     if (cls.action === 'back' || cls.action === 'cancel') {
       const st = ra.status()
-      if (!st.active || st.roleId !== roleId) return { ok: false, why: 'not-away' }
+      if (!st.active || st.roleId !== roleId) {
+        if (cls.action === 'cancel') {
+          const cp = ra.clearPlan(roleId)
+          if (cp.ok) {
+            log('[roleAway] 回复出口取消延后计划')
+            return { ok: true, why: 'plan-cleared' }
+          }
+        }
+        return { ok: false, why: 'not-away' }
+      }
       const r = ra.end({ roleId, seq: st.seq, why: cls.action === 'back' ? 'self-resume' : 'self-cancel' })
       log('[roleAway] 回复出口' + (cls.action === 'back' ? '宣布回桌前' : '取消暂离') + (r.ok ? ' → 已收尾' : '（' + r.why + '）'))
       return r
@@ -2712,6 +2764,27 @@ function noteAssistantReply (content, meta) {
     log('[roleAway] 回复出口提交暂离意图' + (r.ok ? '成功（' + intent.kind + '「' + intent.reason + '」来源=' + intent.source + '）' : '未生效（' + r.why + '）'))
     return r
   } catch (e) { log('[roleAway] noteAssistantReply 异常: ' + (e && e.message)); return { ok: false } }
+}
+
+function lifeNarrativeNow (userText) {
+  const ln = require('./lifeNarrative')
+  const ra = getRoleAway()
+  const roleId = curRoleId()
+  const now = Date.now()
+  const proj = ln.project({
+    roleId,
+    now,
+    roleAwayStatus: ra.status(),
+    resumeEvent: ra.resumeEvent(roleId),
+    plan: ra.planNow(roleId),
+    userSleepActive: sleepQuietNow(),
+    userSpokeText: userText || '',
+    dailyPhase: dailyState.phase(now)
+  })
+  return {
+    ...proj,
+    chatNotice: ln.chatNotice(proj, { roleAwayChatBlock: ra.chatBlock() })
+  }
 }
 
 function getChatter () {
@@ -7857,6 +7930,7 @@ module.exports = { activeCompanionshipStatus, activeCompanionshipControl, deskto
   noteAssistantReply: (content, meta) => { try { return noteAssistantReply(content, meta) } catch { return { ok: false } } },
   /* 0.92.0（PC07）：回复链的暂离情境块（含「他刚开口，先回应」与 ⟦back⟧ 出口） */
   roleAwayChatBlock: () => { try { return getRoleAway().chatBlock() } catch { return '' } },
+  lifeNarrativeNow: (userText) => { try { return lifeNarrativeNow(userText) } catch { return null } },
   /* 0.90.0（DC 任务书 B/DC04）：切角色时按身份收掉旧角色的暂离（旧回调/旧状态不污染新角色） */
   userSleepActive: sleepQuietNow,
   presenceFacts: () => getPresence().get(),
@@ -7870,8 +7944,7 @@ module.exports = { activeCompanionshipStatus, activeCompanionshipControl, deskto
     try { if (missingInst) missingInst.reset() } catch { }
     try {
       const ra = getRoleAway()
-      const st = ra.status()
-      if (st.active) ra.end({ roleId: st.roleId, seq: st.seq, why: 'role-switch' })
+      ra.onRoleSwitch(curRoleId())
     } catch { }
     /* 0.93.0（JR 任务书 A3）：切角色使指向失效 + 重载新工作区的取舍（旧角色不串新角色） */
     try { dpClearForRoleSwitch() } catch { }

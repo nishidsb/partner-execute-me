@@ -894,18 +894,23 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
       }
     } catch { /* 分诊链路任何异常 → 走原路（现状=全量回话），宁可多回不可漏答 */ }
   }
-  // 0.33.0 自我状态感知：主人开口时把「她此刻在干嘛」也告诉她自己——
-  // 走动 / 坐卡片 / 被拎着 / 趴窗台……以前这些只是状态机在转，她自己没意识
-  try {
-    const act = require('../companion/pet').describeActivity()
-    if (act) session.pushNotice('（你此刻的状态：' + act + '）')
-  } catch { }
-  // 0.84.0 阶段 4：身体与注意力一致——她正写着东西/忙着自己的事/在休息时，
-  // 话要对得上（不许一边说「我在写手记」一边其实已经停下；也不许把休息说成在忙）。
-  try {
-    const at = require('../companion').attentionLineNow()
-    if (at) session.pushNotice('（' + at + '）')
-  } catch { }
+  const lifeProj = (() => {
+    try { return require('../companion').lifeNarrativeNow(t) } catch { return null }
+  })()
+  if (!lifeProj || !lifeProj.suppressDeskActivity) {
+    // 0.33.0 自我状态感知：主人开口时把「她此刻在干嘛」也告诉她自己——
+    // 走动 / 坐卡片 / 被拎着 / 趴窗台……以前这些只是状态机在转，她自己没意识
+    try {
+      const act = require('../companion/pet').describeActivity()
+      if (act) session.pushNotice('（你此刻的状态：' + act + '）')
+    } catch { }
+    // 0.84.0 阶段 4：身体与注意力一致——她正写着东西/忙着自己的事/在休息时，
+    // 话要对得上（不许一边说「我在写手记」一边其实已经停下；也不许把休息说成在忙）。
+    try {
+      const at = require('../companion').attentionLineNow()
+      if (at) session.pushNotice('（' + at + '）')
+    } catch { }
+  }
   /* 0.87.0 主线 C1：这一轮该怎么回。
      以前所有输入都走同一条长回答模板——随口感叹被追问、分享被转成建议清单、
      明确求助被安慰一顿。判定是确定性的（意图词 + 句式 + 长度），不是随机数：
@@ -920,9 +925,9 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     /* 0.89.0 E2：身体边界每次随轮注入（她能做什么/不能声称做什么——能力表就
        这一条摘要，几百字节，比生成后撤回便宜，也符合「确定性裁决优先于提示词」
        的分层：提示词管生成，bodyCap.claimsImpossible 管出口兜底）。 */
-    session.pushNotice('（身体边界：你是桌前坐姿的小人，能挥手/点头/托腮/拍手/耳语/小范围走动/趴下打盹这些动作；' +
-      '不能真的走出房间、拿递东西、拥抱碰他。想表达「出去冷静/离开」，就说收起手上的事、转向小屏幕安静一会。' +
-      '说得出就做得到，做得到的才说。）')
+    session.pushNotice('（身体边界：你是桌前坐姿的小人，能做挥手/点头/托腮/拍手/耳语/小范围走动/趴下打盹这些动作；' +
+      '现实物理上不能触碰用户或操作现实物品，不把角色日常叙事写成已核实的用户经历、持久记忆或电脑工具结果；' +
+      '允许自然表达吃饭、休息、暂离或转向小屏幕安静一会。）')
     log('[chat] 回应形式: ' + replyFormInfo.form + '（' + replyFormInfo.why + '）')
   } catch { }
   /* 0.87.0 主线 D2 / 0.88.0 R4：他说的是「怎么相处」，就真的改行为——不再只写进记忆。
@@ -986,8 +991,10 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
   // 永远像一台只对输入做反应的机器。
   // 0.88.0 R6：带上他这句原文——话题相关门用它决定手头的项目要不要进这一轮。
   try {
-    const pre = require('../companion').preoccNow(Date.now(), t)
-    if (pre) session.pushNotice(pre)
+    if (!lifeProj || !lifeProj.suppressDeskActivity) {
+      const pre = require('../companion').preoccNow(Date.now(), t)
+      if (pre) session.pushNotice(pre)
+    }
   } catch { }
   // 0.80.0 ambient 回响：今天他身边说过、她没接的话——注入让她能自然接上
   // （「你刚才在跟谁打电话呀」这种活人感瞬间，素材就来自这里）
@@ -1020,9 +1027,15 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
   bcastAll('assistant:delta', { ...speechScope, text: '', reset: true })
   /* 0.92.0（PC07，任务书 C5）：她自己正在暂离时他来消息——先把真实状态注入（她不在这块
      屏幕前），回应在暂离情境里进行；要不要提前回桌前由她决定（⟦back⟧ 标记）。 */
+  let activeResumeId = ''
   try {
-    const raBlock = require('../companion').roleAwayChatBlock()
+    const raBlock = (lifeProj && lifeProj.chatNotice)
+      ? lifeProj.chatNotice
+      : require('../companion').roleAwayChatBlock()
     if (raBlock) session.pushNotice(raBlock)
+    if (lifeProj && (lifeProj.stage === 'returned' || lifeProj.stage === 'recalled')) {
+      activeResumeId = String(lifeProj.resumeId || '')
+    }
   } catch { }
   /* 0.86.0 A2：有效请求已确定要回话（语音分诊在上面已经排除了 listen/ack/asleep），
      这一段进入共享生命周期——活动让位、思考动作、聊完续接都由 chatLife 的事件统一做。 */
@@ -1261,7 +1274,8 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
           seq,
           lang: lang.reply,
           marker: awayPeeled.marker,
-          back: awayPeeled.back
+          back: awayPeeled.back,
+          consumedResumeId: activeResumeId
         })
       } catch { }
     }

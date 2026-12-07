@@ -182,11 +182,51 @@ function textKindOf (t) {
   return null // 无明确种类信号或两者混说 → 以标记为准
 }
 
+/* ── 延后计划识别（E1：说「等会儿去吃饭」≠ 已出发/已完成）──── */
+const DEFERRED_PLAN_RE = /(?:等会(?:儿)?|待会(?:儿)?|过会(?:儿)?|晚点(?:儿)?|稍后|一会儿(?:再|去)|等一下(?:再|去)|忙完(?:这|手头)?(?:再|去)|あとで|後で|もう少ししたら|もうちょっとしたら|そのうち)/u
+const IMMEDIATE_LEAVE_RE = /(?:这就去|这就走|现在就去|马上就去|先走了|先去了|行ってきます)/u
+const PLAN_ACTION_RE = /(?:离开|出门|办事|睡觉|小睡|去趟|去一下|去吃|去喝|去拿|取|洗|泡|煮|忙)/u
+
+function isDeferredPlan (text) {
+  const t = String(text || '').replace(/⟦act:[^⟧]*⟧/g, ' ').replace(MARKER_RE, ' ').replace(BACK_RE, ' ').trim()
+  return !!t && DEFERRED_PLAN_RE.test(t) && !IMMEDIATE_LEAVE_RE.test(t)
+}
+
+function extractPlan (text, marker) {
+  const t0 = String(text || '').replace(/⟦act:[^⟧]*⟧/g, ' ').replace(MARKER_RE, ' ').replace(BACK_RE, ' ').trim()
+  if (!t0 || t0.length > 120) return { ok: false, why: 'empty-or-too-long' }
+  if (QUESTION_RE.test(t0) || UNDECIDED_RE.test(t0)) return { ok: false, why: 'question' }
+  if (NARRATIVE_RE.test(t0)) return { ok: false, why: 'narrative' }
+  if (PAST_RE.test(t0) || JA_PAST_RE.test(t0)) return { ok: false, why: 'past' }
+  if (HYPHO_RE.test(t0) || JA_HYPHO_RE.test(t0)) return { ok: false, why: 'hypothetical' }
+  if (NEG_RE.test(t0) || JA_NEG_RE.test(t0) || isSelfCancel(t0)) return { ok: false, why: 'negation' }
+  if (/(?:你|您|他|她)(?:去|先|要)/u.test(t0) || JA_THIRD_RE.test(t0)) return { ok: false, why: 'mixed-subject' }
+
+  const tk = textKindOf(t0)
+  const hasMarker = !!(marker && AWAY_KINDS.includes(marker.kind))
+  if (!hasMarker && !tk && !PURPOSE_RE.test(t0) && !INTENT_RE.test(t0) && !JA_INTENT_RE.test(t0) && !PLAN_ACTION_RE.test(t0)) {
+    return { ok: false, why: 'no-plan-purpose' }
+  }
+  const kind = hasMarker ? marker.kind : (tk || 'errand')
+  return {
+    ok: true,
+    kind,
+    reason: t0.slice(0, 40),
+    resume: String((marker && marker.resume) || '').trim(),
+    source: marker ? 'marker-deferred' : 'nl-deferred'
+  }
+}
+
 function classifyReply ({ content, marker, back, lang, display } = {}) {
   if (back) return { action: 'back' }
   // A4 协议规则：未决定句式（征求意见）不构成承诺——标记也拦
   const t = String(content || '')
   if (UNDECIDED_RE.test(t)) return { action: 'none', why: 'question-no-commitment' }
+  if (isDeferredPlan(t)) {
+    if (isSelfCancel(t) && !marker) return { action: 'cancel' }
+    const p = extractPlan(t, marker)
+    return p.ok ? { action: 'plan', plan: p } : { action: 'none', why: p.why || 'deferred-plan-rejected' }
+  }
   if (marker) {
     // 0.92.x 回归 4/6：文本侧有明确种类且与标记冲突 → 拒绝并指出冲突（不按标记启动）
     const tk = textKindOf(t)

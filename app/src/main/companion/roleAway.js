@@ -31,6 +31,8 @@ const DEFAULT_TTL_MS = 45 * 60 * 1000
 
 /** 续接事件（ended）的有界时效：到点安静丢弃——几小时后不得仍注入「你刚回来」（PC06-c） */
 const RESUME_TTL_MS = 30 * 60 * 1000
+/** 延后计划有界时效：到期安静失效，不自动触发离开或假装做完（E1） */
+const PLAN_TTL_MS = 30 * 60 * 1000
 /** 续接表达失败后的冷却：期内不再注入（不反复补发），冷却后同一事件还在（没丢） */
 const RESUME_RETRY_COOLDOWN_MS = 5 * 60 * 1000
 
@@ -52,8 +54,18 @@ function extractAwayIntent (text) {
  * @param cmd  {type:'begin'|'end'|'expire'|'userSpoke', roleId, seq, kind, reason, now, why}
  */
 function resolve (prev, cmd) {
-  const p = prev || { active: false, seq: 0, ended: null }
+  const p = prev || { active: false, seq: 0, ended: null, plan: null }
   const now = Number(cmd.now) || 0
+  if (cmd.type === 'roleSwitch') {
+    return {
+      active: false,
+      roleId: String(cmd.roleId || ''),
+      seq: (Number(p.seq) || 0) + 1,
+      ended: null,
+      plan: null,
+      event: 'role-switch'
+    }
+  }
   if (cmd.type === 'begin') {
     if (p.active) {
       // 已在暂离：同一角色 → 保持原状（不刷新起始时间，11-18「换说法续命」的教训）；
@@ -72,6 +84,7 @@ function resolve (prev, cmd) {
       expiresAt: now + (Number(cmd.ttlMs) > 0 ? Number(cmd.ttlMs) : DEFAULT_TTL_MS),
       seq: (Number(p.seq) || 0) + 1,
       ended: null,
+      plan: null,
       event: 'begin',
       /* 0.92.0（PC01/PC08）：结构化意图携带的续接目标 + 离开前的检查点（宿主现场取，
          模型说了不算；回来时用它核实可恢复性，无进展不虚构「刚才又写了」） */
@@ -97,6 +110,7 @@ function resolve (prev, cmd) {
       ended: {
         at: now,
         why,
+        roleId: p.roleId || '',
         awayMs: now - (Number(p.since) || now),
         kind: p.kind,
         reason: p.reason,
@@ -127,7 +141,7 @@ function create (o) {
   const checkpointOf = o.checkpoint || (() => null)
   /** 项目可恢复性宿主：续接时核实检查点里的事项还活着吗（PC08-b） */
   const projectAlive = o.projectAlive || (() => true)
-  let st = { active: false, seq: 0, ended: null }
+  let st = { active: false, seq: 0, ended: null, plan: null }
   /** 场景键消费口：暂离状态进/出都要让自语素材换场景 */
   function keyNow () {
     tickResumeExpire()
@@ -159,10 +173,21 @@ function create (o) {
     }
     return false
   }
+  /** 延后计划到期：安静清除（未出发不自动变成已完成或暂离） */
+  function tickPlanExpire () {
+    if (st.plan && now() > Number(st.plan.expiresAt)) {
+      st = { ...st, plan: null }
+      log('[roleAway] 延后生活计划到期，安静清除')
+      try { o.onChange && o.onChange('plan-expire', st) } catch { }
+      return true
+    }
+    return false
+  }
   /** 每次取状态前顺手判过期（无独立定时器，读时结算——测试时钟友好） */
   function statusNow () {
     tickExpire()
     tickResumeExpire()
+    tickPlanExpire()
     const s = { ...st }
     delete s.event
     delete s.why
@@ -203,6 +228,46 @@ function create (o) {
     status: statusNow,
     active () { return statusNow().active },
     keyNow,
+    /** 记录延后计划（等会儿去吃/歇一会）：未进入暂离，不刷新或冒充已做完（E1） */
+    notePlan (plan, roleId) {
+      tickExpire()
+      tickPlanExpire()
+      if (st.active) return { ok: false, why: 'already-away' }
+      const p = plan || {}
+      const ts = now()
+      st = {
+        ...st,
+        plan: {
+          roleId: String(roleId || ''),
+          kind: KINDS[p.kind] ? p.kind : 'errand',
+          reason: String(p.reason || '').slice(0, 40),
+          resume: String(p.resume || '').slice(0, 60),
+          at: ts,
+          expiresAt: ts + PLAN_TTL_MS
+        }
+      }
+      log('[roleAway] 记录延后计划（' + st.plan.kind + '「' + st.plan.reason + '」，未出发）')
+      try { o.onChange && o.onChange('plan', st) } catch { }
+      return { ok: true, plan: { ...st.plan } }
+    },
+    clearPlan (roleId) {
+      if (st.plan && (!roleId || st.plan.roleId === String(roleId))) {
+        st = { ...st, plan: null }
+        return { ok: true }
+      }
+      return { ok: false, why: 'no-plan' }
+    },
+    planNow (roleId) {
+      tickPlanExpire()
+      if (!st.plan) return null
+      if (roleId && st.plan.roleId && st.plan.roleId !== String(roleId)) return null
+      return { ...st.plan }
+    },
+    onRoleSwitch (roleId) {
+      st = resolve(st, { type: 'roleSwitch', roleId, now: now() })
+      try { o.onChange && o.onChange('role-switch', st) } catch { }
+      return { ok: true, seq: st.seq }
+    },
     /** 暂离期给自语链的情境块（active 时非空；含「此刻不在桌前」与允许的想法范围） */
     block () {
       const s = statusNow()
@@ -213,7 +278,7 @@ function create (o) {
         '（已经 ' + mins + ' 分钟；「' + String(s.reason || '') + '」是你自己说的）。\n' +
         '这段时间的自语以想法和叙事情境表达：可以想做点省事的、可以还在想刚才的事、可以想着回来后要把什么收个尾；' +
         '也可以完全沉默。\n硬规则：此刻你**看不到**屏幕——绝不评论屏幕上开着什么、他在打什么字、桌面上有什么；' +
-        '也不描述你「看见/听到」的任何现实动静；不登记你真的做饭进食——想法归想法，别把自己写成在做现实动作。'
+        '也不描述你「看见/听到」的任何现实动静；想法和生活叙事可以自然表达，但别把它们写成已经核实的用户经历、持久记忆或真实电脑工具结果。'
     },
     /** 回复链用的情境块（0.92.0 PC07）：暂离中他来消息——先回应，给 ⟦back⟧ 出口 */
     chatBlock () {
@@ -225,12 +290,20 @@ function create (o) {
     },
     /** 续接事件（0.92.0 PC06）：有身份、有界、可消费。
      *  读取只做惰性结算（到期丢弃）；表达成功 consumeResume、失败 markResumeAttempt。 */
-    resumeEvent () {
+    resumeEvent (roleId) {
       tickResumeExpire()
       if (!st.ended || st.ended.consumed) return null
+      if (roleId && st.ended.roleId && st.ended.roleId !== String(roleId)) return null
       // 失败冷却：期内不再注入（不反复补发），冷却后同一事件还在
       if (st.ended.attempts > 0 && now() - Number(st.ended.lastAttemptAt || 0) < RESUME_RETRY_COOLDOWN_MS) return null
-      return { id: st.ended.id, block: buildResumeBlock(st.ended) }
+      return {
+        id: st.ended.id,
+        roleId: st.ended.roleId || '',
+        why: st.ended.why,
+        resumeGoal: st.ended.resumeGoal,
+        checkpoint: st.ended.checkpoint,
+        block: buildResumeBlock(st.ended)
+      }
     },
     /** 兼容入口：0.90.0 只返回块文本 */
     resumeBlock () {
