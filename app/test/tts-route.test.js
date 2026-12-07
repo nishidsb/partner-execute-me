@@ -126,7 +126,8 @@ test('loopback recognition accepts IPv4 loopback, localhost and IPv6 loopback on
 
 test('production speech exits use the opt-in route and persist its explicit setting', () => {
   const root = path.resolve(__dirname, '..')
-  const main = fs.readFileSync(path.join(root, 'src/main/companion/index.js'), 'utf8')
+  const main = fs.readFileSync(path.join(root, 'src/main/companion/index.js'), 'utf8') + '\n' +
+    fs.readFileSync(path.join(root, 'src/main/companion/speechOrchestrator.js'), 'utf8')
   const settings = fs.readFileSync(path.join(root, 'src/renderer/companion/app.js'), 'utf8')
   const html = fs.readFileSync(path.join(root, 'src/renderer/companion/index.html'), 'utf8')
   assert.equal((main.match(/ttsRouteConfig\(c\)/g) || []).length, 3, 'main reply, unified synthesis, and IM speech use the resolver')

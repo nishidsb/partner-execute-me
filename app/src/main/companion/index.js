@@ -5591,7 +5591,7 @@ async function handleMessage (char, userText) {
     let audio = null
     const jobs = []
     if (c.ttsMode === 'api' && full) {
-      const routeConfig = ttsRouteConfig(c)
+      const routeConfig = getSpeechOrchestrator().ttsRouteConfig(c)
       if (routeConfig.error) log('[tts] 本地优先端点配置无效，跳过语音并保留文字回复：' + routeConfig.error.message)
       else jobs.push(tts.speak({
         roleId: char.id,
@@ -6908,532 +6908,46 @@ function registerIpc () {
   registerSpeechIpc()
 }
 
-// Reuse the normal speech handlers without booting sensors or autonomous life.
-function registerSpeechIpc () {
-  // 触摸反应语音：短语合成（200 字内）
-  ipcMain.handle('companion:tts', async (e, text, requestId) => speakWithCurrentConfig(text, captureSpeechOwner(e, requestId)))
-  // AI 回复朗读：整段合成（v0.5.0 起助手核心回复也要发声）
-  ipcMain.handle('companion:speak', async (e, text, requestId) => speakWithCurrentConfig(text, captureSpeechOwner(e, requestId)))
-  // 0.52.2 分句批量合成（边说边演流水线的合成侧）
-  ipcMain.handle('companion:speakBatch', async (e, segments, requestId) => speakBatchStart(segments, captureSpeechOwner(e, requestId)))
-  registerSpeechSessionIpc(ipcMain)
-  // Prepared audio does not call a synthesis IPC. Its authenticated existing
-  // speech-requested receipt must still bind the actual playing window/token.
-  ipcMain.on('pet:delivery', (e, payload) => capturePreparedSpeechOwner(e,payload))
-  ipcMain.on('companion:tts-timing', (_e, payload) => {
-    try {
-      const p = payload || {}
-      const id = String(p.requestId || '')
-      if (!id) return
-      const ttsTiming = require('./ttsTiming')
-      if (p.phase === 'onplaying') {
-        ttsTiming.mark(id, 'onplaying')
-        if (Number.isFinite(Number(p.playerPrepareMs))) {
-          ttsTiming.setMeta(id, { playerPrepareMs: Number(p.playerPrepareMs) })
-        }
-        const snap = ttsTiming.summary(id)
-        if (snap && snap.line) log(snap.line)
-      } else if (p.phase === 'end') {
-        ttsTiming.finish(id, p.reason || 'played')
-      } else if (p.phase === 'cancel' || p.phase === 'failed') {
-        ttsTiming.cancel(id, p.reason || p.phase)
-      }
-    } catch { }
+// 语音编排与会话路由（R1-3 已提取至 speechOrchestrator.js）
+const { createSpeechOrchestrator } = require('./speechOrchestrator')
+let speechOrchestratorInst = null
+function getSpeechOrchestrator () {
+  if (speechOrchestratorInst) return speechOrchestratorInst
+  speechOrchestratorInst = createSpeechOrchestrator({
+    ipcMain,
+    cfg,
+    character,
+    curRoleId,
+    getCurWsDir: () => curWsDir,
+    tts,
+    ttsLocal,
+    ttsTiming: require('./ttsTiming'),
+    speechSessionMod: require('./speechSession'),
+    resolveTtsRoute,
+    cardVoiceParams,
+    spokenOnly,
+    subtitleFor,
+    translateLine,
+    langMismatch,
+    getInferBus: () => require('./inferBus').singleton,
+    getNarrationPreparation: () => (typeof narrationPreparation !== 'undefined' ? narrationPreparation : null),
+    getPetBridge: () => require('../petBridge'),
+    bcast,
+    log
   })
+  return speechOrchestratorInst
 }
-
-/** 用当前 TTS 配置合成一段语音：{ok,url,speed,lang} 或 {ok:false,fallback:true} */
-// 0.46.48 朗读代次：新朗读请求把旧的作废——被顶掉的合成不再继续跑
-//（Fish 11s、IndexTTS CPU 兜底几分钟），合成完也不下发播放（用户 22:47：
-// 聊天都到后面了还在读前面的话；被中断的就不该读）
-let speakRunSeq = 0
-let speakAbortCtl = null
-let speakOwner = null
-let speakBatchRun = null
-const imSpeechRuns = new Map()
-const speechOwnerSources = new WeakSet()
-
-function captureSpeechOwner (event, requestId) {
-  const sender = event.sender
-  if (!speechOwnerSources.has(sender)) {
-    speechOwnerSources.add(sender)
-    // Read the current owner at event time: a reused window can have started a
-    // newer request since these listeners were first installed.
-    const invalidate = reason => {
-      speechSessions?.cancelSender(sender.id, reason)
-      if (!speakOwner || speakOwner.senderRef !== sender) return
-      cancelSpeech(reason, speakOwner)
-    }
-    sender.on('destroyed', () => invalidate('speech-owner-destroyed'))
-    sender.on('render-process-gone', () => invalidate('speech-owner-crashed'))
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) invalidate('speech-owner-navigated')
-    })
-  }
-  return { senderId: sender.id, requestId, senderRef: sender }
-}
-
-function capturePreparedSpeechOwner (event, payload) {
-  const bridge=require('../petBridge')
-  if(!bridge.trustedDeliverySender(String(event.sender?.getURL?.()||''))||!bridge.deliveryAck(payload)||!bridge.bindPreparedSpeechRequest(payload))return false
-  speakOwner=captureSpeechOwner(event,payload.requestId)
-  return true
-}
-
-function cancelSpeech (reason = 'cancelled', owner = null) {
-  const activeOwner = !!(owner && speakOwner && owner.senderId === speakOwner.senderId && owner.requestId === speakOwner.requestId)
-  const stagingOwner = owner && speechSessions?.hasOwner(owner)
-  if (owner && !activeOwner && !stagingOwner) return false
-  if (typeof speakBatchRun !== 'undefined' && speakBatchRun && (!owner || activeOwner)) speakBatchRun.cancelled = true
-  if (owner) speechSessions?.cancelOwner(owner, reason)
-  else speechSessions?.cancelAll(reason)
-  // An unsealed session owns no TTS run yet. Cancelling its staging owner must
-  // not abort a different renderer's active batch or prepared-audio handoff.
-  if (owner && !activeOwner) return true
-  if (typeof narrationPreparation !== 'undefined') narrationPreparation?.invalidate(reason)
-  const cancellingReqId = speakOwner && speakOwner.requestId ? String(speakOwner.requestId) : ''
-  speakRunSeq++
-  try { speakAbortCtl?.abort() } catch { }
-  speakAbortCtl = null
-  speakOwner = null
-  if (cancellingReqId) {
-    try { require('./ttsTiming').cancel(cancellingReqId, reason) } catch { }
-  }
-  try { ttsLocal.cancelPending(reason) } catch { }
-  if (!owner) {
-    for (const controller of imSpeechRuns.values()) controller.abort()
-    imSpeechRuns.clear()
-    bcast('companion:speech-cancel', { reason })
-  }
-  return true
-}
-
-function speechScopeCurrent (generation, roleId, workspace, signal) {
-  return generation === speakRunSeq && !signal.aborted && roleId === curRoleId() && workspace === curWsDir
-}
-
-function speakBatchProgress (payload, owner) {
-  const run = speakBatchRun
-  if (!run || !owner || run.owner?.senderId !== owner.senderId || run.owner?.requestId !== owner.requestId || payload?.id !== run.id) return false
-  if (run.sessionId ? payload?.sessionId !== run.sessionId : payload?.sessionId != null) return false
-  return run.advance(payload.i)
-}
-
-function registerSpeechSessionIpc (ipcMain) {
-  ipcMain.handle('companion:speech-session-open', async (e, requestId, options = {}) => {
-    const owner = captureSpeechOwner(e, requestId)
-    return options && options.dynamic === true
-      ? speechSessions.openDynamic(owner)
-      : speechSessions.open(owner)
-  })
-  ipcMain.handle('companion:speech-session-append', (e, payload = {}) => speechSessions.append(
-    captureSpeechOwner(e, payload.requestId), payload.sessionId, payload.index, payload.segment, payload.previousPrefixSha256
-  ))
-  ipcMain.handle('companion:speech-session-seal', async (e, payload = {}) => speechSessions.seal(
-    captureSpeechOwner(e, payload.requestId), payload.sessionId, payload.finalCount, payload.finalPrefixSha256
-  ))
-  ipcMain.on('companion:speakBatchProgress', (e, payload) => {
-    return speakBatchProgress(payload, { senderId: e.sender.id, requestId: payload?.requestId })
-  })
-  ipcMain.on('companion:speech-cancel', (e, requestId) => {
-    if (typeof requestId === 'string' && requestId) cancelSpeech('renderer-interrupt', { senderId: e.sender.id, requestId })
-  })
-}
-
-/** 单段合成核心（0.52.2 从 speakWithCurrentConfig 抽出）：API 链 → SoVITS → IndexTTS 回退链。
- *  signal=取消信号；isCurrent()=这轮朗读还有效吗（被新朗读顶掉就不再回退不再发）。
- *  返回 {ok,url,...} 或 {ok:false,...}（调用方决定 fallback 规则）。 */
-/** 0.53.4 GPU 槽收敛：云端 TTS（Fish/OpenAI 口）不进槽——它不占本机 GPU，进槽只会白等
- *  （真机 21:23 实锤：挂机活动本地 27b 占槽几分钟，云端 Fish 每段硬等 90s 防饿死放行才开口）。
- *  只有本地兜底链（SoVITS/IndexTTS）才进槽与 Ollama/ASR 互斥。 */
+function registerSpeechIpc () { return getSpeechOrchestrator().registerSpeechIpc(ipcMain) }
+function cancelSpeech (reason = 'cancelled', owner = null) { return getSpeechOrchestrator().cancelSpeech(reason, owner) }
 async function synthesizeOne (spoken, c, ac, isCurrent, roleId, correlationId = '') {
-  return _synthesizeOne(spoken, c, ac, isCurrent, roleId, correlationId)
+  return getSpeechOrchestrator().synthesizeOne(spoken, c, ac, isCurrent, roleId, correlationId)
 }
-function ttsSlotRun (fn, signal) {
-  return require('./inferBus').singleton.run('tts', fn, { maxWaitMs: 90 * 1000, signal })
-}
-/** 0.66.0 回退链第一级：云端 TTS（Fish 等）挂掉 → 本地 GPT-SoVITS api_v2（9880）兜底。
- * 0.64 拍板「写死」：默认启用（ttsGsvFallback===false 可关），权重轮次由 9880 侧
- * tts_infer.yaml custom 决定（0.66.1 起固定 e6，镔听检「16 个都一样」轮次收敛定案）。
- * 0.66.1 活力配方定案（镔听检 genki3>genki1>genki2「相当接近，听不出区别」）：
- * 参考音= Fish 高温度 0.90+[充满感情] 合成的活力干声 genki3_ref（E:/ryza-tts/dereverb/），
- * 四声/情感/语速全跟参考音——平叙参考音（903_dry）会拉低活力。 */
-function gsvFallbackOf (c) {
-  if (!c || c.ttsGsvFallback === false) return null
-  if ((c.ttsProvider || 'openai') === 'gptsovits') return null
-  // 0.66.3 语言护栏：textLang 跟她的回复语言走（replyLang），绝不读 ttsTextLang——
-  // 那是主链历史字段（镔配置里显式存 'zh'），曾把日语回复按中文送进 9880，
-  // 中文前端剥光假名、汉字按拼音读 → 「像中文又不像中文」的胡乱音节（11-14 22:38 实锤）。
-  const textLang = c.gsvTextLang || (c.replyLang === 'ja' ? 'ja' : 'zh')
-  return {
-    baseUrl: c.gsvBaseUrl || 'http://127.0.0.1:9880',
-    refAudio: c.gsvRefAudio || 'E:/ryza-tts/dereverb/genki3_ref.wav',
-    promptText: c.gsvRefText || 'よーし、冒険の準備はばっちり、行こう、新しい遺跡へ',
-    textLang,
-    // 参考音 genki3 是日语干声：prompt_lang 恒 ja（音色/四声杠杆），与合成文本语言无关
-    promptLang: 'ja'
-  }
-}
-function ttsRouteConfig (c) {
-  let route = null
-  let error = null
-  try { route = resolveTtsRoute(c) } catch (err) { error = err }
-  return {
-    route,
-    error,
-    options: error ? null : {
-      provider: route ? route.provider : (c.ttsProvider || 'openai'),
-      baseUrl: route ? route.baseUrl : (c.ttsProvider === 'fish' ? (c.fishBaseUrl || 'https://api.fish.audio/v1/tts') : (c.ttsBaseUrl || c.apiBaseUrl)),
-      apiKey: route ? '' : (c.ttsProvider === 'fish' ? (c.fishApiKey || c.ttsApiKey || c.apiKey) : (c.ttsApiKey || c.apiKey)),
-      refAudio: route ? route.refAudio : c.ttsRefAudio,
-      textLang: route ? route.textLang : c.ttsTextLang,
-      promptText: route ? route.promptText : c.ttsPromptText,
-      promptLang: route ? route.promptLang : c.ttsPromptLang,
-      localOnly: !!route?.localPreferred,
-      fallback: route ? null : gsvFallbackOf(c)
-    }
-  }
-}
-async function _synthesizeOne (spoken, c, ac, isCurrent, roleId, correlationId = '') {
-  if (!isCurrent() || ac.signal.aborted) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
-  /* 0.72.7 台词语种守卫（主人 11-15 20:19「tts 是日语就可以了」、20:27「角色主动说话
-   * 时有时候会是中文」）：提示词层（主聊天 lang 块 / 自语 monologueLangBlock）都是概率性的，
-   * 自语/汇报/模板句偶发整句中文漏进 TTS。桌面所有开口（气泡、自语、触摸语音、看屏陪伴、
-   * 汇报、欢迎回来……）最后都汇到 synthesizeOne 这一口——合成前按 replyLang 粗判语种，
-   * 明显不符就用同一个模型重写成目标语言再合成（复用字幕翻译链 translateLine；
-   * 重写失败按原文合成，不拦开口）。langMismatch 纯函数先判，语种正常时零开销。 */
-  let voiced = spoken
-  {
-    const rl = String(c.replyLang || '').trim()
-    const nm = { zh: '中文', en: '英文', ja: '日文' }[rl] || ''
-    if (nm && voiced && voiced.trim() && langMismatch(voiced, rl)) {
-      try {
-        const fixed = await translateLine(c, voiced, nm, ac.signal)
-        if (fixed && !langMismatch(fixed, rl)) {
-          log('[tts] 语种守卫：台词不是' + nm + '（' + voiced.slice(0, 24) + '），重写后合成')
-          voiced = fixed
-        } else if (fixed) {
-          log('[tts] 语种守卫：重写结果仍不符（按原文合成）')
-        }
-      } catch { }
-      // 重写期间被新一轮朗读顶掉 → 不再合成
-      if (!isCurrent()) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
-    }
-  }
-  let localRoute = null
-  try {
-    const routeConfig = ttsRouteConfig(c)
-    if (routeConfig.error) throw routeConfig.error
-    localRoute = routeConfig.route
-    const r = await tts.speak({
-      roleId,
-      ...routeConfig.options,
-      model: c.ttsModel || 'tts-1',
-      // 音色跟角色卡走（当前卡优先，全局 ttsVoice 只兜底）——0.18.0 修正
-      ...cardVoiceParams(c, character.get()),
-      fishModel: c.fishModel, asmrVoiceId: c.fishAsmrVoiceId,
-      format: c.fishFormat, latency: c.fishLatency, feeling: c.fishFeeling, tagDensity: c.fishTagDensity,
-      speed: c.ttsSpeed || 1, text: voiced,
-      signal: ac.signal,
-      correlationId
-    })
-    if (!isCurrent()) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
-    return { ok: true, url: r.url, env: r.env, speed: r.speed, lang: c.replyLang || 'zh' }
-  } catch (err) {
-    // 0.46.48 被新朗读顶掉的请求：不再走本地兜底（回退链只服务最新一轮）
-    if (!isCurrent() || ac.signal.aborted) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
-    if (localRoute || c.ttsLocalPreferred === true || ['TTS_BACKEND_STOP_UNCONFIRMED', 'TTS_ENDPOINT_STATE_UNAVAILABLE'].includes(err?.code)) {
-      log('[tts] 本地 GPT-SoVITS 优先路径失败，保持当前音色不再切换：' + ((err && err.message) || err))
-      return { ok: false, fallback: false, message: '本地语音合成失败：' + ((err && err.message) || err), lang: c.replyLang || 'zh' }
-    }
-    // 0.22.0 本地回退链（主人 2026-10-26 定案）：Fish 失败/超时 → SoVITS（快，5~20s）
-    //   → IndexTTS（慢兜底，30~100s）→ 系统语音。前两级都是角色参考音色。
-    if (c.sovitsOn !== false) {
-      try {
-        const sv = await ttsSlotRun(() => {
-          if (!isCurrent() || ac.signal.aborted) throw Object.assign(new Error('TTS cancelled'), { name: 'AbortError' })
-          return ttsLocal.synthesizeSovits(spoken, c.replyLang || 'zh', () => c, { correlationId })
-        }, ac.signal)
-        if (!isCurrent()) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
-        return { ok: true, url: sv.url, env: sv.env, lang: c.replyLang || 'zh', local: true }
-      } catch (e2) {
-        log('[tts-local] SoVITS 回退失败: ' + (e2 && e2.message))
-      }
-    }
-    if (c.indexTtsOn !== false) {
-      if (!isCurrent() || ac.signal.aborted) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
-      try {
-        const loc = await ttsSlotRun(() => {
-          if (!isCurrent() || ac.signal.aborted) throw Object.assign(new Error('TTS cancelled'), { name: 'AbortError' })
-          return ttsLocal.synthesize(spoken, c.replyLang || 'zh', () => c)
-        }, ac.signal)
-        if (!isCurrent()) return { ok: false, stale: true, lang: c.replyLang || 'zh' }
-        return { ok: true, url: loc.url, env: loc.env, lang: c.replyLang || 'zh', local: true }
-      } catch (e2) {
-        log('[tts-local] IndexTTS 回退失败: ' + (e2 && e2.message))
-      }
-    }
-    /* 0.46.56 系统语音兜底收敛（11-06 投诉「自定义 TTS 正常用着，系统自带的 TTS
-       还是会自动说话」）：选了 API 语音（ttsMode=api）但整条链失败/超时 → 保持
-       安静，不再突然冒出 Windows 系统嗓（而且本地兜底超时最长 180s+240s，
-       系统语音会在气泡都消失了七分钟后才冒出来念一句，非常吓人）。
-       fallback=true 只留给「用户主动选系统语音」的模式（ttsMode!=='api'）。 */
-    if (c.ttsMode === 'api') {
-      log('[tts] 全链失败，按 0.46.56 规则保持安静（不落系统语音）：' + err.message)
-      return { ok: false, fallback: false, message: '语音合成失败：' + err.message, lang: c.replyLang || 'zh' }
-    }
-    return { ok: false, fallback: true, message: err.message, lang: c.replyLang || 'zh' }
-  }
-}
-
 async function speakWithCurrentConfig (text, owner = null) {
-  if (typeof narrationPreparation !== 'undefined') narrationPreparation?.invalidate('new-speech-request')
-  const roleId=curRoleId()
-  const workspace=curWsDir
-  const my = ++speakRunSeq
-  try { if (speakAbortCtl) speakAbortCtl.abort() } catch { }
-  const ac = new AbortController()
-  speakAbortCtl = ac
-  speakOwner = owner
-  // 本地兜底的排队/正在跑的任务一并作废（IndexTTS 一跑几分钟不取消=白烧 CPU）
-  try { require('./ttsLocal').cancelPending('朗读已被新的打断') } catch { }
-  const c = cfg()
-  // 2.5 繁→简：开关打开就把台词转成简体再合成（繁体 TTS 声线少、还常读错字）
-  // spokenOnly 先剥【动作】括段（主人 2026-10-31：说话没必要连动作也念出来）；
-  // tts.speak 入口还会再剥一次——这里先剥是为了让 SoVITS/IndexTTS 本地回退也吃到干净文本
-  let spoken = spokenOnly(String(text || ''))
-  if (c.openccOn) {
-    try {
-      // 懒加载：没开开关就完全不碰这个包
-      const OpenCC = require('opencc-js')
-      const t2s = OpenCC.Converter({ from: 't', to: 'cn' })
-      spoken = t2s(spoken)
-    } catch (e) { log('[opencc] 转换失败，按原文朗读: ' + e.message) }
-  }
-  // lang 随语音结果带回：overlay 触摸反应的短语/系统兜底语种跟回复语言设置走。
-  // voiceName 一并带回：browser 兜底朗读用（卡上的朗读音色优先，全局 sysVoiceName 兜底）——
-  // 旧实现 overlay 只按语言挑第一个 Windows 语音，配置的音色名完全没被用上
-  if (c.ttsMode !== 'api') {
-    const cur = character.get() || null
-    const voiceName = (cur && cur.voice && cur.voice.sysVoiceName) || c.sysVoiceName || ''
-    return { ok: false, fallback: true, message: '语音合成未启用（当前为系统语音/关闭）', lang: c.replyLang || 'zh', voiceName }
-  }
-  const correlationId = (owner && owner.requestId) ? String(owner.requestId) : ('speak-' + my)
-  const ttsTiming = require('./ttsTiming')
-  ttsTiming.start(correlationId, {
-    roleId,
-    charLength: spoken.length,
-    provider: c.ttsLocalPreferred ? 'gptsovits' : (c.ttsProvider || 'openai')
-  })
-  ttsTiming.mark(correlationId, 'textReady')
-  const r = await synthesizeOne(spoken, c, ac, () => speechScopeCurrent(my, roleId, workspace, ac.signal), roleId, correlationId)
-  if (r && r.ok) return { ok: true, url: r.url, env: r.env, speed: r.speed, lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
-  if (r && r.stale) {
-    ttsTiming.cancel(correlationId, 'stale')
-    return { ok: false, stale: true, lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
-  }
-  ttsTiming.cancel(correlationId, 'synth-failed')
-  return { ...r, voiceName: sysVoiceName() }
+  return getSpeechOrchestrator().speakWithCurrentConfig(text, owner)
 }
-
-function sysVoiceName () {
-  const cur = character.get() || null
-  return (cur && cur.voice && cur.voice.sysVoiceName) || cfg().sysVoiceName || ''
+async function imSynthesize (text, roleId) {
+  return getSpeechOrchestrator().imSynthesize(text, roleId)
 }
-
-/* ---------------- 0.52.2 分句并发合成（AIRI 流式语音管线思想） ----------------
- * 整段合成的痛点：长回复要等全部念稿合成完才开口（她最像「程序」的一刻）。
- * speakBatch 把回复拆好的句段并发 2 路合成——段 0 一好就发事件开播，她念段 0 时
- * 段 1 在路上。事件 companion:speakSeg {id,i,url|err} 逐段推给宿主屏；
- * 代次/取消与 speakWithCurrentConfig 共用 speakRunSeq/speakAbortCtl：
- * 新一轮朗读（整段或批量）来了，旧批量剩下的段全部作废。 */
-let speakBatchSeq = 0
-
-async function speakBatchStart (segments, owner = null, sessionId = null, options = {}) {
-  const dynamic = options?.dynamic === true
-  speechSessions?.cancelOthers(sessionId, 'superseded-by-new-batch')
-  if (typeof narrationPreparation !== 'undefined') narrationPreparation?.invalidate('new-speech-batch')
-  const roleId=curRoleId()
-  const workspace=curWsDir
-  const my = ++speakRunSeq
-  try { if (speakAbortCtl) speakAbortCtl.abort() } catch { }
-  const ac = new AbortController()
-  speakAbortCtl = ac
-  speakOwner = owner
-  try { require('./ttsLocal').cancelPending('朗读已被新的打断') } catch { }
-  const c = cfg()
-  const configKey = value => {
-    const source = value || {}
-    const keys = Object.keys(source).filter(key => /tts|sovits|fish|apiKey|apiUrl|opencc|replyLang|sysVoice/i.test(key)).sort()
-    return JSON.stringify(keys.map(key => [key, source[key]]))
-  }
-  const runConfigKey = dynamic ? configKey(c) : ''
-  let run = null
-  const isCurrent = () => {
-    let valid = speechScopeCurrent(my, roleId, workspace, ac.signal)
-    if (valid && dynamic) {
-      try { valid = configKey(cfg()) === runConfigKey } catch { valid = false }
-    }
-    if (!valid && dynamic && run) run.cancel('speech-scope-changed')
-    return valid
-  }
-  const id = ++speakBatchSeq
-  const list = (Array.isArray(segments) ? segments : [])
-    .map((s) => spokenOnly(String(s || '')))
-  // Reject an invalid payload explicitly; never silently discard the tail of a reply.
-  if (list.length > 512 || list.some(s => s.length > 2000) || list.reduce((n, s) => n + s.length, 0) > 32000) {
-    return { ok: false, id, count: 0, message: '语音脚本过长', fallback: false }
-  }
-  // 注意：空段（纯动作段 say=''）必须保留占位——渲染层按段号对齐动作，过滤会错位
-  if (c.openccOn) {
-    try {
-      const OpenCC = require('opencc-js')
-      const t2s = OpenCC.Converter({ from: 't', to: 'cn' })
-      for (let i = 0; i < list.length; i++) list[i] = t2s(list[i])
-    } catch (e) { log('[opencc] 批量转换失败，按原文朗读: ' + e.message) }
-  }
-  if (c.ttsMode !== 'api' || (!list.length && !dynamic)) {
-    return { ok: false, id, count: list.length, fallback: c.ttsMode !== 'api', lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
-  }
-  let next = 0
-  let consumed = -1
-  const windowSize = 3 // At most the current segment and two prepared/in-flight successors.
-  const creditWaiters = new Set()
-  const appendWaiters = new Set()
-  let workersDone = false
-  const wake = () => {
-    for (const resolve of creditWaiters) resolve()
-    creditWaiters.clear()
-    for (const resolve of appendWaiters) resolve()
-    appendWaiters.clear()
-  }
-  const maybeRetireRun = () => {
-    if (workersDone && (run.cancelled || (run.sealed && Number.isInteger(run.finalCount) && consumed >= run.finalCount - 1)) && speakBatchRun === run) {
-      speakBatchRun = null
-    }
-  }
-  ac.signal.addEventListener('abort', wake, { once: true })
-  run = {
-    id, owner, sessionId, generation: my, dynamic, sealed: !dynamic, finalCount: dynamic ? null : list.length, cancelled: false,
-    advance: i => {
-      if (!isCurrent() || !Number.isInteger(i) || i !== consumed + 1 || i >= list.length || i >= next) return false
-      consumed = i
-      log('[tts-trace] phase=playback-credit batch=' + id + ' segment=' + i)
-      maybeRetireRun()
-      wake()
-      return true
-    },
-    append: (index, segment) => {
-      if (!dynamic || run.sealed || run.cancelled || !isCurrent() || index !== list.length) return false
-      if (!segment || typeof segment.say !== 'string' || segment.say.length > 2000 || list.length >= 512 || list.reduce((total, value) => total + value.length, 0) + segment.say.length > 32000) return false
-      let say = spokenOnly(segment.say)
-      if (c.openccOn) {
-        try { say = require('opencc-js').Converter({ from: 't', to: 'cn' })(say) } catch (e) { log('[opencc] 流式段转换失败，按原文朗读: ' + e.message) }
-      }
-      list.push(say)
-      wake()
-      return true
-    },
-    seal: finalCount => {
-      if (!dynamic || run.sealed || run.cancelled || !isCurrent() || !Number.isInteger(finalCount) || finalCount !== list.length || finalCount <= 0) return null
-      run.sealed = true
-      run.finalCount = finalCount
-      maybeRetireRun()
-      wake()
-      return { ok: true, id, count: finalCount, dynamic: true, ...(sessionId ? { sessionId } : {}), lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
-    },
-    cancel: reason => {
-      if (run.cancelled || (speakBatchRun !== run && my !== speakRunSeq)) return false
-      run.cancelled = true
-      if (my === speakRunSeq) {
-        speakRunSeq++
-        try { ac.abort(reason || 'speech-session-cancelled') } catch { ac.abort() }
-        if (speakAbortCtl === ac) speakAbortCtl = null
-        if (speakOwner?.senderId === owner?.senderId && speakOwner?.requestId === owner?.requestId) speakOwner = null
-        try { require('./ttsLocal').cancelPending(reason || 'speech-session-cancelled') } catch {}
-      } else {
-        try { ac.abort(reason || 'speech-session-cancelled') } catch { ac.abort() }
-      }
-      wake()
-      return true
-    }
-  }
-  speakBatchRun = run
-  const emit = (i, payload) => { try { bcast('companion:speakSeg', { id, i, ...(sessionId ? { sessionId } : {}), ...payload }) } catch { } }
-  const worker = async () => {
-    while (isCurrent()) {
-      while (next >= list.length && !run.sealed && isCurrent()) {
-        await new Promise(resolve => appendWaiters.add(resolve))
-      }
-      if (!isCurrent() || (next >= list.length && run.sealed)) return
-      while (next >= Math.max(windowSize, consumed + windowSize) && isCurrent()) {
-        await new Promise(resolve => creditWaiters.add(resolve))
-      }
-      if (!isCurrent()) return
-      if (next >= list.length) continue
-      const i = next++
-      if (!list[i] || !list[i].trim()) { log('[tts-diag] 段 ' + i + ' 为空（纯动作段占位）'); emit(i, { err: 'empty' }); continue } // 空段：占位回执（动作在渲染层段首照演）
-      try {
-        const startedAt = Date.now()
-        log('[tts-trace] phase=synth-start batch=' + id + ' segment=' + i + ' chars=' + list[i].length)
-        // Translation does not delay audio. A late subtitle can update only its own playing segment.
-        Promise.resolve().then(() => {
-          if (!isCurrent()) return ''
-          return subtitleFor(list[i], { config: c, signal: ac.signal })
-        }).then(caption => {
-          if (caption && isCurrent()) emit(i, { caption })
-        }).catch(() => {})
-        const r = await synthesizeOne(list[i], c, ac, isCurrent, roleId)
-        log('[tts-trace] phase=synth-ready batch=' + id + ' segment=' + i + ' elapsedMs=' + (Date.now() - startedAt) + ' ok=' + !!r?.ok)
-        log('[tts-diag] 段 ' + i + ' 合成返回 ok=' + (r && r.ok) + ' err=' + ((r && (r.message || r.err)) || (r && r.stale && 'stale') || '-'))
-        if (!isCurrent()) return
-        if (r.ok) emit(i, { url: r.url, speed: r.speed, env: r.env, local: !!r.local })
-        else emit(i, { err: r.message || (r.stale ? 'stale' : 'synth-failed') })
-      } catch (e) {
-        log('[tts-diag] 段 ' + i + ' 合成抛异常: ' + String((e && e.message) || e))
-        if (!isCurrent()) return
-        emit(i, { err: String((e && e.message) || e) })
-      }
-    }
-  }
-  // 当前本地 pipeline 持有可变参考缓存，一次只提交一段，播放与下一段合成仍可重叠。
-  const n = dynamic ? (c.ttsLocalPreferred === true || c.ttsProvider === 'gptsovits' ? 1 : 2)
-    : Math.min(c.ttsLocalPreferred === true || c.ttsProvider === 'gptsovits' ? 1 : 2, list.length)
-  Promise.all(Array.from({ length: n }, () => worker())).catch(() => {}).finally(() => {
-    ac.signal.removeEventListener('abort', wake)
-    workersDone = true
-    maybeRetireRun()
-  })
-  log('[tts-batch] 分句合成启动 id=' + id + ' 段数=' + (dynamic ? 'dynamic' : list.length) +
-    ' 段长=[' + list.map((s) => (s || '').length).join(',') + '] provider=' + (c.ttsProvider || 'openai') + ' ttsMode=' + c.ttsMode)
-  return { ok: true, id, count: list.length, ...(dynamic ? { dynamic: true } : {}), ...(sessionId ? { sessionId } : {}), lang: c.replyLang || 'zh', voiceName: sysVoiceName() }
-}
-
-function currentSpeechSessionScope () {
-  const c = cfg() || {}
-  const relevant = {}
-  for (const key of Object.keys(c).filter(k => /tts|sovits|fish|apiKey|apiUrl|opencc|replyLang|sysVoice/i.test(k)).sort()) relevant[key] = c[key]
-  const fingerprint = require('node:crypto').createHash('sha256').update(JSON.stringify(relevant)).digest('hex')
-  return { roleId: curRoleId(), workspace: curWsDir, configFingerprint: fingerprint }
-}
-
-const speechSessions = require('./speechSession').createController({
-  currentScope: currentSpeechSessionScope,
-  startBatch: (segments, owner, sessionId) => speakBatchStart(segments, owner, sessionId),
-  startDynamicBatch: (owner, sessionId) => speakBatchStart([], owner, sessionId, { dynamic: true }),
-  appendDynamicBatch: (batch, index, segment) => {
-    const run = speakBatchRun
-    return !!(run && run.id === batch?.id && run.sessionId === batch?.sessionId && run.append(index, segment))
-  },
-  sealDynamicBatch: (batch, finalCount) => {
-    const run = speakBatchRun
-    return run && run.id === batch?.id && run.sessionId === batch?.sessionId ? run.seal(finalCount) : null
-  },
-  cancelDynamicBatch: (batch, reason) => {
-    const run = speakBatchRun
-    if (run && run.id === batch?.id && run.sessionId === batch?.sessionId) run.cancel(reason)
-  }
-})
 
 function stop () {
   try { dreamRunScope.invalidate() } catch { }
@@ -7886,49 +7400,7 @@ module.exports = { activeCompanionshipStatus, activeCompanionshipControl, deskto
   // 0.80.0 常态语音分诊：本地小模型判读通道（evoCheck 同款；assistant/index.js 的 triage 用）
   chatForWatch }
 
-/* ---------------- 0.18.0 M2 · IM 语音合成（QQ 发语音用） ----------------
- * 音色跟会话对应的角色卡走（主人 2026-10-25 定案：TTS 不是共用的）——
- * 按 roleId 精确找卡取 voice.apiVoice；找不到卡（如内置 ff14）才退全局 ttsVoice。
- * 合成结果落本地临时文件，由 im 层转 base64 走 OneBot record 段发送。
- * browser TTS 出不了文件 → 返回 reason 让调用方回退纯文本。 */
-async function imSynthesize (text, roleId) {
-  const c = cfg()
-  if (!c || c.ttsMode !== 'api') return { ok: false, reason: 'browser-tts' }
-  const clean = String(text || '').trim()
-  if (!clean) return { ok: false, reason: 'empty' }
-  // 精确匹配角色卡：character.get() 的兜底（返回第一张卡）会把不存在的 roleId 错绑到别人卡上
-  let char = null
-  try { char = character.list().find((x) => x.id === roleId) || null } catch { }
-  const routeConfig = ttsRouteConfig(c)
-  if (routeConfig.error) return { ok: false, reason: 'invalid-local-route', message: routeConfig.error.message }
-  const speechKey = String(roleId || '')
-  imSpeechRuns.get(speechKey)?.abort()
-  const controller = new AbortController()
-  imSpeechRuns.set(speechKey, controller)
-  let audio
-  try {
-    audio = await tts.speak({
-      roleId,
-      ...routeConfig.options,
-      model: c.ttsModel || 'tts-1',
-      ...cardVoiceParams(c, char),
-      fishModel: c.fishModel, asmrVoiceId: c.fishAsmrVoiceId,
-      format: c.fishFormat, latency: c.fishLatency, feeling: c.fishFeeling, tagDensity: c.fishTagDensity,
-      speed: c.ttsSpeed || 1, text: clean, signal: controller.signal
-    })
-    if (controller.signal.aborted) return { ok: false, reason: 'cancelled' }
-  } catch (err) {
-    if (controller.signal.aborted) return { ok: false, reason: 'cancelled' }
-    throw err
-  } finally {
-    if (imSpeechRuns.get(speechKey) === controller) imSpeechRuns.delete(speechKey)
-  }
-  if (!audio || !audio.url) return { ok: false, reason: 'synth-failed' }
-  // file:// URL → 本地绝对路径（im 层读文件转 base64）
-  const { fileURLToPath } = require('node:url')
-  let localPath = String(audio.url)
-  try { localPath = fileURLToPath(audio.url) } catch { }
-  return { ok: true, path: localPath, speed: audio.speed || 1 }
-}
+/* ---------------- 0.18.0 M2 · IM 语音合成（QQ 发语音用，已提取至 speechOrchestrator.js） ---------------- */
+// async imSynthesize 委托给 speechOrchestratorInst.imSynthesize
 
 module.exports.registerSpeechIpc = registerSpeechIpc

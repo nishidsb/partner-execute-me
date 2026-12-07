@@ -1,13 +1,18 @@
 'use strict'
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url')
-const bridge=require('../src/main/petBridge'),source=fs.readFileSync(path.join(__dirname,'../src/main/companion/index.js'),'utf8')
-function fn(name){const m=new RegExp('^function '+name+' \\(', 'm').exec(source);assert.ok(m);return source.slice(m.index,source.indexOf('\n}',m.index)+2)}
+const bridge=require('../src/main/petBridge'),source=fs.readFileSync(path.join(__dirname,'../src/main/companion/speechOrchestrator.js'),'utf8')
+function fn(name){
+  const m=new RegExp('^([ ]*)(?:async )?function '+name+' \\(', 'm').exec(source)
+  assert.ok(m, name)
+  const close='\n'+(m[1]||'')+'}'
+  return source.slice(m.index,source.indexOf(close,m.index)+close.length)
+}
 function fixture(){
  let cmd,scope='a';const invalidations=[]
  bridge.setContinuity({outputContext:()=>scope,userSleepActive:()=>false});bridge.attach({bcast:(c,p)=>{if(c==='pet:cmd')cmd=p}})
  const sender=new EventEmitter();sender.id=123;sender.getURL=()=>pathToFileURL(path.resolve(__dirname,'../src/renderer/overlay/index.html')).href
- const context=vm.createContext({require:()=>bridge,ttsLocal:{cancelPending:()=>{}},bcast:()=>{},invalidations})
- vm.runInContext(`let speakOwner=null,speakRunSeq=0,speakAbortCtl=null,speechSessions=null;const imSpeechRuns=new Map(),speechOwnerSources=new WeakSet(),narrationPreparation={invalidate:r=>invalidations.push(r)};
+ const context=vm.createContext({require:()=>bridge,getPetBridge:()=>bridge,ttsLocal:{cancelPending:()=>{}},ttsTiming:{cancel:()=>{}},getNarrationPreparation:()=>context.narrationPreparation,bcast:()=>{},invalidations})
+ vm.runInContext(`var narrationPreparation={invalidate:r=>invalidations.push(r)};let speakOwner=null,speakRunSeq=0,speakAbortCtl=null,speechSessions=null;const imSpeechRuns=new Map(),speechOwnerSources=new WeakSet();
  ${['captureSpeechOwner','capturePreparedSpeechOwner','cancelSpeech'].map(fn).join('\n')}
  globalThis.host={bind:capturePreparedSpeechOwner,cancel:cancelSpeech,owner:()=>speakOwner,setParent:(e,id)=>{speakOwner=captureSpeechOwner(e,id)}}`,context)
  return{host:context.host,sender,invalidations,cmd:()=>cmd,

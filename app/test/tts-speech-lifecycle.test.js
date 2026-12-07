@@ -9,17 +9,18 @@ const { EventEmitter } = require('node:events')
 const speechSession = require('../src/main/companion/speechSession')
 
 const root = path.resolve(__dirname, '..')
-const mainSource = fs.readFileSync(path.join(root, 'src/main/companion/index.js'), 'utf8')
+const mainSource = fs.readFileSync(path.join(root, 'src/main/companion/speechOrchestrator.js'), 'utf8')
 const rendererSource = fs.readFileSync(path.join(root, 'src/renderer/overlay/pet.js'), 'utf8')
 
 // Compile the production functions, keeping their actual private control flow.
 // Only their host dependencies and completion timing are replaced by fixtures.
 function productionFunction (source, name) {
-  const match = new RegExp('^(?:async )?function ' + name + '\\s*\\(', 'm').exec(source)
+  const match = new RegExp('^([ ]*)(?:async )?function ' + name + '\\s*\\(', 'm').exec(source)
   assert.ok(match, 'Missing production function ' + name)
-  const end = source.indexOf('\n}', match.index)
+  const closeToken = '\n' + (match[1] || '') + '}'
+  const end = source.indexOf(closeToken, match.index)
   assert.notEqual(end, -1, 'Missing closing brace for ' + name)
-  return source.slice(match.index, end + 2)
+  return source.slice(match.index, end + closeToken.length)
 }
 
 function deferred () {
@@ -47,6 +48,9 @@ function mainHarness (config = {}) {
     subtitleFor: async () => '',
     spokenOnly: text => text,
     ttsLocal: local,
+    ttsTiming: { cancel: () => {} },
+    getNarrationPreparation: () => null,
+    getPetBridge: () => ({}),
     require: name => {
       assert.equal(name, './ttsLocal')
       return local
@@ -67,6 +71,7 @@ function mainHarness (config = {}) {
     let speakBatchRun = null
     let speechSessions = null
     let curWsDir = '/workspace/a'
+    const getCurWsDir = () => curWsDir
     const imSpeechRuns = new Map()
     const speechOwnerSources = new WeakSet()
     ${productionFunction(mainSource, 'captureSpeechOwner')}

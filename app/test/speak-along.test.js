@@ -61,8 +61,9 @@ test('0.52.2 分句流水线静态护栏（切分/段号对齐/批量通道）',
   assert.ok(/[。！？…\\n]\+\)/.test(speechScript) || /⟦act:\[\^⟧\]\*⟧\|/.test(speechScript), '共享切分正则必须同时认标记与句界')
   // 空段占位：两侧都不得 filter 掉空段（段号错位 = 动作播错位置）
   const comp = R('../src/main/companion/index.js')
-  const batchStart = comp.indexOf('async function speakBatchStart')
-  const batchSeg = comp.slice(batchStart, comp.indexOf('\nfunction stop ', batchStart))
+  const speechOrch = R('../src/main/companion/speechOrchestrator.js')
+  const batchStart = speechOrch.indexOf('async function speakBatchStart')
+  const batchSeg = speechOrch.slice(batchStart, speechOrch.indexOf('\n  function currentSpeechSessionScope', batchStart))
   assert.ok(!/\.filter\(\(s\) => s && s\.trim\(\)\)/.test(batchSeg), '主进程批量段不得 filter 空段（段号必须与渲染层对齐）')
   assert.ok(batchSeg.includes("emit(i, { err: 'empty' })"), '空段必须回占位回执（渲染层在等这个段号）')
   // 本地保持单个合成请求，云端保留两路；行为回归在 tts-speech-lifecycle.test.js。

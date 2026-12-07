@@ -1,9 +1,17 @@
 'use strict'
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm')
 const source=fs.readFileSync(path.join(__dirname,'../src/main/companion/index.js'),'utf8')
+const speechSource=fs.readFileSync(path.join(__dirname,'../src/main/companion/speechOrchestrator.js'),'utf8')
 const {createPreparation}=require('../src/main/companion/narrationPreparation')
 const {normalizeSayText}=require('../src/main/petBridge')
-function fn(name){const m=new RegExp('^(?:async )?function '+name+' \\(', 'm').exec(source);assert.ok(m,name);const end=source.indexOf('\n}',m.index);return source.slice(m.index,end+2)}
+function fn(name){
+  const src = name === 'cancelSpeech' ? speechSource : source
+  const m=new RegExp('^([ ]*)(?:async )?function '+name+' \\(', 'm').exec(src)
+  assert.ok(m,name)
+  const close='\n'+(m[1]||'')+'}'
+  const end=src.indexOf(close,m.index)
+  return src.slice(m.index,end+close.length)
+}
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return{promise,resolve}}
 const flush=()=>new Promise(r=>setImmediate(r))
 function harness(){
@@ -20,9 +28,9 @@ function harness(){
     synthesizeOne:(text,config,ac,current,roleId)=>{const d=deferred();requests.push({text,config,signal:ac.signal,current,roleId,d});return d.promise},spokenOnly:normalizeSayText,subtitleFor:async()=> '字幕',
     replyText:{plainText:s=>s},presenceClaims:{claimsReturn:()=>false,clean:s=>s},sleepQuietNow:()=>false,
     expressionDelivery:{record:e=>events.push(e)},inner:{hushAllows:()=>true},statBump:()=>notes.push('stat'),noteSpoke:()=>notes.push('spoke'),chatterBody:async()=>{},remote:{noteSay:()=>{}},log:()=>{},
-    ttsLocal:{cancelPending:r=>cancelled.push(r)},bcast:()=>{},setTimeout:()=>({})}
+    ttsLocal:{cancelPending:r=>cancelled.push(r)},ttsTiming:{cancel:()=>{}},getNarrationPreparation:()=>sandbox.narrationPreparation,bcast:()=>{},setTimeout:()=>({})}
   vm.createContext(sandbox)
-  vm.runInContext(`let narrationPreparation=null,curWsDir='workspace-a',speakRunSeq=1,speakAbortCtl=null,speakOwner={senderId:1,requestId:'parent'},speechSessions=null;const imSpeechRuns=new Map();
+  vm.runInContext(`var narrationPreparation=null;let curWsDir='workspace-a',speakRunSeq=1,speakAbortCtl=null,speakOwner={senderId:1,requestId:'parent'},speechSessions=null;const imSpeechRuns=new Map();
     ${['localModelAdmission','narrationPreparationContext','narrationPreparationAdmission','getNarrationPreparation','prepareNarration','sayNarration','cancelSpeech'].map(fn).join('\n')}
     globalThis.host={prepare:prepareNarration,say:sayNarration,cancel:cancelSpeech,invalidate:r=>narrationPreparation?.invalidate(r),workspace:w=>{curWsDir=w},generation:()=>speakRunSeq};`,sandbox)
   host=sandbox.host

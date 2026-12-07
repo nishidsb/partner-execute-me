@@ -107,3 +107,56 @@ test('R1-2: studyCoordinator 开始/停止与取消仅执行一次并保持端�
   ])
 })
 
+test('R1-3: speechOrchestrator 切角取消与迟到回调不复活（复用 speechSession / ttsTiming）', async () => {
+  const speechSessionMod = require('../src/main/companion/speechSession')
+  const ttsTiming = require('../src/main/companion/ttsTiming')
+  const { createSpeechOrchestrator } = require('../src/main/companion/speechOrchestrator')
+  let curRole = 'role-a'
+  let capturedScopeValid = null
+  const broadcasts = []
+  const localCancels = []
+  let resolveSynth
+  const synthPromise = new Promise(r => { resolveSynth = r })
+  const orch = createSpeechOrchestrator({
+    ipcMain: null,
+    cfg: () => ({ ttsMode: 'api', ttsProvider: 'gptsovits', ttsLocalPreferred: true, replyLang: 'zh' }),
+    character: { get: () => ({ id: curRole, voice: {} }), list: () => [] },
+    curRoleId: () => curRole,
+    getCurWsDir: () => '/ws/' + curRole,
+    tts: {
+      speak: async ({ signal }) => {
+        const res = await synthPromise
+        return res
+      }
+    },
+    ttsLocal: { cancelPending: r => localCancels.push(r), synthesizeSovits: async () => ({}), synthesize: async () => ({}) },
+    ttsTiming,
+    speechSessionMod,
+    resolveTtsRoute: () => ({ provider: 'gptsovits', baseUrl: 'http://127.0.0.1:9880', refAudio: 'r.wav', textLang: 'zh', localPreferred: true }),
+    cardVoiceParams: () => ({}),
+    spokenOnly: t => t,
+    subtitleFor: async () => '',
+    translateLine: async () => '',
+    langMismatch: () => false,
+    getInferBus: () => ({ run: (_k, fn) => fn() }),
+    getNarrationPreparation: () => null,
+    getPetBridge: () => ({ trustedDeliverySender: () => false }),
+    bcast: (ch, payload) => broadcasts.push({ ch, payload }),
+    log: () => { }
+  })
+
+  const pending = orch.speakWithCurrentConfig('正在合成一句话', { senderId: 1, requestId: 'req-r1-3' })
+  assert.equal(orch.cancelSpeech('role-switched'), true)
+  assert.ok(localCancels.includes('role-switched'))
+  assert.ok(broadcasts.some(b => b.ch === 'companion:speech-cancel'))
+  assert.equal(ttsTiming.summary('req-r1-3').outcome, 'cancelled')
+
+  curRole = 'role-b'
+  resolveSynth({ url: 'file:///late.wav', env: null, speed: 1 })
+  const res = await pending
+  assert.equal(res.ok, false)
+  assert.equal(res.stale, true)
+  assert.equal(ttsTiming.summary('req-r1-3').outcome, 'cancelled')
+  void capturedScopeValid
+})
+
