@@ -842,6 +842,7 @@ window.AuraI18n.STRINGS.zh = {
   },
   // 0.18.0 设置页 UI 重构：分组标题
   sec: {
+    buildInfo: '版本与构建身份',
     interface: '界面与启动',
     perm: '电脑操作权限',
     profile: '你的资料 · 共用默认',

@@ -841,6 +841,7 @@ window.AuraI18n.STRINGS.ja = {
   },
   // 0.18.0 設定画面 UI 刷新：セクション見出し
   sec: {
+    buildInfo: 'バージョンとビルド情報',
     interface: '外観と起動',
     perm: 'PC 操作の権限',
     profile: 'あなたのプロフィール · 共通の既定値',

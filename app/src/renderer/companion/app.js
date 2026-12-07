@@ -1502,6 +1502,7 @@ async function renderCpSettings () {
   if ($('cpHkToggle')) loadGlobalPanel()
   if ($('cpObsUrl')) loadObsPanel()
   if ($('cpDdPath')) loadDatadirPanel()
+  if ($('cpBuildInfo')) loadBuildInfoPanel()
 }
 /* ============ 0.22.0 补丁⑥：自 AuraDesk 残留设置窗口迁入的面板 ============
  * 她的记录（日记/归纳）+ 负反馈（情绪/回滚/翻旧账）：走 mind:* 通道（主进程已有实现）
@@ -1797,6 +1798,16 @@ async function loadGlobalPanel () {
   bind('cpHkToggle', 'cpHkToggleSave', 'hotkeyToggle')
   bind('cpHkType', 'cpHkTypeSave', 'hotkeyType')
   bind('cpHkTalk', 'cpHkTalkSave', 'hotkeyTalk')
+}
+
+async function loadBuildInfoPanel () {
+  const el = $('cpBuildInfo')
+  if (!el) return
+  const b = await inv('buildInfo').catch(() => null)
+  const appVersion = (b && b.appVersion) || 'development'
+  const buildId = (b && b.buildId) || 'development/unknown'
+  const sourceCommit = (b && b.sourceCommit) || 'unknown'
+  el.textContent = 'appVersion: ' + appVersion + '\nbuildId: ' + buildId + '\nsourceCommit: ' + sourceCommit
 }
 
 async function loadDatadirPanel () {

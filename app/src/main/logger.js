@@ -7,6 +7,7 @@
  */
 const fs = require('node:fs')
 const path = require('node:path')
+const buildInfo = require('./buildInfo')
 let app = null
 try { app = require('electron').app } catch {}
 
@@ -25,7 +26,7 @@ function logfile () {
         fs.renameSync(file, old)
       }
     } catch { /* 不存在就不管 */ }
-    fs.appendFileSync(file, `\n==== ${new Date().toLocaleString()} v${app.getVersion()} pid=${process.pid} ====\n`)
+    fs.appendFileSync(file, `\n==== ${new Date().toLocaleString()} ${buildInfo.formatBanner()} pid=${process.pid} ====\n`)
   } catch {
     file = null
   }

@@ -142,6 +142,7 @@ contextBridge.exposeInMainWorld('companion', {
   patchGlobal: (patch) => ipcRenderer.invoke('settings:patch-global', patch),
   globalConfig: () => ipcRenderer.invoke('app:global-config'),
   displays: () => ipcRenderer.invoke('app:displays'),
+  buildInfo: () => ipcRenderer.invoke('app:build-info'),
   dataDirInfo: () => ipcRenderer.invoke('datadir:info'),
   dataDirOpen: () => ipcRenderer.invoke('datadir:open'),
   dataDirPick: () => ipcRenderer.invoke('datadir:pick'),

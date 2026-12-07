@@ -25,6 +25,7 @@ const assistant = require('./assistant')
 const gameLib = require('./gameLib')
 const gameMode = require('./gameMode')
 const { log } = require('./logger')
+const buildInfo = require('./buildInfo')
 
 const CAPTURE = process.argv.includes('--capture')
 
@@ -706,6 +707,7 @@ function refreshTrayMenu () {
       }
     },
     { label: '打开配置目录', click: () => shell.openPath(app.getPath('userData')) },
+    { label: `版本：${buildInfo.read().appVersion} (${buildInfo.read().buildId})`, enabled: false },
     { type: 'separator' },
     {
       label: '退出 Partner.execute(me);',
@@ -805,6 +807,7 @@ app.commandLine.appendSwitch('disable-accelerated-2d-canvas')
 // （0.3.20 实测翻车）。桌宠已改为渲染进 overlay 窗口，不再依赖独立透明小窗口
 
 app.whenReady().then(async () => {
+  log('[boot] build-info ' + buildInfo.formatBanner())
   // 数据目录继承：换过目录/丢了数据时，当前目录是空的但附近有旧数据 → 先问主人
   // 除「新建空数据」外都会 app.relaunch()，所以这里的 return 就是让本轮直接结束
   if (!CAPTURE) {
@@ -1355,6 +1358,7 @@ ipcMain.handle('settings:patch-global', (e, patch) => {
 // （旧的 settings:init 随 AuraDesk 设置窗口一起删了，这两个是给 companion 的只读版）
 ipcMain.handle('app:global-config', () => ({ global: store.get().global, primaryKey: primaryKey() }))
 ipcMain.handle('app:displays', () => ({ displays: displayList() }))
+ipcMain.handle('app:build-info', () => buildInfo.read())
 
 /* --------------------------------------------------- 数据目录（0.19.0）
  * 便携版把数据放程序旁边，复制整个文件夹就是另一只桌宠；

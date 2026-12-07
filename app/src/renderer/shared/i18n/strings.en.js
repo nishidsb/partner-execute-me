@@ -841,6 +841,7 @@ window.AuraI18n.STRINGS.en = {
   },
   // 0.18.0 settings UI revamp: section headings
   sec: {
+    buildInfo: 'Version & build identity',
     interface: 'Interface & startup',
     perm: 'PC control permissions',
     profile: 'Your profile · shared defaults',

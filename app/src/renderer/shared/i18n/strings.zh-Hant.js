@@ -841,6 +841,7 @@ window.AuraI18n.STRINGS['zh-Hant'] = {
   },
   // 0.18.0 設定頁 UI 重構：分組標題
   sec: {
+    buildInfo: '版本與建置身分',
     interface: '介面與啟動',
     perm: '電腦操作權限',
     profile: '你的資料 · 共用預設',
