@@ -1116,6 +1116,7 @@ async function speakReplyText (content, opts) {
     try{return my===readSeq&&petHosted&&!isQuiet()&&await opts.sourceCurrent()===true&&my===readSeq&&petHosted&&!isQuiet()}catch{return false}
   }:undefined
   const requestId = speechRequestId = String(Date.now()) + '-' + my + '-' + Math.random().toString(36).slice(2)
+  try {
   const vol = opts ? opts.vol : undefined
   const onCaption = opts?.onCaption
   const text = cleanForSpeech(content)
@@ -1211,6 +1212,11 @@ async function speakReplyText (content, opts) {
   const fallback=await sysVoiceFallback(r)
   if(!fallback)reportPetDelivery(deliverySeq,'failed','tts-failed')
   return fallback
+  } finally {
+    // The identifier means synthesis/playback is in flight, not the last reply.
+    // A late old task must never release a newer task's touch guard.
+    if (speechRequestId === requestId) speechRequestId = null
+  }
 }
 
 function gazeInfluence () {

@@ -230,3 +230,45 @@ test('T1: pet:face-hint 先于隐藏角色视觉到达，showVisual 后仍消费
   r.run("speakTouch('palm', 'body')")
   assert.equal(r.requests.at(-1).text, r.run('TOUCH_VOICE.zh.firm[0]'))
 })
+
+test('T1: 主回复结束或合成失败释放触摸守卫，旧任务不清除新任务', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/overlay/pet.js'), 'utf8')
+  const start = source.indexOf('async function speakReplyText (')
+  const end = source.indexOf('\n}', start) + 2
+  for (const failure of [false, true]) {
+    const r = touchRenderer()
+    let resolveSynthesis, resolvePlayback
+    r.context.cleanForSpeech = x => x
+    r.context.splitSpeechScript = text => [{ say: text, acts: [] }]
+    r.context.reportPetDelivery = () => {}
+    r.context.window.aura.speakReply = () => new Promise(resolve => { resolveSynthesis = resolve })
+    r.context.playVoice = () => new Promise(resolve => { resolvePlayback = resolve })
+    vm.runInContext(source.slice(start, end), r.context)
+    const pending = r.run("speakReplyText('完整主回复', {singleParagraph:true})")
+    assert.ok(r.context.speechRequestId)
+    r.run("speakTouch('face', 'body')")
+    assert.equal(r.requests.length, 0, '合成在途不抢主回复')
+    resolveSynthesis(failure ? { ok: false } : { ok: true, url: 'fixture.wav' })
+    await new Promise(resolve => setImmediate(resolve))
+    if (!failure) {
+      assert.ok(r.context.speechRequestId, '播放结束前仍在途')
+      resolvePlayback({ completed: true })
+    }
+    await pending
+    assert.equal(r.context.speechRequestId, null)
+    r.run("speakTouch('face', 'body')")
+    assert.equal(r.requests.length, 1, '结束/失败后触摸可正常出声')
+  }
+  const r = touchRenderer()
+  let complete
+  r.context.cleanForSpeech = x => x
+  r.context.splitSpeechScript = text => [{ say: text, acts: [] }]
+  r.context.reportPetDelivery = () => {}
+  r.context.window.aura.speakReply = () => new Promise(resolve => { complete = resolve })
+  vm.runInContext(source.slice(start, end), r.context)
+  const pending = r.run("speakReplyText('旧主回复', {singleParagraph:true})")
+  r.run("readSeq++; speechRequestId='new-main-request'")
+  complete({ ok: false })
+  await pending
+  assert.equal(r.context.speechRequestId, 'new-main-request')
+})
