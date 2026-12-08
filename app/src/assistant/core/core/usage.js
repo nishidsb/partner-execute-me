@@ -11,6 +11,17 @@
 import fs from 'node:fs'
 import { dataPath } from '../config.js'
 
+let diagnosticBuildId
+function cacheDiagnosticBuildId () {
+  if (diagnosticBuildId !== undefined) return diagnosticBuildId
+  diagnosticBuildId = 'development/unknown'
+  try {
+    const info = JSON.parse(fs.readFileSync(new URL('../../../../build-info.json', import.meta.url), 'utf8'))
+    if (typeof info.buildId === 'string' && info.buildId.trim()) diagnosticBuildId = info.buildId.trim()
+  } catch { }
+  return diagnosticBuildId
+}
+
 function todayKey (d = new Date()) {
   const p = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
@@ -652,6 +663,7 @@ export function recordCacheDiagnostic (entry = {}) {
       : []
     const clean = {
       at: String(entry.at || new Date().toISOString()),
+      buildId: cacheDiagnosticBuildId(),
       role: String(entry.role || ''),
       model: String(entry.model || ''),
       callKind: String(entry.callKind || 'chat'),
@@ -662,6 +674,7 @@ export function recordCacheDiagnostic (entry = {}) {
       cacheStatus: String(entry.cacheStatus || 'unsupported'),
       stableChars: num(entry.stableChars),
       dynamicChars: num(entry.dynamicChars),
+      stablePolicyHash: String(entry.stablePolicyHash || '').slice(0, 16),
       stablePrefixHash: String(entry.stablePrefixHash || '').slice(0, 16),
       sectionDigests: digests,
       toolCount: num(entry.toolCount),

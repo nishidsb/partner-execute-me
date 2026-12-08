@@ -156,7 +156,7 @@ test('stable-prefix retains every live context source behind one unchanged polic
   }
 })
 
-test('stable-prefix keeps turn- and language-varying instructions out of the shared policy prefix', async () => {
+test('stable-prefix preserves shared core rules before language and turn variations', async () => {
   const { dir, sess } = await sandbox()
   const { FIXED_INDEX } = await import(IMP('core/budget.js'))
   const { estTokens } = await import(IMP('core/budget.js'))
@@ -192,6 +192,102 @@ test('stable-prefix keeps turn- and language-varying instructions out of the sha
     assert.ok(activeCandidate.endsWith((await import(IMP('security/untrusted.js'))).EXTERNAL_RULES), 'the external-content defense remains last')
     assert.ok(idleCandidate.includes('CACHE-VARYING-PERSONA') && activeCandidate.includes('CACHE-VARYING-PERSONA'))
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('stable-prefix tiers preserve all text and isolate policy from rolling memory and tool snapshots', async () => {
+  const { dir, sess } = await sandbox()
+  const { memory } = await import(IMP('memory/memoryStore.js'))
+  const { partner } = await import(IMP('memory/partner.js'))
+  const { AGENCY_RULES } = await import(IMP('core/agency.js'))
+  const { FIXED_INDEX } = await import(IMP('core/budget.js'))
+  const { EXTERNAL_RULES } = await import(IMP('security/untrusted.js'))
+  const original = { buildPrompt: partner.buildPrompt, recent: memory.recent, recall: memory.recallForPrompt }
+  const session = new sess.Session({ id: 'cache-tiers', name: 'Tiers', persona: 'TIER0-PERSONA', systemPrompt: 'TIER0-CARD', worldInfo: [] })
+  session.history = [{ role: 'user', content: 'prior turn' }]
+  session._lang = 'zh'
+  let document = 'TIER2-DOCUMENT-A\n' + '合成长期资料。'.repeat(1600)
+  let recent = 'TIER2-RECENT-A'
+  partner.buildPrompt = () => document
+  memory.recent = () => [{ at: 1700000000000, text: recent }]
+  memory.recallForPrompt = () => []
+  const life = { bodily: 'TIER3-BODILY', days: 'TIER3-DAYS', goals: 'TIER3-GOALS', week: 'TIER3-WEEK' }
+  const capabilities = { toolNames: ['synthetic_a'], computerControlEnabled: false }
+  try {
+    const legacy = session.buildSystem('随便聊聊', life, { layout: 'legacy', capabilities })
+    const candidate = session.buildSystem('随便聊聊', life, { layout: 'stable-prefix', capabilities })
+    const first = session._lastPromptDigest
+    assert.deepEqual(candidate.split('\n\n').sort(), legacy.split('\n\n').sort())
+    const order = ['TIER0-PERSONA', 'TIER0-CARD', '【动作的自动调用】', AGENCY_RULES,
+      '【回忆的依据与归属】', '【语言要求·最高优先级】', '【怎么说话', 'TIER2-DOCUMENT-A',
+      'TIER2-RECENT-A', '【本轮实际工具能力】', 'TIER3-BODILY', 'TIER3-DAYS', 'TIER3-GOALS', 'TIER3-WEEK', FIXED_INDEX.petTools]
+    for (let i = 1; i < order.length; i++) {
+      assert.ok(candidate.indexOf(order[i - 1]) >= 0, 'missing ' + order[i - 1])
+      assert.ok(candidate.indexOf(order[i]) > candidate.indexOf(order[i - 1]), order[i] + ' follows ' + order[i - 1])
+    }
+    assert.ok(candidate.endsWith(EXTERNAL_RULES))
+    assert.ok(first.stableChars > 12000, 'long-lived document now belongs to the reusable prefix')
+    assert.deepEqual([...new Set(first.sectionDigests.map(d => d.kind))], ['stable', 'stable-rule', 'stable-memory', 'dynamic', 'external-rules'])
+    assert.equal(first.stableChars, first.sectionDigests.filter(d => d.kind.startsWith('stable')).reduce((n, d) => n + d.len, 0))
+
+    const changedTools = session.buildSystem('随便聊聊', life, { layout: 'stable-prefix', capabilities: { ...capabilities, toolNames: ['synthetic_b'] } })
+    const toolsDigest = session._lastPromptDigest
+    assert.equal(toolsDigest.stablePolicyHash, first.stablePolicyHash)
+    assert.notEqual(toolsDigest.stablePrefixHash, first.stablePrefixHash)
+    assert.equal(changedTools.slice(0, changedTools.indexOf('【本轮实际工具能力】')), candidate.slice(0, candidate.indexOf('【本轮实际工具能力】')))
+
+    recent = 'TIER2-RECENT-B'
+    const changedRecent = session.buildSystem('随便聊聊', life, { layout: 'stable-prefix', capabilities })
+    assert.equal(session._lastPromptDigest.stablePolicyHash, first.stablePolicyHash)
+    assert.notEqual(session._lastPromptDigest.stablePrefixHash, first.stablePrefixHash)
+    assert.equal(changedRecent.slice(0, changedRecent.indexOf('【最近的来源记录')), candidate.slice(0, candidate.indexOf('【最近的来源记录')))
+
+    document = 'TIER2-DOCUMENT-B'
+    session.buildSystem('随便聊聊', life, { layout: 'stable-prefix', capabilities })
+    assert.equal(session._lastPromptDigest.stablePolicyHash, first.stablePolicyHash)
+    assert.notEqual(session._lastPromptDigest.stablePrefixHash, first.stablePrefixHash)
+
+    session._lang = 'ja'
+    const japanese = session.buildSystem('随便聊聊', life, { layout: 'stable-prefix', capabilities })
+    assert.equal(japanese.slice(0, japanese.indexOf('【语言要求·最高优先级】')), candidate.slice(0, candidate.indexOf('【语言要求·最高优先级】')),
+      'source rules precede the language boundary so changing languages still reuses them')
+    assert.notEqual(session._lastPromptDigest.stablePolicyHash, first.stablePolicyHash, 'the policy hash identifies a changed language recipe')
+  } finally {
+    partner.buildPrompt = original.buildPrompt
+    memory.recent = original.recent
+    memory.recallForPrompt = original.recall
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('empty document and recent window keep recall-sensitive source wording outside the stable policy hash', async () => {
+  const { dir, sess } = await sandbox()
+  const { memory } = await import(IMP('memory/memoryStore.js'))
+  const { partner } = await import(IMP('memory/partner.js'))
+  const original = { buildPrompt: partner.buildPrompt, recent: memory.recent, recall: memory.recallForPrompt }
+  const session = new sess.Session({ id: 'cache-cold-recall', name: 'Cold', persona: 'COLD-PERSONA', worldInfo: [] })
+  session._takeRecallSpark = () => ''
+  partner.buildPrompt = () => ''
+  memory.recent = () => []
+  memory.recallForPrompt = (_id, text) => text === '命中' ? [{ shown: 'SYNTHETIC-RECALL' }] : []
+  try {
+    const snapshots = []
+    for (const text of ['无命中', '命中']) {
+      const legacy = session.buildSystem(text, { bodily: 'COLD-LIFE' }, { layout: 'legacy' })
+      const candidate = session.buildSystem(text, { bodily: 'COLD-LIFE' }, { layout: 'stable-prefix' })
+      snapshots.push(session._lastPromptDigest)
+      assert.deepEqual(candidate.split('\n\n').sort(), legacy.split('\n\n').sort())
+      assert.ok(candidate.indexOf('【回忆的依据与归属】') > candidate.indexOf('COLD-LIFE'))
+      assert.equal(candidate.includes('本轮没有读到可用的持久记忆'), text === '无命中')
+      assert.equal(candidate.includes('SYNTHETIC-RECALL'), text === '命中')
+    }
+    assert.equal(snapshots[0].stablePolicyHash, snapshots[1].stablePolicyHash)
+    assert.equal(snapshots[0].stablePrefixHash, snapshots[1].stablePrefixHash)
+  } finally {
+    partner.buildPrompt = original.buildPrompt
+    memory.recent = original.recent
+    memory.recallForPrompt = original.recall
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

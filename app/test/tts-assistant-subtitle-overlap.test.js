@@ -28,15 +28,17 @@ function fn (source, name) {
   return source.slice(start, source.indexOf('\n}', start) + 2)
 }
 function renderer ({ hosted = true, voice = true, quiet = false } = {}) {
-  const callbacks = {}, voices = [], shown = [], statuses = [], cancellations = [], kept = []
+  const callbacks = {}, voices = [], shown = [], statuses = [], cancellations = [], kept = [], cleared = [], receipts = []
   const aura = {}
   for (const [api, kind] of Object.entries({ onAssistantDelta: 'delta', onAssistantTool: 'tool', onAssistantDone: 'done', onAssistantError: 'error', onAssistantSpeechPlan: 'plan' })) aura[api] = cb => { callbacks[kind] = cb }
   aura.cancelSpeech = id => cancellations.push(id)
+  aura.replyDelivery = data => { receipts.push(data); return Promise.resolve({ accepted: true }) }
   const ctx = vm.createContext({
     window: { aura, replyDelivery: reply, assistantSpeechPlan: helper },
     petHosted: hosted, readReply: voice, quiet, generating: true,
-    isQuiet: () => ctx.quiet, bubble: { hidden: true }, clearTimeout () {}, syncRoamHold () {},
-    statusClear () {}, statusSet: (...v) => statuses.push(v), TOOL_KIND: {},
+    isQuiet: () => ctx.quiet, bubble: { hidden: true, textContent: '', isConnected: true, getBoundingClientRect: () => ({ width: 300, height: 60 }) }, clearTimeout () {}, syncRoamHold () {},
+    document: { visibilityState: 'visible' }, requestAnimationFrame: callback => callback(),
+    statusClear: () => cleared.push(true), statusSet: (...v) => statuses.push(v), TOOL_KIND: {},
     console: { warn () {} }, shown, voices, kept, reportPetDelivery () {}, stopVoice () {}
   })
   const start = pet.indexOf('  async function bubbleHoldVoice (')
@@ -50,7 +52,7 @@ function renderer ({ hosted = true, voice = true, quiet = false } = {}) {
     let bubbleSeq = 0, voiceBubbleOwner = 0, bubbleTimer = null, holdBubble = false
     const speechCancelWaiters = new Set()
     ${fn(pet, 'cancelSpeechPlayback')}
-    function bubbleShow (text) { shown.push(text); bubble.hidden = false; bubbleSeq++ }
+    function bubbleShow (text) { shown.push(text); bubble.textContent = text; bubble.hidden = false; bubbleSeq++ }
     function bubbleKeep (ms) { kept.push(ms) }
     function speakReplyText (content, opts) {
       cancelSpeechPlayback(true, opts?.speechPlan === true)
@@ -65,9 +67,9 @@ function renderer ({ hosted = true, voice = true, quiet = false } = {}) {
     globalThis.globalCancel = () => cancelSpeechPlayback(false)
     globalThis.config = c => { ${configLine} }
   `, ctx)
-  return { callbacks, voices, shown, statuses, cancellations, kept, ctx,
+  return { callbacks, voices, shown, statuses, cancellations, kept, cleared, receipts, ctx,
     reset: s => callbacks.delta({ ...s, text: '', reset: true }),
-    open: (index, text) => voices[index].opts.onCaption(text),
+    open: (index, text) => { voices[index].opts.onPlayingUnit?.(voices[index].content, 0); voices[index].opts.onCaption(text) },
     finish: index => voices[index].finish() }
 }
 function installRealReplyFunction (view) {
@@ -125,9 +127,9 @@ test('terminal gate refuses retained/unknown/incomplete/filter/tool bodies; perm
   for (const change of cases) { const r = completeResult(); change(r); assert.equal(helper.freezePlan(r, r.content, scope()), null) }
 })
 
-test('production host freezes rewritten complete body before delayed full subtitle; renderer speaks once and transcript stays complete', async () => {
+test('production Fish host freezes the whole final body before translation; late display refreshes the playing bubble without replay', async () => {
   const view = renderer(); view.reset(scope())
-  const h = hostTail({ r: completeResult('旧正文。'), rewrite: 'こんにちは。続きです。', emit: (channel, value) => {
+  const h = hostTail({ r: completeResult('旧正文。'), rewrite: 'こんにちは。続きです。', config: { ttsMode: 'api', ttsProvider: 'fish', readReply: true }, emit: (channel, value) => {
     if (channel === 'assistant:speech-plan') view.callbacks.plan(value)
     if (channel === 'assistant:done') view.callbacks.done(value)
   } })
@@ -136,13 +138,95 @@ test('production host freezes rewritten complete body before delayed full subtit
   assert.deepEqual(h.order.slice(0, 2), ['assistant:speech-plan', 'translate'])
   assert.equal(view.voices.length, 1); assert.equal(view.voices[0].content, 'こんにちは。続きです。')
   assert.equal(view.shown.length, 0)
-  view.open(0, '第一句字幕')
+  view.open(0, 'こんにちは。続きです。')
   h.release(); const done = await h.pending
   assert.equal(done.content, 'こんにちは。続きです。'); assert.equal(done.display, '你好。后面还有。')
   assert.equal(h.history[0].content, 'こんにちは。続きです。'); assert.equal(h.history[0].sub, '你好。后面还有。')
-  assert.equal(view.voices.length, 1); assert.deepEqual(view.shown, ['第一句字幕'])
-  view.open(0, '第二句字幕'); view.finish(0); await tick()
-  assert.deepEqual(view.shown, ['第一句字幕', '第二句字幕'])
+  assert.equal(view.voices.length, 1); assert.deepEqual(view.shown, ['こんにちは。続きです。', '你好。后面还有。'])
+  assert.equal(view.ctx.bubble.textContent, '你好。后面还有。')
+  view.finish(0); await tick()
+  assert.equal(view.voices.length, 1)
+})
+
+test('translated display arriving before onplaying remains hidden during synthesis and is the first visible caption', async () => {
+  const view = renderer(); const media = installRealReplyFunction(view)
+  view.reset(scope())
+  const p = plan(); view.callbacks.plan(p)
+  await tick(); assert.equal(media.length, 1)
+  view.callbacks.done({ ...p, speechPlan: p, display: '开播前已就绪的完整译文' })
+  assert.deepEqual(view.shown, [])
+  media[0].open()
+  assert.deepEqual(view.shown, ['开播前已就绪的完整译文'])
+  media[0].finish(); await tick()
+  assert.equal(media.length, 1)
+})
+
+test('translated plan captions acknowledge displayed questions both before and after onplaying without a second voice request', async () => {
+  for (const translationFirst of [true, false]) {
+    const view = renderer(); const media = installRealReplyFunction(view)
+    view.reset(scope())
+    const ticket = { receiptId: 'question-caption-' + translationFirst }
+    const p = plan({ questionReceipt: ticket }); view.callbacks.plan(p)
+    await tick()
+    const done = () => view.callbacks.done({ ...p, speechPlan: p, display: '你现在还好吗？', questionReceipt: ticket })
+    if (translationFirst) done()
+    media[0].open()
+    if (!translationFirst) done()
+    assert.equal(view.ctx.bubble.textContent, '你现在还好吗？')
+    const displayed = view.receipts.filter(r => r.phase === 'displayed')
+    assert.ok(displayed.length >= 1, 'translated caption has a displayed receipt')
+    assert.equal(displayed.at(-1).receiptId, ticket.receiptId)
+    assert.equal(view.receipts.filter(r => r.phase === 'playback-started').length, 1)
+    assert.equal(media.length, 1)
+    media[0].finish(); await tick()
+  }
+})
+
+test('subtitle backfill rejects any mismatched seq, turnId, roleId, workspace or generation', async () => {
+  for (const mismatch of [{ seq: 42 }, { turnId: 'old-turn' }, { roleId: 'b' }, { workspace: '/workspace/b' }, { generation: 3 }]) {
+    const view = renderer(); const media = installRealReplyFunction(view)
+    view.reset(scope()); const p = plan(); view.callbacks.plan(p)
+    await tick(); media[0].open()
+    view.callbacks.done({ ...p, speechPlan: p, display: '错误身份的译文', ...mismatch })
+    assert.equal(media.length, 1)
+    assert.ok(!view.shown.includes('错误身份的译文'), JSON.stringify(mismatch))
+    media[0].finish(); await tick()
+  }
+})
+
+test('thinking state survives plan synthesis and early done, then clears on real onplaying', async () => {
+  const view = renderer(); const media = installRealReplyFunction(view)
+  view.reset(scope())
+  const clears = view.cleared.length
+  const p = plan(); view.callbacks.plan(p)
+  await tick()
+  assert.equal(view.cleared.length, clears, 'offering finalized speech does not end thinking during synthesis')
+  view.callbacks.done({ ...p, speechPlan: p, display: '完整译文' })
+  assert.equal(view.cleared.length, clears, 'done with a pending planned voice preserves synthesis state')
+  assert.deepEqual(view.shown, [])
+  media[0].open()
+  assert.equal(view.cleared.length, clears + 1, 'real onplaying ends the waiting state')
+  assert.deepEqual(view.shown, ['完整译文'])
+  media[0].finish(); await tick()
+})
+
+test('failed synthesis and cancellation clear state without revealing late translated captions or restarting audio', async () => {
+  for (const cancelled of [false, true]) {
+    const view = renderer(); const media = installRealReplyFunction(view)
+    const synthesis = deferred()
+    view.ctx.window.aura.speakReply = () => synthesis.promise
+    view.reset(scope()); const clears = view.cleared.length
+    const p = plan(); view.callbacks.plan(p)
+    view.callbacks.done({ ...p, speechPlan: p, display: '合成期收到的译文' })
+    assert.equal(view.cleared.length, clears)
+    if (cancelled) view.ctx.globalCancel()
+    synthesis.resolve(cancelled ? { ok: true, url: 'stale.wav' } : { ok: false, fallback: false })
+    await tick(); await tick()
+    assert.ok(view.cleared.length > clears)
+    view.callbacks.done({ ...p, speechPlan: p, display: '失败后才到的译文' })
+    assert.deepEqual(view.shown, [])
+    assert.equal(media.length, 0)
+  }
 })
 
 test('subtitle translator throws after speech started: production host still publishes complete done with original display, no replay', async () => {
@@ -151,10 +235,10 @@ test('subtitle translator throws after speech started: production host still pub
     if (channel === 'assistant:speech-plan') view.callbacks.plan(value)
     if (channel === 'assistant:done') view.callbacks.done(value)
   } })
-  await tick(); view.open(0, '第一句'); h.release(); await h.pending
+  await tick(); view.open(0, completeResult().content); h.release(); await h.pending
   assert.equal(h.events.filter(e => e.channel === 'assistant:done').length, 1)
   assert.equal(h.events.at(-1).value.display, completeResult().content)
-  assert.equal(view.voices.length, 1); assert.deepEqual(view.shown, ['第一句'])
+  assert.equal(view.voices.length, 1); assert.ok(view.shown.every(text => text === completeResult().content))
   view.finish(0)
 })
 
@@ -203,8 +287,10 @@ test('not hosted, readReply off and quiet plans cannot reveal missed speech afte
 test('persistent text-only or quiet mode keeps readable done text without requesting a voice', () => {
   for (const options of [{ voice: false }, { quiet: true }]) {
     const view = renderer(options); view.reset(scope()); const p = plan(); view.callbacks.plan(p)
+    const clears = view.cleared.length
     view.callbacks.done({ ...p, speechPlan: p, display: '完整译文' })
     assert.equal(view.voices.length, 0); assert.deepEqual(view.shown, ['完整译文'])
+    assert.ok(view.cleared.length > clears, 'voice-disabled completion clears thinking')
   }
   const hidden = renderer({ hosted: false }); hidden.reset(scope()); const p = plan(); hidden.callbacks.plan(p)
   hidden.callbacks.done({ ...p, speechPlan: p, display: '完整译文' })
@@ -239,7 +325,23 @@ test('real production speakReplyText startup preserves legacy and prepared-plan 
   view.reset(scope({ seq: 42 })); const p = plan({ seq: 42 }); view.callbacks.plan(p)
   await tick(); assert.equal(media.length, 2); media[1].open(); media[1].finish(); await tick()
   view.callbacks.done({ ...p, speechPlan: p, display: '整段译文' })
-  assert.equal(media.length, 2); assert.deepEqual(view.shown, ['普通字幕', p.content])
+  assert.equal(media.length, 2); assert.deepEqual(view.shown, ['普通字幕', p.content, '整段译文'])
+  assert.equal(view.kept.at(-1), 1800, 'backfill after playback retains the normal closing timeout')
+})
+
+test('a finished short audio accepts translated display while its bubble is visible, but never resurrects a hidden bubble', async () => {
+  for (const hidden of [false, true]) {
+    const view = renderer(); const media = installRealReplyFunction(view)
+    view.reset(scope()); const p = plan(); view.callbacks.plan(p)
+    await tick(); media[0].open(); media[0].finish(); await tick()
+    assert.deepEqual(view.shown, [p.content])
+    if (hidden) view.ctx.bubble.hidden = true
+    view.callbacks.done({ ...p, speechPlan: p, display: '短语音播完才到的译文' })
+    assert.equal(media.length, 1)
+    assert.deepEqual(view.shown, hidden ? [p.content] : [p.content, '短语音播完才到的译文'])
+    assert.equal(view.ctx.bubble.hidden, hidden)
+    if (!hidden) assert.equal(view.kept.at(-1), 1800)
+  }
 })
 
 test('main-chat final speech synthesizes one full paragraph before starting one playback', async () => {
@@ -282,6 +384,7 @@ test('main-chat done fallback without a speech plan also synthesizes the full pa
   }
 
   view.reset(scope())
+  const clears = view.cleared.length
   const content = '工具完成后，第一句回复。接下来是第二句。'
   const display = '工具完成后的完整译文。'
   view.callbacks.done({ ...scope(), content, display })
@@ -289,15 +392,30 @@ test('main-chat done fallback without a speech plan also synthesizes the full pa
   assert.deepEqual(requests.map(request => request.text), [content], 'done fallback sends the complete reply to one TTS request')
   assert.equal(batches.length, 0, 'done fallback bypasses per-sentence batch playback even when batch IPC exists')
   assert.equal(media.length, 0, 'the bubble and audio wait for complete synthesis')
+  assert.equal(view.cleared.length, clears, 'done-only speech keeps thinking during synthesis')
 
   synthesis.resolve({ ok: true, url: 'fixture-done-paragraph.wav' })
   await tick()
   assert.equal(media.length, 1)
   media[0].open()
+  assert.equal(view.cleared.length, clears + 1, 'done-only speech clears thinking at real onplaying')
   assert.deepEqual(view.shown, [display], 'the full transcript caption appears only at actual playback start')
   media[0].finish()
   await tick()
   assert.equal(media.length, 1)
+})
+
+test('done-only failed synthesis clears thinking without starting any audio', async () => {
+  const view = renderer(); const media = installRealReplyFunction(view)
+  const synthesis = deferred()
+  view.ctx.window.aura.speakReply = () => synthesis.promise
+  view.reset(scope()); const clears = view.cleared.length
+  view.callbacks.done({ ...scope(), content: '工具轮最终完整正文', display: '完整字幕' })
+  assert.equal(view.cleared.length, clears)
+  synthesis.resolve({ ok: false, fallback: false })
+  await tick(); await tick()
+  assert.ok(view.cleared.length > clears)
+  assert.equal(media.length, 0)
 })
 
 test('a cancelled full-paragraph synthesis cannot start stale audio when its result arrives late', async () => {
@@ -338,26 +456,38 @@ test('failed planned speech never dumps the full unspoken reply or retries it fr
   assert.equal(view.voices.length, 1); assert.deepEqual(view.shown, [])
 })
 
-test('partial or nonlocal paths retain done-only behavior; stale translation tail produces no done', async () => {
+test('partial and non-API paths stay done-only; every API route may overlap translation and stale tails produce no done', async () => {
   const partial = completeResult(); partial.delivery.reason = 'partial-retained'
   const h = hostTail({ r: partial }); await tick(); assert.equal(h.events.length, 0); h.release(); await h.pending
   assert.equal(h.events[0].channel, 'assistant:done'); assert.equal(h.events[0].value.speechPlan, undefined)
-  const cloud = hostTail({ config: { ttsMode: 'api', ttsProvider: 'fish' } }); await tick(); assert.equal(cloud.events.length, 0); cloud.release(); await cloud.pending
+  for (const ttsProvider of ['fish', 'openai', 'gptsovits']) {
+    const api = hostTail({ config: { ttsMode: 'api', ttsProvider, readReply: true } })
+    await tick()
+    assert.deepEqual(api.order.slice(0, 2), ['assistant:speech-plan', 'translate'], ttsProvider)
+    api.release(); await api.pending
+    assert.equal(api.events.filter(e => e.channel === 'assistant:speech-plan').length, 1)
+  }
+  for (const config of [{ ttsMode: 'system', readReply: true }, { ttsMode: 'api', ttsProvider: 'fish', readReply: false }]) {
+    const disabled = hostTail({ config }); await tick(); assert.equal(disabled.events.length, 0)
+    disabled.release(); await disabled.pending
+    assert.equal(disabled.events[0].channel, 'assistant:done')
+    assert.equal(disabled.events[0].value.speechPlan, undefined)
+  }
   let live = true; const stale = hostTail({ current: () => live }); await tick(); live = false; stale.release()
   assert.equal((await stale.pending).stale, true); assert.equal(stale.events.filter(e => e.channel === 'assistant:done').length, 0)
   const effective = { ttsMode: 'api', ttsProvider: 'gptsovits', readReply: true }
-  const changed = hostTail({ config: effective }); effective.ttsProvider = 'fish'
-  await tick(); assert.equal(changed.events.length, 0, 'late effective route is checked after body rewrite')
+  const changed = hostTail({ config: effective }); effective.readReply = false
+  await tick(); assert.equal(changed.events.length, 0, 'late effective configuration is checked after body rewrite')
   changed.release(); await changed.pending
 })
 
-test('host final-text plan is offered for a complete local reply even without subtitle translation', async () => {
+test('host final-text plan is offered for a complete API reply as soon as final text is validated', async () => {
   const h = hostTail({
     config: { ttsMode: 'api', ttsProvider: 'gptsovits', readReply: true },
     translated: 'unused'
   })
   // The fixture's language mismatch keeps the translation seam present; the
-  // production host now emits the plan as soon as the complete local final text
+  // production host now emits the plan as soon as the complete API final text
   // is validated, before that independent subtitle request is released.
   await tick()
   const planEvents = h.events.filter(e => e.channel === 'assistant:speech-plan')

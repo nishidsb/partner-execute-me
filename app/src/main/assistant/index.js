@@ -1231,15 +1231,14 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
       ? questionReceipts.register({ scope: { ...questionScope(), ...speechScope, turnId: r.turnId }, content: r.content, finalized: r.delivery?.status === 'delivered' && r.delivery?.reason === 'text', senders: questionSenders() }) : null
     const speechCfg = companionCfg()
     // Host-authorized final-text stage: once the complete, filtered response has
-    // passed the terminal delivery gate, local TTS may start before subtitle
+    // passed the terminal delivery gate, API TTS may start before subtitle
     // translation finishes. Ordinary model deltas never reach this event. The
     // renderer's plan controller still requires the exact same finalized body
     // on assistant:done, so a later rewrite/scope change cancels the unspoken
     // tail instead of replaying a whole reply.
-    const localSpeechEligible = Array.isArray(r.toolResults) && r.toolResults.length === 0 &&
-      speechCfg.ttsMode === 'api' && speechCfg.readReply !== false &&
-      (speechCfg.ttsLocalPreferred === true || speechCfg.ttsProvider === 'gptsovits')
-    const baseSpeechPlan = localSpeechEligible
+    const apiSpeechEligible = Array.isArray(r.toolResults) && r.toolResults.length === 0 &&
+      speechCfg.ttsMode === 'api' && speechCfg.readReply !== false
+    const baseSpeechPlan = apiSpeechEligible
       ? require('../../shared/assistant-speech-plan').freezePlan(r, r.content, speechScope) : null
     const speechPlan = baseSpeechPlan ? Object.freeze({ ...baseSpeechPlan, ...(questionReceipt ? { questionReceipt } : {}) }) : null
     if (speechPlan && turnIsCurrent()) bcastAll('assistant:speech-plan', speechPlan)

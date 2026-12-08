@@ -98,11 +98,17 @@ test('E2-2/3/4: 跨轮 stablePrefixHash 与 orderedToolsHash 保持一致，诊�
     assert.equal(e2.callKind, 'chat')
     assert.equal(e1.layout, 'stable-prefix')
     assert.equal(e2.layout, 'stable-prefix')
+    assert.equal(e1.buildId, 'development/unknown')
+    assert.equal(e2.buildId, e1.buildId)
+    assert.ok(e1.stablePolicyHash.length >= 8)
+    assert.equal(e1.stablePolicyHash, e2.stablePolicyHash, 'policy identity survives dynamic life/recall changes')
     assert.ok(e1.stablePrefixHash.length >= 8)
     assert.equal(e1.stablePrefixHash, e2.stablePrefixHash, '生活状态与用户输入变化时，stable-prefix 前缀哈希必须稳定一致')
     assert.ok(e1.orderedToolsHash.length >= 8)
     assert.equal(e1.orderedToolsHash, e2.orderedToolsHash, '同工具清单的有序载荷哈希必须稳定一致')
     assert.ok(Array.isArray(e1.sectionDigests) && e1.sectionDigests.length > 0)
+    assert.ok(e1.sectionDigests.some(d => d.kind === 'stable-rule'))
+    assert.ok(e1.sectionDigests.some(d => d.kind === 'dynamic'))
     assert.equal(e1.sectionDigests[e1.sectionDigests.length - 1].kind, 'external-rules')
 
     // 严禁任何原文/记忆/schema/密钥落入 cache-diag.json
@@ -131,6 +137,7 @@ test('E2-2/3/4: 跨轮 stablePrefixHash 与 orderedToolsHash 保持一致，诊�
         cacheStatus: 'reported',
         stableChars: 100,
         dynamicChars: 50,
+        stablePolicyHash: 'policy123456',
         stablePrefixHash: 'abc123def456',
         sectionDigests: [],
         toolCount: 1,
@@ -141,9 +148,47 @@ test('E2-2/3/4: 跨轮 stablePrefixHash 与 orderedToolsHash 保持一致，诊�
     const capped = JSON.parse(fs.readFileSync(diagPath, 'utf8'))
     assert.equal(capped.entries.length, 200, 'cache-diag.json 最多保留最近 200 条')
     assert.equal(capped.entries[0].prompt, 105, '最旧的 7 条（2 + 205 - 200 = 7）应被逐出，第 200 窗口起点 prompt=105')
+    assert.equal(capped.entries[0].stablePolicyHash, 'policy123456')
   } finally {
     sessMod.setLifeBlocks(null)
     regMod.unregister(toolName)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('cache diagnostics lazily read the packaged build identity once and use an explicit development fallback', async () => {
+  const config = await import(IMP('config.js'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2-build-id-'))
+  config.initDataDir(dir)
+  const readFile = fs.readFileSync
+  const expectedMetadata = new URL('../build-info.json', import.meta.url).href
+  try {
+    for (const [index, fixture] of [
+      JSON.stringify({ buildId: '0.98.53-rc.7-gabcdef0-insynthetic-b01' }),
+      '{invalid-json',
+      JSON.stringify({ buildId: '' }),
+      null
+    ].entries()) {
+      let reads = 0
+      fs.readFileSync = function (file, ...args) {
+        if (file instanceof URL && file.href === expectedMetadata) {
+          reads++
+          if (fixture == null) throw Object.assign(new Error('synthetic missing metadata'), { code: 'ENOENT' })
+          return fixture
+        }
+        return readFile.call(this, file, ...args)
+      }
+      const usage = await import(IMP('core/usage.js') + '?build-identity-fixture=' + index)
+      assert.equal(reads, 0, 'module loading must not read build metadata')
+      for (let i = 0; i < 2; i++) usage.recordCacheDiagnostic({ stablePolicyHash: 'policy-fixture', stablePrefixHash: 'prefix-fixture' })
+      assert.equal(reads, 1, 'build-info identity is cached after the first diagnostic')
+      const stored = JSON.parse(readFile(path.join(dir, 'cache-diag.json'), 'utf8')).entries.at(-1)
+      assert.equal(stored.buildId, index === 0 ? '0.98.53-rc.7-gabcdef0-insynthetic-b01' : 'development/unknown')
+      assert.equal(stored.stablePolicyHash, 'policy-fixture')
+      assert.equal(stored.stablePrefixHash, 'prefix-fixture')
+    }
+  } finally {
+    fs.readFileSync = readFile
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

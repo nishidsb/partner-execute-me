@@ -603,7 +603,10 @@ async function synthesizeSovits (text, langHint, cfgGet, opts = {}) {
         const t0 = Date.now()
         log('SoVITS 合成中（' + lang + '，' + text.length + ' 字）…')
         checkJobCancelled(job)
-        if (ttsTiming) ttsTiming.mark(cid, 'synthSubmit')
+        if (ttsTiming) {
+          ttsTiming.setMeta(cid, { attempts: 1 })
+          ttsTiming.mark(cid, 'synthSubmit')
+        }
         const wav = await postSovits(port, {
           text: String(text),
           text_lang: lang,

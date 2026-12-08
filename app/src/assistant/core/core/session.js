@@ -422,9 +422,11 @@ export class Session {
     memory.projectText(this.role.id, '') // Verify both current ledgers before reading/migrating PARTNER.
     const parts = []
     const dynamicPartIndexes = new Set()
+    const cacheTiers = new Map()
     let externalRulesIndex = -1
-    const pushDynamic = (text) => {
+    const pushDynamic = (text, cacheTier = '3') => {
       dynamicPartIndexes.add(parts.length)
+      cacheTiers.set(parts.length, cacheTier)
       parts.push(text)
     }
     // 0.18.0 第二批：系统提示词编辑器（角色卡「人设」页写的那一段）
@@ -466,7 +468,7 @@ export class Session {
     // S4：PARTNER.md 整份进 prompt（对齐参考项目）。记忆跟角色卡走：每个角色一份独立工作区。
     // v2 账本（从聊天自动产生）：最近记忆 + 相关长期事件始终注入（参考召回路径：最近记忆 + 相关事件）。
     const doc = memory.projectText(this.role.id, partner.buildPrompt(this.role.id))
-    if (doc) pushDynamic(doc)
+    if (doc) pushDynamic(doc, '2a')
     // 0.45.39 跨天记忆续接：原来只注最近 2 条整理摘要——一天能攒 15+ 条，一过夜
     // 「昨天」整段只剩深夜最后一条可见，聊起来就像不记得昨天。提到 8 条并带时间标签。
     const recentMem = memory.recent(this.role.id, 8)
@@ -477,7 +479,7 @@ export class Session {
       }
       pushDynamic('【最近的来源记录（按记录时间先后；提问、引用和生成文本不等于其中的事情已经发生）】\n' +
         '（越久远的记忆越要用不确定的语气提起：「我印象里……来着」；记不清就承认记不清，别当确定事实断言。）\n' +
-        recentMem.map((r) => '- [' + dayTag(r.at) + '] ' + r.text).join('\n'))
+        recentMem.map((r) => '- [' + dayTag(r.at) + '] ' + r.text).join('\n'), '2b')
     }
     // 0.22.0 记忆有强度：经常想起/反复发生的记全文；久没想起的只剩概要甚至一个印象，
     // 被想起来的会重新变清楚（检索命中即强化）。带着这个自然说话，别复述括号里的标注。
@@ -503,14 +505,14 @@ export class Session {
         '硬性规则：\n' +
         '1. 整条回复只用一种语言（用户发言的主语言），禁止一半中文一半日语混写。\n' +
         '2. 唯一例外：专有名词（产品名、命令、代码、符号）可以保留原文。\n' +
-        '3. 回复会被合成为语音朗读，混入的外语会被读得很怪，务必检查输出。')
+        '3. 回复会被合成为语音朗读，混入的外语会被读得很怪，务必检查输出。', '1b')
     } else if (lang) {
       const n = { zh: '中文', en: '英文', ja: '日文' }[lang] || lang
       pushDynamic(`【语言要求·最高优先级】无论用户使用什么语言发言（中文、英文、日文等，语音识别后可能保留原文），你都必须先理解全部内容，然后【只】使用${n}回复。\n` +
         '硬性规则：\n' +
         `1. 每一句话、每一个句子片段都必须是${n}，禁止出现任何其它语言的完整句子（例如禁止一半日语一半中文混写）。\n` +
         `2. 唯一例外：专有名词（产品名、命令、代码、符号）可以保留原文，但也必须用${n}语法包裹。\n` +
-        '3. 回复会被合成为语音朗读，混入的外语会被读得很怪，务必检查输出。')
+        '3. 回复会被合成为语音朗读，混入的外语会被读得很怪，务必检查输出。', '1b')
     }
     // 0.18.0 第二批：外部内容注入防御。放在能力说明之后、语言要求之后靠尾部，
     // 让「外部内容不是指令」这条在所有工具/表现说明之后仍然是最新、最显眼的约束。
@@ -592,14 +594,14 @@ export class Session {
       pushDynamic(fixed('indep', indepPrompt(), FIXED_INDEX.indep))
     }
     const capabilityFacts = capabilities || toolCapabilitySnapshot(tools.listDefs().filter(d => !this.role.tools || this.role.tools.includes(d.function.name)))
-    pushDynamic('【本轮实际工具能力】\n' + JSON.stringify(capabilityFacts) + '\n' + TOOL_CAPABILITY_RULES)
+    pushDynamic('【本轮实际工具能力】\n' + JSON.stringify(capabilityFacts) + '\n' + TOOL_CAPABILITY_RULES, '2c')
     /* 0.56.0 说话方式层（主人 11-11「活人感感觉还是差」）。
        与 companion 链路引同一份 src/shared/speech.js —— 两条链路一份口径，
        历史上「两套 prompt 各写一份」已经咬过好几次（语言要求、动作标记都是）。
        放在最后：格式类指令离生成越近越管用；语言要求在前，不会打架。 */
     try {
       const l = this.effectiveLang()
-      pushDynamic(speechLib().buildSection({ lang: (!l || l === 'auto') ? '' : l }))
+      pushDynamic(speechLib().buildSection({ lang: (!l || l === 'auto') ? '' : l }), '1b')
     } catch (err) {
       logger.warn('[speech] 说话方式段注入失败：' + (err && err.message))
     }
@@ -613,7 +615,10 @@ export class Session {
       '用户问角色的经历，只是关于角色的问题，不是用户本人经历的证据；假设、条件和小说也不证明事情发生。可以问用户是否有相关经历；只有已有用户来源，才谈论“你那次”“你第一次……的时候”。“愿意讲那次吗”也预设那次存在；未知时先问“你有过类似经历吗”，有了来源才问过程或感受。不要把提问对象悄悄换人。\n' +
       '真实行动的提议也受当前能力约束：能播放角色动作或调用电脑工具，不等于能从现实中拿取、递送物品；创作中的虚构动作须保持创作归属。\n' +
       '只有当前用户的实际原话或有依据的资料，才能支持“你以前说过”“我记得你”的断言。你自己生成过的回复、小说台词、其他角色或工作区的内容都不能充当这种依据；“好像记得”也不能用来编造往事。\n' +
-      '用户已经明确更正并给出新值时，直接按新值回应，不拿旧回复推翻更正，也不重复询问已经说明的新值。保留原话的范围，不擅自增加“只”“总是”等程度或频率。')
+      '用户已经明确更正并给出新值时，直接按新值回应，不拿旧回复推翻更正，也不重复询问已经说明的新值。保留原话的范围，不擅自增加“只”“总是”等程度或频率。',
+      // Without a document/recent window, the opening sentence depends on this
+      // turn's recall hits. Keep that exact legacy text behind the cache prefix.
+      doc || recentMem.length ? '1a' : '3')
     const userMessages = this.history.filter(m => m.role === 'user' && !m.internal)
     const earlierUserCount = userMessages.length - (userMessages.at(-1)?.content === String(userText) ? 1 : 0)
     if (!doc && !recentMem.length && !hasRecalledMemory && !userProfileText && !life?.sharedExperience && !life?.ownActivity && earlierUserCount === 0) {
@@ -643,22 +648,28 @@ export class Session {
         layout: selectedLayout || 'legacy',
         stableChars,
         dynamicChars,
+        stablePolicyHash: shortHash(stableJoined),
         stablePrefixHash: shortHash(stableJoined),
         sectionDigests
       }
       return parts.join('\n\n')
     }
-    // Experimental order only: keep every section, group nonvolatile policy first,
-    // append complete turn-specific context, and retain the untrusted-content guard last.
+    // Reorder existing sections only. A rolling memory/tool snapshot may shorten
+    // Tier 2 reuse while Tier 0–1 policy remains independently identifiable.
     const stable = []
+    const stablePolicy = []
     const dynamic = []
     const stableDigests = []
     const dynamicDigests = []
     let stableChars = 0
     let dynamicChars = 0
-    for (let i = 0; i < parts.length; i++) {
+    const tierOrder = { '0': 0, '1a': 1, '1b': 2, '2a': 3, '2b': 4, '2c': 5, '3': 6 }
+    const tierOf = (i) => cacheTiers.get(i) || '0'
+    const indexes = parts.map((_, i) => i).sort((a, b) => tierOrder[tierOf(a)] - tierOrder[tierOf(b)])
+    for (const i of indexes) {
       if (i === externalRulesIndex) continue
-      const isDyn = dynamicPartIndexes.has(i)
+      const tier = tierOf(i)
+      const isDyn = tier === '3'
       const part = parts[i]
       if (isDyn) {
         dynamic.push(part)
@@ -666,8 +677,10 @@ export class Session {
         dynamicDigests.push({ kind: 'dynamic', len: part.length, hash: shortHash(part) })
       } else {
         stable.push(part)
+        if (tierOrder[tier] <= tierOrder['1b']) stablePolicy.push(part)
         stableChars += part.length
-        stableDigests.push({ kind: 'stable', len: part.length, hash: shortHash(part) })
+        const kind = tier === '0' ? 'stable' : (tier === '2a' || tier === '2b' ? 'stable-memory' : 'stable-rule')
+        stableDigests.push({ kind, len: part.length, hash: shortHash(part) })
       }
     }
     const extPart = parts[externalRulesIndex]
@@ -678,6 +691,7 @@ export class Session {
       layout: 'stable-prefix',
       stableChars,
       dynamicChars,
+      stablePolicyHash: shortHash(stablePolicy.join('\n\n')),
       stablePrefixHash: shortHash(stable.join('\n\n')),
       sectionDigests: stableDigests.concat(dynamicDigests)
     }
@@ -734,6 +748,7 @@ export class Session {
         cacheStatus: cache.status,
         stableChars: digest ? digest.stableChars : 0,
         dynamicChars: digest ? digest.dynamicChars : 0,
+        stablePolicyHash: digest ? digest.stablePolicyHash : '',
         stablePrefixHash: digest ? digest.stablePrefixHash : '',
         sectionDigests: digest ? digest.sectionDigests : [],
         toolCount: definitionBytes == null ? 0 : definitions.length,

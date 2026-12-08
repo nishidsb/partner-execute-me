@@ -250,7 +250,7 @@ async function speakFish (opts) {
   const {
     baseUrl, apiKey, fishModel, voiceId = '', asmrVoiceId = '',
     format = 'wav', latency = 'normal', text, speed = 1,
-    feeling = 0, tagDensity = 0, signal
+    feeling = 0, tagDensity = 0, signal, correlationId = ''
   } = opts
   // 只认 fishModel（设置页 Fish 区块填的 s2.1-pro-free 等）；
   // 绝不能读通用 model 字段——调用方会传 OpenAI 的 'tts-1'，Fish 不认识导致 401
@@ -283,6 +283,11 @@ async function speakFish (opts) {
   // 关键：Fish Audio 的模型选择是 HTTP 请求头（不是 body 字段）——放 body 会被忽略，
   // 请求按默认付费模型计费 → 402「Insufficient API credit」；
   // 放 header 才能让 s2.1-pro-free 免费模型生效（参考项目实测 $0.00 调用）
+  const cid = String(correlationId || '')
+  if (cid) {
+    ttsTiming.setMeta(cid, { attempts: 1 })
+    ttsTiming.mark(cid, 'synthSubmit')
+  }
   const res = await nfetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey, model: String(model || 's2.1-pro-free') },
@@ -307,6 +312,7 @@ async function speakFish (opts) {
   const audio = Buffer.from(await res.arrayBuffer())
   throwIfAborted(signal)
   const r = await writeAudio(audio, body.format === 'mp3' ? '.mp3' : '.wav', text, signal)
+  if (cid) ttsTiming.mark(cid, 'audioReady')
   // 计费取证：Fish 若在响应头回传实际计费模型/余额，落盘备查（主人反馈「积分动了」时对照）
   try {
     const h = {}
@@ -458,8 +464,9 @@ async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, 
     if (!best || ratio > best.ratio) best = { buf, ratio, audit, env: audit && audit.env ? audit.env : null }
     if (best.ratio >= 0.55) {
       gsvWarmedEndpoints.add(url)
+      const ready = await writeAudio(best.buf, '.wav', text, signal, best.env)
       if (cid) ttsTiming.mark(cid, 'audioReady')
-      return writeAudio(best.buf, '.wav', text, signal, best.env)
+      return ready
     }
     if (attempt < 2) {
       log('[tts] 本地合成体检不过（有声 ' + (audit ? Math.round(audit.voicedMs) : '?') + 'ms < 期望 ≥' +
@@ -468,8 +475,9 @@ async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, 
   }
   log('[tts] 本地合成重试后仍偏空，用有声更足的一版（宁要弱不要哑）')
   gsvWarmedEndpoints.add(url)
+  const ready = await writeAudio(best.buf, '.wav', text, signal, best.env)
   if (cid) ttsTiming.mark(cid, 'audioReady')
-  return writeAudio(best.buf, '.wav', text, signal, best.env)
+  return ready
 }
 
 /** Fish Audio 我的声音库（设置页「获取我的声音列表」用）：GET /model?self=true */

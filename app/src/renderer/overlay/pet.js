@@ -18,6 +18,24 @@ let spineVideoLoadGeneration = 0
 let spineRafStarted = false
 let currentSig = ''
 let generating = false
+let petVoiceSendSeq = 0
+
+/* 语音输入可能被主进程本地分诊静默/过期拦截，因而没有 assistant:done/error。
+ * 这些返回只负责释放本轮 renderer 忙碌闸；真正的回复仍由 assistant 事件收口。 */
+function sendPetVoice (text) {
+  const my = ++petVoiceSendSeq
+  const settle = (result) => {
+    if (my !== petVoiceSendSeq) return
+    if (result && (result.silent === true || result.stale === true || result.ok === false)) generating = false
+  }
+  try {
+    Promise.resolve(window.aura.petChatSend(text, true)).then(settle, () => {
+      if (my === petVoiceSendSeq) generating = false
+    })
+  } catch {
+    if (my === petVoiceSendSeq) generating = false
+  }
+}
 
 function isCanvasFlippedX (el) {
   if (!el) return false
@@ -76,16 +94,16 @@ function playTouchMotion (part, side) {
   // 形象包（无骨骼素材）：走程序化姿态，摸哪儿就动哪儿
   if (figureLoop && typeof figureLoop.play === 'function') {
     const word = part === 'head' ? 'blush' : (part === 'arm_l' || part === 'arm_r' ? 'wave' : part === 'weast' ? 'jump' : 'shy')
-    if (figureLoop.play(word)) return
+    if (figureLoop.play(word)) return { kind: 'figure' }
   }
   const ctx = spineAnimCtx
-  if (!ctx || !ctx.state || !ctx.anims || !ctx.idle) return
-  if (ctx.video?.busy()) return
+  if (!ctx || !ctx.state || !ctx.anims || !ctx.idle) return null
+  if (ctx.video?.busy()) return null
   if (ctx.video?.owns()) ctx.video.restore()
   const TR = window.RyzaTouchReactions
-  if (!TR) return
+  if (!TR) return null
   const r = TR.resolve(part, side || 'unknown', ctx.anims.map((x) => x.name))
-  if (!r || r.kind === 'suppress') return
+  if (!r || r.kind === 'suppress') return null
   try {
     // 0.95.1 与手势链同款平滑混入（叠加层硬切会跳变）
     if (!ctx.mixWired) { try { ctx.state.data.defaultMix = 0.2 } catch {} ; ctx.mixWired = true }
@@ -105,7 +123,8 @@ function playTouchMotion (part, side) {
       const bd = Number(ba && ba.duration) || 1.2
       ctx.touchBodyTimers[r.track] = setTimeout(() => { try { ctx.state.setEmptyAnimation(r.track, 0.35) } catch {} }, Math.max(1500, bd * 1000 + 4000))
     }
-  } catch (e) { console.warn('[pet-ov] 触摸动作播放失败:', e && e.message) }
+    return r
+  } catch (e) { console.warn('[pet-ov] 触摸动作播放失败:', e && e.message); return null }
 }
 /* ---- 0.52.0 Spine 空闲池轮换（对齐 VRM 侧 0.45.52 待机池）----
    idle 不再永远是同一条：池内随机换（避开当前这条）。硬保证：
@@ -636,16 +655,21 @@ let reactionTypes = null
 // Only a short same-part gesture window; lasting mood belongs to self.js.
 let touchBurst = { part: '', at: 0, count: 0 }
 let touchVoiceAt = 0
-function touchExpression (part) {
+function touchExpression (part, motion) {
   const ctx = spineAnimCtx
   if (!ctx?.state || ctx.video?.owns() || ctx.faceTimer) return
+  // round17 的中性反馈已经占用轨 5；同帧再写一次会把官方动作覆盖掉。
+  if (motion && Number(motion.track) === 5) return
   const hint = currentTouchHint()
   const firm = hint.annoyedLevel === 'high' || hint.annoyedLevel === 'mid'
-  const re = firm ? /facial.*(angry|pout|sweat|awkward)/i : /facial.*(smile|blush|blink)/i
-  const anim = (ctx.anims || []).find(a => re.test(a.name))
+  const patterns = firm
+    ? [/facial.*(angry|pout|awkward)/i, /^facial_add_sweat(?:_[\w-]+)?_on$/i, /facial.*sweat/i]
+    : [/^facial_eye_00\d_active$/i, /facial.*(smile|blush|blink)/i, /^facial_add_blush(?:_[\w-]+)?_on$/i]
+  const anim = patterns.reduce((found, re) => found || (ctx.anims || []).find(a => re.test(a.name)), null)
   if (!anim) return
   try {
-    ctx.state.setAnimation(5, anim.name, false)
+    const patchLoop = /^facial_add_(?:blush|sweat)(?:_[\w-]+)?_on$/i.test(anim.name) && Number(anim.duration) === 0
+    ctx.state.setAnimation(5, anim.name, patchLoop)
     ctx.state.addEmptyAnimation(5, 0.25, Math.max(0.6, Number(anim.duration) || 1.2))
   } catch {}
 }
@@ -658,11 +682,11 @@ function reactNow (part) {
   }
   return false // quiet：当场不出声，主进程会记着等下次开口
 }
-function speakTouch (part, categoryKey) {
+function speakTouch (part, categoryKey, motion) {
   const now = Date.now()
-  touchBurst = touchBurst.part === part && now - touchBurst.at < 2200
+  touchBurst = touchBurst.part === part && now - touchBurst.at < 3000
     ? { part, at: now, count: touchBurst.count + 1 } : { part, at: now, count: 1 }
-  touchExpression(part)
+  touchExpression(part, motion)
   if (!petHosted) return // 触摸反应语只由角色所在屏播报（否则两块屏各合成一次 = 双声道）
   if (!reactNow(categoryKey || part)) return // 回应模式：安静/未勾选的类别，只演动作不出声
   if (isQuiet()) return // pet_quiet 期间不出声（触摸反馈只有动作）
@@ -1110,7 +1134,7 @@ async function speakReplyText (content, opts) {
   const deliverySeq=Number(opts && opts.seq)||0
   if (!petHosted) return false // 非宿主屏不朗读（多屏时会和宿主屏叠成双声道）
   if (isQuiet()) return false // pet_quiet 期间不出声（气泡照常显示，只是不念）
-  cancelSpeechPlayback(true, opts?.speechPlan === true)
+  cancelSpeechPlayback(true, opts?.speechPlan === true || opts?.singleParagraph === true)
   const my = readSeq
   const sourceCurrent=typeof opts?.sourceCurrent==='function'?async()=>{
     try{return my===readSeq&&petHosted&&!isQuiet()&&await opts.sourceCurrent()===true&&my===readSeq&&petHosted&&!isQuiet()}catch{return false}
@@ -2163,6 +2187,8 @@ async function showVisual (char) {
     postureCharacter = identity
     touchBurst = { part: '', at: 0, count: 0 }
     touchVoiceAt = 0
+    petVoiceSendSeq++
+    generating = false
     // A role hint can precede its visual while hidden. Keep that one tagged
     // snapshot; currentTouchHint rejects another role without owning mood state.
     crossedLegsWanted = window.SpinePosture.recall(window.localStorage, identity)
@@ -2964,10 +2990,10 @@ async function showSpine (v) {
         // The fact crosses IPC before feedback. Use the same production
         // dispatcher as pet:cmd so limb reactions honor their own track and
         // temporarily yield the persistent leg layer instead of losing intent.
-        playTouchMotion(hit.part, hit.side)
+        const touchMotion = playTouchMotion(hit.part, hit.side)
         // ③ 触摸语音反馈（canonical 无专属语音时 body 兜底；不打断感知）
         const lk = legacyKeyOf(hit.part, hit.side)
-        speakTouch(hit.part, lk)
+        speakTouch(hit.part, lk, touchMotion)
       } catch (e) { console.warn('[pet-ov] 触摸反应失败:', e.message) }
     }
     spineLoadGen++ // 骨架重载 = 新代次（在途触摸事件的 poseGen 立刻过期）
@@ -3471,6 +3497,20 @@ function setupChat () {
     let my = ++bubbleSeq
     voiceBubbleOwner = 0
     let revealed = false
+    const showCaption = text => {
+      if (my !== bubbleSeq || !petHosted || (opts?.isCurrentSpeechPlan && !opts.isCurrentSpeechPlan())) return
+      const caption = opts?.captionText ? opts.captionText(text) : text
+      bubbleShow(caption)
+      revealed = true
+      my = bubbleSeq
+      voiceBubbleOwner = my
+      opts?.onDisplayed?.(caption)
+    }
+    opts?.onCaptionControl?.(text => {
+      if (!revealed || bubble.hidden || my !== bubbleSeq || (opts?.isCurrentSpeechPlan && !opts.isCurrentSpeechPlan())) return false
+      showCaption(text)
+      return true
+    })
     clearTimeout(bubbleTimer)
     if (readReply && !isQuiet() && content) {
       voiceBubbleOwner = my
@@ -3478,14 +3518,7 @@ function setupChat () {
       bubble.hidden = true
       holdBubble = false
       syncRoamHold()
-      try { await speakReplyText(content, { ...opts, onCaption: text => {
-        if (my !== bubbleSeq || !petHosted || (opts?.isCurrentSpeechPlan && !opts.isCurrentSpeechPlan())) return
-        bubbleShow(text)
-        revealed = true
-        my = bubbleSeq
-        voiceBubbleOwner = my
-        opts?.onDisplayed?.(text)
-      } }) } catch {} finally {
+      try { await speakReplyText(content, { ...opts, onCaption: showCaption }) } catch {} finally {
         if (voiceBubbleOwner === my) voiceBubbleOwner = 0
       }
     } else if(content) {
@@ -3570,14 +3603,29 @@ function setupChat () {
     }
     let asstSeq = null
     let asstBuf = ''
+    // One pending caption belongs to the exact active finalized plan; the
+    // existing controller remains the authority for speech and cancellation.
+    let pendingSpeechSubtitle = null
     const speechPlanController = window.assistantSpeechPlan?.createController({
       enabled: () => petHosted && readReply && !isQuiet(),
       visible: () => petHosted,
-      play: (content, isCurrentSpeechPlan, plan) => { statusClear(); return bubbleHoldVoice(content, { speechPlan: true, singleParagraph: true, noTextFallback: true, isCurrentSpeechPlan, onPlayingUnit: text => reportQuestion(plan?.questionReceipt, 'playback-started', text), onDisplayed: text => { if (String(text) === String(content)) reportQuestion(plan?.questionReceipt, 'displayed', text) } }) },
+      play: (content, isCurrentSpeechPlan, plan) => {
+        const active = pendingSpeechSubtitle = { plan, display: '', started: false, live: true, refresh: null, isCurrentSpeechPlan }
+        return Promise.resolve(bubbleHoldVoice(content, {
+          speechPlan: true, singleParagraph: true, noTextFallback: true, isCurrentSpeechPlan,
+          captionText: text => active.display || text,
+          onCaptionControl: refresh => { active.refresh = refresh },
+          onPlayingUnit: text => { active.started = true; statusClear(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
+          onDisplayed: text => { if (String(text) === String(active.display || content)) reportQuestion(plan?.questionReceipt, 'displayed', text) }
+        })).finally(() => {
+          active.live = false
+          if (pendingSpeechSubtitle === active && isCurrentSpeechPlan()) statusClear()
+        })
+      },
       cancel: () => cancelSpeechPlayback(),
       conflict: reason => { console.warn('[assistant-speech]', reason); statusSet('work', '台词已变化，本轮语音已停止') }
     })
-    assistantSpeechCancel = () => speechPlanController?.revoke()
+    assistantSpeechCancel = () => { speechPlanController?.revoke(); pendingSpeechSubtitle = null; statusClear() }
     if (window.aura.onAssistantSpeechPlan) window.aura.onAssistantSpeechPlan(plan => speechPlanController?.offer(plan))
     window.aura.onAssistantDelta(({ seq, text, reset, roleId, workspace, generation }) => {
       if (reset || seq !== asstSeq) {
@@ -3606,9 +3654,8 @@ function setupChat () {
       if (external) return
       if (seq != null && asstSeq != null && seq !== asstSeq) return
       generating = false
-      statusClear()
       // 0.49.0 她决定不接话（模型回 <listen>）：不显示不朗读，安静地听着
-      if (silent) return
+      if (silent) { statusClear(); return }
       // 台词（content，日语等）用于朗读；字幕（display，如中文）用于气泡显示
       const line = String(content || '')
       const txt = display || line
@@ -3618,12 +3665,22 @@ function setupChat () {
       //（真机实锤：10:44/10:46/10:47/10:50 每条回复 fish key 连打两次，一次被 abort）
       const completed = speechPlanController?.finish({ seq, turnId, roleId, workspace, generation, content: line, speechPlan })
       if (completed?.handled) {
-        // The full subtitle belongs to the chat transcript. A playing segment
-        // keeps its own caption; done never restarts a missed/failed plan.
+        const active = pendingSpeechSubtitle
+        if (!active?.live || !active.isCurrentSpeechPlan() || completed?.text) statusClear()
+        if (active && (active.live || active.started) && active.isCurrentSpeechPlan() &&
+          window.assistantSpeechPlan.samePlan(active.plan, speechPlan) &&
+          window.assistantSpeechPlan.sameScope(active.plan, { seq, roleId, workspace, generation }) &&
+          active.plan.turnId === turnId && active.plan.content === line) {
+          active.display = txt
+          if (active.started && active.refresh?.(txt) && !active.live) bubbleKeep(1800)
+        }
         if (completed?.text && petHosted) { bubbleShow(txt); reportQuestion(questionReceipt, 'displayed', txt); bubbleKeep(1800) }
         return
       }
-      if (petHosted) bubbleHoldVoice(line, { display: txt, singleParagraph: true, onPlayingUnit: text => reportQuestion(questionReceipt, 'playback-started', text), onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
+      if (petHosted) {
+        const voice = bubbleHoldVoice(line, { display: txt, singleParagraph: true, onPlayingUnit: text => { statusClear(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
+        Promise.resolve(voice).finally(() => { if (seq === asstSeq) statusClear() })
+      } else statusClear()
     })
     window.aura.onAssistantError(({ seq, message }) => {
       if (seq != null && asstSeq != null && seq !== asstSeq) return
@@ -3878,8 +3935,8 @@ function setupChat () {
         const lastTap = touchAt['tap:' + part] || 0
         if (Date.now() - lastTap < 2000) return
         touchAt['tap:' + part] = Date.now()
-        playTouchMotion(part)
-        if (petHosted) speakTouch(part)
+        const touchMotion = playTouchMotion(part)
+        if (petHosted) speakTouch(part, undefined, touchMotion)
         return
       }
       if (!petHosted) return // 拎起/放下/甩出/撞边都是全局广播，非宿主屏不许出声
@@ -4046,7 +4103,7 @@ function setupChat () {
           if (!all) return
           generating = true
           // 0.49.0 语音消息带 voice 标记：模型可以自己判断这句话需不需要回应（<listen> 协议）
-          window.aura.petChatSend(all, true)
+          sendPetVoice(all)
         }, 800)
       } else if (r && r.ok) {
         // 识别通了但没文字：多半是太轻/太短/纯噪音，留痕不冒泡

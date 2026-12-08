@@ -127,7 +127,7 @@ function touchRenderer () {
   const speechSynthesis = { speaking: false }
   const context = vm.createContext({
     Date: { now: () => now }, Math: { random: () => 0, floor: Math.floor, max: Math.max },
-    generating: false, nowPlaying: null, speechRequestId: null, readSeq: 0,
+    generating: false, petVoiceSendSeq: 0, nowPlaying: null, speechRequestId: null, readSeq: 0,
     petHosted: true, isQuiet: () => false, postureCharacter: 'a', crossedLegsWanted: false,
     faceHint: null, faceHintAppliedAt: 0,
     spineAnimCtx: {
@@ -167,6 +167,102 @@ function touchRenderer () {
     run: code => vm.runInContext(code, context)
   }
 }
+
+test('T1: 真实骨架微表情命名、贴片循环与轨 5 覆盖保护', () => {
+  const r = touchRenderer()
+  r.run("spineAnimCtx.anims = [{ name: 'facial_eye_002_active', duration: 1.1 }]")
+  r.run("touchExpression('face')")
+  assert.equal(r.expressions.at(-1)[1], 'facial_eye_002_active')
+  assert.equal(r.expressions.at(-1)[2], false)
+  const before = r.expressions.length
+  r.run("touchExpression('face', { track: 5, name: 'neutral' })")
+  assert.equal(r.expressions.length, before, '动作层已占轨 5 时不再同帧覆盖')
+  r.run("spineAnimCtx.anims = [{ name: 'facial_add_blush_001_on', duration: 0 }]")
+  r.run("touchExpression('face')")
+  assert.equal(r.expressions.at(-1)[1], 'facial_add_blush_001_on')
+  assert.equal(r.expressions.at(-1)[2], true, '0 秒贴片按循环语义播放')
+  r.hint({ roleId: 'a', moodTier: 'low', annoyedLevel: 'high' })
+  r.run("spineAnimCtx.anims = [{ name: 'facial_add_sweat_on', duration: 0 }]")
+  r.run("touchExpression('thigh')")
+  assert.equal(r.expressions.at(-1)[1], 'facial_add_sweat_on')
+  assert.equal(r.expressions.at(-1)[2], true)
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/overlay/pet.js'), 'utf8')
+  assert.match(source, /const touchMotion = playTouchMotion\(hit\.part, hit\.side\)/)
+  assert.match(source, /speakTouch\(hit\.part, lk, touchMotion\)/)
+})
+
+test('T1: 慢速同部位连点三秒内继续升级，语音节流仍保持 2.2 秒', () => {
+  const r = touchRenderer()
+  r.run("touchBurst = { part: 'thigh', at: 10000, count: 1 }")
+  r.setNow(12750)
+  r.run("speakTouch('thigh', 'body')")
+  assert.equal(r.run('touchBurst.count'), 2, '2.75 秒内不重置同部位连点')
+  r.setNow(14949)
+  r.run("speakTouch('thigh', 'body')")
+  assert.equal(r.requests.length, 1, '2.2 秒语音节流仍生效')
+  assert.equal(r.run('touchBurst.count'), 3)
+})
+
+test('T1: petChatSend 静默/过期/失败/拒绝均释放生成守卫，成功回复继续等待 done', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/overlay/pet.js'), 'utf8')
+  const start = source.indexOf('let generating = false')
+  const end = source.indexOf('\nfunction isCanvasFlippedX', start)
+  assert.ok(start >= 0 && end > start)
+  for (const outcome of [{ silent: true }, { stale: true }, { ok: false }]) {
+    let resolve, reject
+    const context = vm.createContext({
+      Promise, window: { aura: { petChatSend: () => new Promise((res, rej) => { resolve = res; reject = rej }) } },
+      console
+    })
+    vm.runInContext(source.slice(start, end), context)
+    vm.runInContext('generating = true; sendPetVoice("voice")', context)
+    resolve(outcome)
+    await new Promise(setImmediate)
+    assert.equal(vm.runInContext('generating', context), false, JSON.stringify(outcome))
+  }
+  {
+    let reject
+    const context = vm.createContext({
+      Promise, window: { aura: { petChatSend: () => new Promise((_res, rej) => { reject = rej }) } },
+      console
+    })
+    vm.runInContext(source.slice(start, end), context)
+    vm.runInContext('generating = true; sendPetVoice("voice")', context)
+    reject(new Error('stale synthetic request'))
+    await new Promise(setImmediate)
+    assert.equal(vm.runInContext('generating', context), false)
+  }
+  {
+    const context = vm.createContext({
+      Promise, window: { aura: { petChatSend: () => Promise.resolve({ ok: true }) } },
+      console
+    })
+    vm.runInContext(source.slice(start, end), context)
+    vm.runInContext('generating = true; sendPetVoice("voice")', context)
+    await new Promise(setImmediate)
+    assert.equal(vm.runInContext('generating', context), true, '正常送入后由 assistant:done/error 收口')
+  }
+  {
+    let firstResolve, secondResolve
+    let calls = 0
+    const context = vm.createContext({
+      Promise,
+      window: { aura: { petChatSend: () => new Promise(resolve => {
+        if (calls++ === 0) firstResolve = resolve
+        else secondResolve = resolve
+      }) } },
+      console
+    })
+    vm.runInContext(source.slice(start, end), context)
+    vm.runInContext('generating = true; sendPetVoice("old-role"); petVoiceSendSeq++; generating = true; sendPetVoice("new-role")', context)
+    firstResolve({ stale: true })
+    await new Promise(setImmediate)
+    assert.equal(vm.runInContext('generating', context), true, '旧角色迟到回执不能清除新轮次')
+    secondResolve({ silent: true })
+    await new Promise(setImmediate)
+    assert.equal(vm.runInContext('generating', context), false)
+  }
+})
 
 test('T1: speakTouch 四个主语音忙碌守卫均只做微表情，不取消也不提交 TTS', () => {
   for (const busy of ['generating = true', 'nowPlaying = {}', "speechRequestId = 'assistant-synth-inflight'", 'speechSynthesis.speaking = true']) {

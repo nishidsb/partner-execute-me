@@ -5,6 +5,8 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const Module = require('node:module')
+const vm = require('node:vm')
+const { EventEmitter } = require('node:events')
 
 const ttsTiming = require('../src/main/companion/ttsTiming')
 const { createEndpointLane } = require('../src/main/companion/ttsEndpointLane')
@@ -177,4 +179,142 @@ test('E3-4: 取消或切角后迟到的 onplaying 不得复活已完成/取消�
   const snap = ttsTiming.summary(id)
   assert.equal(snap.outcome, 'cancelled')
   assert.equal(snap.marks.onplaying, null)
+})
+
+// Entire production modules run with synthetic FS/transport/process ports. No
+// real service, credentials, reference audio, or deployment directory is used.
+function timingFixture ({ local = false, failWrite = false, httpFailure = false, silent = false, cid }) {
+  const filename = require.resolve('../src/main/companion/' + (local ? 'ttsLocal' : 'tts'))
+  const nativeRequire = Module.createRequire(filename)
+  const files = new Map()
+  const beforeAudioWrite = []
+  const atSubmit = []
+  const wav = silent ? buildMinimalWav(16000).fill(0, 44) : buildMinimalWav(16000)
+  const virtualRoot = path.join(os.tmpdir(), 'ryza-t2-virtual-' + cid)
+  const syntheticFs = {
+    existsSync: () => true, mkdirSync: () => {}, readdirSync: () => [], appendFileSync: () => {},
+    readFileSync: file => {
+      if (files.has(String(file))) return files.get(String(file))
+      throw Object.assign(new Error('synthetic file missing'), { code: 'ENOENT' })
+    },
+    writeFileSync: (file, data) => {
+      if (/\.(wav|mp3)$/i.test(String(file))) {
+        beforeAudioWrite.push(ttsTiming.summary(cid))
+        if (failWrite) throw new Error('synthetic audio write failed')
+      }
+      files.set(String(file), data)
+    },
+    renameSync: (from, to) => { files.set(String(to), files.get(String(from))); files.delete(String(from)) },
+    rmSync: file => { files.delete(String(file)) }
+  }
+  const fetch = async () => {
+    atSubmit.push(ttsTiming.summary(cid))
+    return {
+      ok: !httpFailure, status: httpFailure ? 503 : 200, headers: [],
+      text: async () => 'synthetic service unavailable', arrayBuffer: async () => wav
+    }
+  }
+  const fakeNet = {
+    connect: () => {
+      const socket = new EventEmitter()
+      socket.setTimeout = () => socket
+      socket.destroy = () => {}
+      socket.write = () => {
+        atSubmit.push(ttsTiming.summary(cid))
+        queueMicrotask(() => {
+          socket.emit('data', Buffer.concat([
+            Buffer.from('HTTP/1.1 200 OK\r\nContent-Length: ' + wav.length + '\r\n\r\n'), wav
+          ]))
+          socket.emit('end')
+        })
+      }
+      queueMicrotask(() => socket.emit('connect'))
+      return socket
+    }
+  }
+  const localRequire = id => {
+    if (id === 'fs' || id === 'node:fs') return syntheticFs
+    if (id === 'net') return fakeNet
+    if (id === 'child_process') return { spawn: () => { throw new Error('unexpected process launch') } }
+    if (id === 'electron') return {
+      app: { getPath: () => virtualRoot }, net: { fetch },
+      session: { fromPartition: () => ({ setProxy: async () => {} }) }
+    }
+    if (id === '../logger') return { log: () => {} }
+    if (id === './selfLedger') return { record: () => { throw new Error('unexpected memory write') } }
+    if (local && id === './tts') return { tmpDir: () => virtualRoot }
+    return nativeRequire(id)
+  }
+  const module = { exports: {} }
+  const context = vm.createContext({ Buffer, console: { log: () => {} }, process, setTimeout, clearTimeout, queueMicrotask, AbortSignal, URL })
+  const compile = vm.runInContext('(function(require,module,exports){\n' + fs.readFileSync(filename, 'utf8') + '\n})', context, { filename })
+  compile(localRequire, module, module.exports)
+  if (local) {
+    module.exports._sovitsState.proc = {}
+    module.exports._sovitsState.port = 9894
+  }
+  return { tts: module.exports, files, beforeAudioWrite, atSubmit }
+}
+
+for (const provider of ['fish', 'gptsovits', 'sovits-local']) {
+  for (const failWrite of [false, true]) test('T2 timing: ' + provider + ' 音频落盘' + (failWrite ? '失败不宣称 audioReady' : '后才标 audioReady'), async () => {
+    const cid = 't2-' + provider + '-' + failWrite
+    const fixture = timingFixture({ local: provider === 'sovits-local', failWrite, cid })
+    ttsTiming.start(cid, { roleId: 'fixture', charLength: 4, provider })
+    ttsTiming.mark(cid, 'textReady')
+    const pending = provider === 'sovits-local'
+      ? fixture.tts.synthesizeSovits('测试一句', 'zh', () => ({ sovitsRef: '/synthetic/ref.wav' }), { correlationId: cid })
+      : fixture.tts.speak({
+        provider, baseUrl: provider === 'fish' ? 'https://fixture.invalid/tts' : 'http://127.0.0.1:9880',
+        apiKey: 'synthetic-key', voiceId: 'synthetic-voice', refAudio: '/synthetic/ref.wav',
+        text: '测试一句', correlationId: cid, fallback: null
+      })
+    if (failWrite) await assert.rejects(pending, /synthetic audio write failed/)
+    else assert.ok((await pending).url)
+    assert.equal(fixture.atSubmit.length, 1)
+    for (const snap of fixture.atSubmit) {
+      assert.equal(snap.attempts, 1, '发送紧前已记录单次尝试')
+      assert.notEqual(snap.marks.synthSubmit, null, '发送紧前已有 synthSubmit')
+      assert.equal(snap.marks.audioReady, null)
+    }
+    assert.equal(fixture.beforeAudioWrite.length, 1)
+    assert.equal(fixture.beforeAudioWrite[0].marks.audioReady, null, '落盘紧前不宣称音频已就绪')
+    const done = ttsTiming.summary(cid)
+    assert.equal(done.marks.audioReady === null, failWrite)
+    if (!failWrite) assert.ok(done.marks.audioReady >= done.marks.synthSubmit)
+    ttsTiming.cancel(cid, 'synthetic-complete')
+  })
+}
+
+test('T2 timing: Fish HTTP 失败不写文件、不标 audioReady', async () => {
+  const cid = 't2-fish-http-failure'
+  const fixture = timingFixture({ httpFailure: true, cid })
+  ttsTiming.start(cid, { provider: 'fish' })
+  await assert.rejects(fixture.tts.speak({
+    provider: 'fish', baseUrl: 'https://fixture.invalid/tts', apiKey: 'synthetic-key', voiceId: 'synthetic-voice',
+    text: '测试一句', correlationId: cid, fallback: null
+  }), /503/)
+  assert.equal(fixture.atSubmit.length, 1)
+  assert.equal(fixture.beforeAudioWrite.length, 0)
+  assert.equal(ttsTiming.summary(cid).marks.audioReady, null)
+  ttsTiming.cancel(cid, 'synthetic-complete')
+})
+
+test('T2 timing: GSV 弱音重试取舍完成后仍需落盘，失败不标 audioReady', async () => {
+  for (const failWrite of [false, true]) {
+    const cid = 't2-gsv-weak-' + failWrite
+    const fixture = timingFixture({ silent: true, failWrite, cid })
+    ttsTiming.start(cid, { provider: 'gptsovits' })
+    const pending = fixture.tts.speak({
+      provider: 'gptsovits', baseUrl: 'http://127.0.0.1:9880', refAudio: '/synthetic/ref.wav',
+      text: '测试一句', correlationId: cid, fallback: null
+    })
+    if (failWrite) await assert.rejects(pending, /synthetic audio write failed/)
+    else assert.ok((await pending).url)
+    assert.equal(fixture.atSubmit.length, 2, '合成体检重试合同保留')
+    assert.equal(ttsTiming.summary(cid).attempts, 2)
+    assert.equal(fixture.beforeAudioWrite[0].marks.audioReady, null)
+    assert.equal(ttsTiming.summary(cid).marks.audioReady === null, failWrite)
+    ttsTiming.cancel(cid, 'synthetic-complete')
+  }
 })
