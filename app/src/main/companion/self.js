@@ -1030,6 +1030,16 @@ function effAnnoyed (st) {
   return Math.max(0, Math.min(1, base - hours * 0.3))
 }
 
+/** 触摸表现只读投影：状态仍完全由 self 的 mood/annoyed 与原时间衰减持有。 */
+function touchReactionHint (st) {
+  const a = effAnnoyed(st)
+  const mood = st && st.mood != null ? Number(st.mood) : 0.5
+  return {
+    moodTier: Number.isFinite(mood) && mood < 0.35 ? 'low' : (mood >= 0.7 ? 'warm' : 'neutral'),
+    annoyedLevel: a >= 0.6 ? 'high' : (a >= 0.35 ? 'mid' : '')
+  }
+}
+
 /** 近 60 秒内同类动作的次数（烦不烦看频率，不看单次） */
 function recentCount (st, action, now) {
   const tl = Array.isArray(st && st.touchLog) ? st.touchLog : []
@@ -1318,6 +1328,7 @@ module.exports = {
   PROMPT_BUDGET_TERSE,
   DEFAULT_STATE,
   effAnnoyed,
+  touchReactionHint,
   moodAfter,
   MOOD_SLOW_TAIL_K,
   MOOD_SLOW_TAIL_GAP,

@@ -73,17 +73,42 @@ const MASK_W = 48
 const MASK_H = 84
 let petMask = null
 let maskCanvas = null
+let petMaskElement = null
+let petMaskFlipX = false
+
+function activePetVisual (stage) {
+  return [...stage.querySelectorAll('img, canvas')].find((n) => {
+    if (n.hidden || n.offsetWidth <= 2 || n.offsetHeight <= 2) return false
+    const style = getComputedStyle(n)
+    return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0
+  }) || null
+}
+
+function isPetVisualFlippedX (el) {
+  if (!el) return false
+  const transform = (el.style && el.style.transform) || ''
+  if (/scaleX\(\s*-1(?:\.0+)?\s*\)/i.test(transform)) return true
+  const computed = getComputedStyle(el).transform || transform
+  const matrix = computed.match(/^matrix(?:3d)?\(\s*([^,]+)/i)
+  return !!(matrix && Number(matrix[1]) < 0)
+}
 
 function samplePetMask () {
   const stage = document.getElementById('petStage')
-  if (!stage || stage.hidden) { petMask = null; return }
-  const el = [...stage.querySelectorAll('img, canvas')].find((n) => !n.hidden && n.offsetWidth > 2)
+  if (!stage || stage.hidden) { petMask = null; petMaskElement = null; return }
+  const el = activePetVisual(stage)
+  petMaskElement = el
   if (!el) { petMask = null; return }
+  petMaskFlipX = isPetVisualFlippedX(el)
   try {
     if (!maskCanvas) { maskCanvas = document.createElement('canvas'); maskCanvas.width = MASK_W; maskCanvas.height = MASK_H }
     const g = maskCanvas.getContext('2d', { willReadFrequently: true })
     g.clearRect(0, 0, MASK_W, MASK_H)
-    g.drawImage(el, 0, 0, MASK_W, MASK_H)
+    g.save()
+    try {
+      if (petMaskFlipX) { g.translate(MASK_W, 0); g.scale(-1, 1) }
+      g.drawImage(el, 0, 0, MASK_W, MASK_H)
+    } finally { g.restore() }
     const data = g.getImageData(0, 0, MASK_W, MASK_H).data
     const alpha = new Uint8Array(MASK_W * MASK_H)
     let solid = 0
@@ -139,14 +164,18 @@ function computeShape () {
   const rects = []
   for (const el of document.querySelectorAll('[data-hot]')) {
     if (el.closest('[hidden]')) continue
-    const r = el.getBoundingClientRect()
-    if (r.width < 2 || r.height < 2) continue
     // 角色舞台按像素掩码收紧热区（透明背景不挡下面窗口）
     const pixel = el.id === 'petStage'
-    let x = Math.max(0, Math.floor(r.left))
-    let y = Math.max(0, Math.floor(r.top))
-    let w = Math.ceil(Math.min(r.width, window.innerWidth))
-    let h = Math.ceil(Math.min(r.height, window.innerHeight))
+    const visual = pixel ? activePetVisual(el) : null
+    const r = (visual || el).getBoundingClientRect()
+    if (r.width < 2 || r.height < 2) continue
+    if (pixel && petMask && (petMaskElement !== visual || petMaskFlipX !== isPetVisualFlippedX(visual))) samplePetMask()
+    // 掩码覆盖完整子画布。保留未裁剪 rect（包括负 top/left），让主进程与本地
+    // maskHit 共用正确 UV；夹到视口上沿会把 headroom 画布的采样整体下移。
+    let x = pixel ? r.left : Math.max(0, Math.floor(r.left))
+    let y = pixel ? r.top : Math.max(0, Math.floor(r.top))
+    let w = pixel ? r.width : Math.ceil(Math.min(r.width, window.innerWidth))
+    let h = pixel ? r.height : Math.ceil(Math.min(r.height, window.innerHeight))
     if (pixel && !petMask) {
       // 0.45.29 掩码采样失败（WebGL 丢帧/画布被污染）时不再退回「整块矩形宁可挡」——
       // 1.5× 缩放下那是 450×780 的一块死区，压在桌面挂机游戏（桌面破坏神）身上

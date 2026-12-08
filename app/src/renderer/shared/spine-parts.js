@@ -12,8 +12,8 @@
  * 渲染层（overlay/pet.js）与取证 harness（tools/touch-hit-dump*）共用这一份，
  * 不许再出现第二套坐标换算。
  *
- * 坐标系：spine 世界坐标（y 向上）。屏幕→骨架的换算由调用方（pet.js 的
- * screenToSkeletonWorld）负责；本模块只吃骨架坐标。
+ * 坐标系：spine 世界坐标（y 向上）。屏幕与画布换算也集中在本模块，
+ * 调用方提供实际显示画布的 rect、物理像素尺寸与同一相机参数。
  */
 ;(function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory()
@@ -86,6 +86,24 @@
   ]
 
   /* ---------------- 几何小料 ---------------- */
+
+  /** 窗口 CSS 坐标 → 骨架世界坐标；rect 包含画布的位移、缩放与 headroom。 */
+  function screenToWorld ({ cssX, cssY, rect, canvasWidth, canvasHeight, camX = 0, camY = 0, zoom = 1, flipX = false } = {}) {
+    if (!rect || ![cssX, cssY, rect.left, rect.top, rect.width, rect.height, canvasWidth, canvasHeight, camX, camY, zoom].every(Number.isFinite)) return null
+    if (rect.width <= 0 || rect.height <= 0 || canvasWidth <= 0 || canvasHeight <= 0 || zoom <= 0) return null
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    const dxPx = (flipX ? -(cssX - cx) : (cssX - cx)) * (canvasWidth / rect.width)
+    const dyPx = (cssY - cy) * (canvasHeight / rect.height)
+    return { x: camX + dxPx * zoom, y: camY - dyPx * zoom }
+  }
+
+  /** 骨架世界坐标 → 未经 CSS 镜像的画布物理像素，供命中调试叠层绘制。 */
+  function worldToCanvas ({ wx, wy, canvasWidth, canvasHeight, camX = 0, camY = 0, zoom = 1 } = {}) {
+    if (![wx, wy, canvasWidth, canvasHeight, camX, camY, zoom].every(Number.isFinite)) return null
+    if (canvasWidth <= 0 || canvasHeight <= 0 || zoom <= 0) return null
+    return { x: canvasWidth / 2 + (wx - camX) / zoom, y: canvasHeight / 2 - (wy - camY) / zoom }
+  }
 
   function polyArea (v) {
     let a = 0
@@ -295,5 +313,5 @@
     return (SIDE_DISPLAY[side] || '') + (DISPLAY[part] || part)
   }
 
-  return { SLOT_REGIONS, BONE_REGIONS, deriveRegions, hitTest, polyContains, polyArea, slotPolygon, boneWorld, displayOf }
+  return { SLOT_REGIONS, BONE_REGIONS, deriveRegions, hitTest, polyContains, polyArea, slotPolygon, boneWorld, displayOf, screenToWorld, worldToCanvas }
 })

@@ -131,7 +131,7 @@ function createSpeechOrchestrator ({
     if (!ipcMainRef) return
     const bindHandlers = (ipcMain) => {
       // 触摸反应语音：短语合成（200 字内）
-      ipcMain.handle('companion:tts', async (e, text, requestId) => speakWithCurrentConfig(text, captureSpeechOwner(e, requestId)))
+      ipcMain.handle('companion:tts', async (e, text, requestId) => speakWithCurrentConfig(text, captureSpeechOwner(e, requestId), { source: 'touch' }))
       // AI 回复朗读：整段合成（v0.5.0 起助手核心回复也要发声）
       ipcMain.handle('companion:speak', async (e, text, requestId) => speakWithCurrentConfig(text, captureSpeechOwner(e, requestId)))
       // 0.52.2 分句批量合成（边说边演流水线的合成侧）
@@ -288,7 +288,7 @@ function createSpeechOrchestrator ({
     return (cur && cur.voice && cur.voice.sysVoiceName) || cfg().sysVoiceName || ''
   }
 
-  async function speakWithCurrentConfig (text, owner = null) {
+  async function speakWithCurrentConfig (text, owner = null, { source = 'speech' } = {}) {
     const prep = getNarrationPreparation()
     if (prep) prep.invalidate('new-speech-request')
     const roleId = curRoleId()
@@ -317,7 +317,9 @@ function createSpeechOrchestrator ({
     ttsTiming.start(correlationId, {
       roleId,
       charLength: spoken.length,
-      provider: c.ttsLocalPreferred ? 'gptsovits' : (c.ttsProvider || 'openai')
+      provider: c.ttsLocalPreferred ? 'gptsovits' : (c.ttsProvider || 'openai'),
+      source,
+      consumeUserSubmit: source !== 'touch'
     })
     ttsTiming.mark(correlationId, 'textReady')
     const r = await synthesizeOne(spoken, c, ac, () => speechScopeCurrent(my, roleId, workspace, ac.signal), roleId, correlationId)

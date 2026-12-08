@@ -417,6 +417,8 @@ function noteTouch (action, part, fact) {
   if (!ctx.wsDir) return
   if (feedbackOn()) self.noteAttention(ctx.wsDir, String(action || ''))
   else self.patchState(ctx.wsDir, { lastUserAt: Date.now() })
+  // 表现层只消费刚由 self 更新的权威值，不另记烦躁或触摸情绪状态。
+  try { if (typeof ctx.onTouchAttention === 'function') ctx.onTouchAttention() } catch { }
 }
 
 /** 触摸烦躁档位（0.24.0）：'' | 'mid' | 'high' —— 触摸合并注入时加提示用 */

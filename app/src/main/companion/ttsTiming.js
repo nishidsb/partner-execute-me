@@ -40,13 +40,13 @@ function noteUserSubmit (roleId = '') {
   return pendingUserSubmit.at
 }
 
-function start (correlationId, { roleId = '', charLength = 0, provider = '' } = {}) {
+function start (correlationId, { roleId = '', charLength = 0, provider = '', source = 'speech', consumeUserSubmit = true } = {}) {
   const id = String(correlationId || '')
   if (!id) return null
   const now = performance.now()
   const rid = String(roleId || '')
   let userSubmit = null
-  if (pendingUserSubmit && (!rid || !pendingUserSubmit.roleId || pendingUserSubmit.roleId === rid)) {
+  if (consumeUserSubmit && pendingUserSubmit && (!rid || !pendingUserSubmit.roleId || pendingUserSubmit.roleId === rid)) {
     if (now - pendingUserSubmit.at <= USER_SUBMIT_TTL_MS) {
       userSubmit = pendingUserSubmit.at
     }
@@ -55,6 +55,7 @@ function start (correlationId, { roleId = '', charLength = 0, provider = '' } = 
   const rec = {
     id,
     provider: String(provider || ''),
+    source: String(source || 'speech'),
     mode: 'unknown',
     attempts: 0,
     charBucket: charBucketOf(charLength),
@@ -116,6 +117,7 @@ function buildSnapshot (rec) {
     ok: true,
     id: rec.id,
     provider: rec.provider,
+    source: rec.source,
     mode: rec.mode,
     attempts: rec.attempts,
     charBucket: rec.charBucket,

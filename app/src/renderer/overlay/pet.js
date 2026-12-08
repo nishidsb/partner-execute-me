@@ -17,6 +17,17 @@ let spineRuntime = null
 let spineVideoLoadGeneration = 0
 let spineRafStarted = false
 let currentSig = ''
+let generating = false
+
+function isCanvasFlippedX (el) {
+  if (!el) return false
+  const inline = el.style?.transform || ''
+  if (/scaleX\(\s*-1(?:\.0+)?\s*\)/i.test(inline)) return true
+  const computed = getComputedStyle(el).transform || inline
+  if (/scaleX\(\s*-1(?:\.0+)?\s*\)/i.test(computed)) return true
+  const matrix = computed.match(/^matrix(?:3d)?\(\s*([^,]+)/i)
+  return !!matrix && Number(matrix[1]) < 0
+}
 
 // ---- 伙伴增强状态 ----
 let petScale = 0 // 0 = 尚未从设置读取
@@ -110,6 +121,11 @@ function scheduleIdleRotate () { idleRotateAt = Date.now() + 30000 + Math.floor(
    没残量就不上表情——不装模作样。 */
 let faceHint = null          // 主进程 60s 广播的 deflated 值
 let faceHintAppliedAt = 0
+let touchReactionHint = { roleId: '', moodTier: 'neutral', annoyedLevel: '' }
+function currentTouchHint () {
+  return !touchReactionHint.roleId || touchReactionHint.roleId === postureCharacter
+    ? touchReactionHint : { moodTier: 'neutral', annoyedLevel: '' }
+}
 const MOOD_FACES = [
   { min: 40, re: /facial.*(sad|down|gloomy|tear)/i },
   { min: 20, re: /facial.*(sweat|waver|awkward)/i }
@@ -547,6 +563,14 @@ function stopVoice () {
    短语语言跟「AI 回复语言」设置走（pet:config 广播 / petSpeak 返回的 lang），与朗读音色解耦 ---- */
 const TOUCH_VOICE = {
   zh: {
+    face: ['嗯？脸上有什么吗', '轻一点，脸颊也会痒呀'],
+    shoulder: ['嗯？叫我吗', '肩膀借你靠一下也行'],
+    palm: ['是想牵手吗', '手心有点痒呢'],
+    thigh: ['腿上也会痒的，轻一点', '别一直戳腿啦'],
+    calf: ['小腿怎么了吗', '这里也很怕痒呀'],
+    foot: ['咦，碰到脚了', '小心，别绊到啦'],
+    private_area: ['那里不可以碰，请停下', '请尊重我的边界'],
+    firm: ['好啦，先停一下，轻一点', '一直戳会不舒服的'],
     head: ['唔…不要揉头啦，头发会乱掉的', '嗯？摸头的话……就饶你这一次', '呜…头要被摸开了啦'],
     arm_l: ['咦，拉我的左手做什么呀', '手手不能随便牵哦'],
     arm_r: ['右手要用来拿东西的，别抓着不放啦', '咦？右臂怎么了吗'],
@@ -560,6 +584,14 @@ const TOUCH_VOICE = {
     crash: ['呜…撞到了啦', '头好晕…下次轻一点嘛']
   },
   ja: {
+    face: ['ん？顔に何かついてる？', 'ほっぺは優しくね'],
+    shoulder: ['ん？呼んだ？', '肩なら少し貸してあげる'],
+    palm: ['手、繋ぎたいの？', '手のひら、くすぐったいよ'],
+    thigh: ['脚もくすぐったいから、優しくね', '脚をつつくのはほどほどにね'],
+    calf: ['ふくらはぎ、どうしたの？', 'そこもくすぐったいよ'],
+    foot: ['あ、足に触れたね', 'つまずかないようにね'],
+    private_area: ['そこは触らないで、やめてね', '私の境界も大切にしてね'],
+    firm: ['もう、少し休ませて。優しくね', '何度もつつかれると困るよ'],
     head: ['ん…頭を撫でないで〜髪が乱れちゃう', 'えっ？頭なら…まあ今回だけ許してあげる', 'うぅ…頭がぐしゃぐしゃになっちゃう'],
     arm_l: ['わっ、急に左手引っ張らないでよ', '手は勝手に繋いじゃダメだよ？'],
     arm_r: ['右手は物を持つのに使うの！離して〜', 'え、右腕がどうかした？'],
@@ -572,6 +604,14 @@ const TOUCH_VOICE = {
     crash: ['うぅ…ぶつかっちゃった', '頭がくらくらする…次は優しくしてね']
   },
   en: {
+    face: ['Hmm? Is something on my face?', 'Gently, my cheeks tickle too.'],
+    shoulder: ['Hmm? Did you need me?', 'You can lean on my shoulder a little.'],
+    palm: ['Want to hold hands?', 'My palm tickles a little.'],
+    thigh: ['My legs tickle too. Gently, please.', 'Ease up on poking my leg.'],
+    calf: ['Something wrong with my calf?', 'That tickles too.'],
+    foot: ['Oh, you touched my foot.', 'Careful, do not trip.'],
+    private_area: ['Please stop. Do not touch there.', 'Please respect my boundaries.'],
+    firm: ['Okay, give me a moment. Gently, please.', 'All that poking is uncomfortable.'],
     head: ['Hey, stop ruffling my hair!', 'Hmm? Okay, just this once...', 'Ah, you are messing up my hair!'],
     arm_l: ['Why are you pulling my arm?', 'You cannot just grab my hand, okay?'],
     arm_r: ['I need this hand for things! Let go~', 'Is something wrong with my arm?'],
@@ -593,6 +633,22 @@ const TAP_CATEGORY = {
 }
 let reactionMode = 'active'
 let reactionTypes = null
+// Only a short same-part gesture window; lasting mood belongs to self.js.
+let touchBurst = { part: '', at: 0, count: 0 }
+let touchVoiceAt = 0
+function touchExpression (part) {
+  const ctx = spineAnimCtx
+  if (!ctx?.state || ctx.video?.owns() || ctx.faceTimer) return
+  const hint = currentTouchHint()
+  const firm = hint.annoyedLevel === 'high' || hint.annoyedLevel === 'mid'
+  const re = firm ? /facial.*(angry|pout|sweat|awkward)/i : /facial.*(smile|blush|blink)/i
+  const anim = (ctx.anims || []).find(a => re.test(a.name))
+  if (!anim) return
+  try {
+    ctx.state.setAnimation(5, anim.name, false)
+    ctx.state.addEmptyAnimation(5, 0.25, Math.max(0.6, Number(anim.duration) || 1.2))
+  } catch {}
+}
 function reactNow (part) {
   if (reactionMode === 'active') return true
   const cat = TAP_CATEGORY[part] || 'poke'
@@ -602,14 +658,23 @@ function reactNow (part) {
   }
   return false // quiet：当场不出声，主进程会记着等下次开口
 }
-function speakTouch (part) {
+function speakTouch (part, categoryKey) {
+  const now = Date.now()
+  touchBurst = touchBurst.part === part && now - touchBurst.at < 2200
+    ? { part, at: now, count: touchBurst.count + 1 } : { part, at: now, count: 1 }
+  touchExpression(part)
   if (!petHosted) return // 触摸反应语只由角色所在屏播报（否则两块屏各合成一次 = 双声道）
-  if (!reactNow(part)) return // 回应模式：安静/未勾选的类别，只演动作不出声
+  if (!reactNow(categoryKey || part)) return // 回应模式：安静/未勾选的类别，只演动作不出声
   if (isQuiet()) return // pet_quiet 期间不出声（触摸反馈只有动作）
+  if (generating || nowPlaying || (speechRequestId && !String(speechRequestId).includes('-touch-')) || (window.speechSynthesis && speechSynthesis.speaking)) return
+  if (touchVoiceAt && now - touchVoiceAt < 2200) return
   const set = TOUCH_VOICE[touchLang] || TOUCH_VOICE.zh
-  const lines = set[part] || set.body // 新部位没有专属语音 → body 兜底（B04：有反馈不吞事件）
+  const sensitive = /^(chest|waist|private_area|thigh|breast|weast)$/.test(part)
+  const firm = currentTouchHint().annoyedLevel === 'high' || (sensitive && touchBurst.count > 1)
+  const lines = firm && part !== 'private_area' ? set.firm : (set[part] || set[categoryKey] || set.body)
   if (!lines || !window.aura || !window.aura.petSpeak) return
   const text = lines[Math.floor(Math.random() * lines.length)]
+  touchVoiceAt = now
   cancelSpeechPlayback()
   const my = readSeq
   const requestId = speechRequestId = String(Date.now()) + '-touch-' + my + '-' + Math.random().toString(36).slice(2)
@@ -2090,6 +2155,10 @@ async function showVisual (char) {
   if (postureCharacter !== identity) {
     if (postureCharacter) exitCrossedLegs('character-change')
     postureCharacter = identity
+    touchBurst = { part: '', at: 0, count: 0 }
+    touchVoiceAt = 0
+    // A role hint can precede its visual while hidden. Keep that one tagged
+    // snapshot; currentTouchHint rejects another role without owning mood state.
     crossedLegsWanted = window.SpinePosture.recall(window.localStorage, identity)
   }
   const v = (char && char.visual) || {}
@@ -2552,34 +2621,33 @@ async function showSpine (v) {
     }
     const _v = GL.Vector3 ? new GL.Vector3() : null
     function screenToSkeletonWorld (cssX, cssY) {
-      if (!stage) return null
-      const r = stage.getBoundingClientRect()
+      const canvas = $('petSpineCanvas')
+      if (!canvas) return null
+      const r = canvas.getBoundingClientRect()
       if (!r.width || !r.height) return null
-      // cssX/cssY 是窗口内坐标（触摸点击的 clientX/Y）；gaze 传全局光标前需先减 window.screenX/Y。
-      // 正交相机：世界 delta = 屏幕 delta * zoom，骨架 y 向上需翻转屏幕 y。
-      // 画布中心的世界坐标 = 相机位置（锁定时对准包围盒中心并绘制在画布中心）
-      const zoom = (cam && cam.zoom) || 1
-      const cx = r.left + r.width / 2
-      const cy = r.top + r.height / 2
-      const px = cam && cam.position ? cam.position.x : 0
-      const py = cam && cam.position ? cam.position.y : 0
-      if (_v) { _v.x = px + (cssX - cx) * zoom; _v.y = py - (cssY - cy) * zoom; _v.z = 0; return _v }
-      return { x: px + (cssX - cx) * zoom, y: py - (cssY - cy) * zoom, z: 0 }
+      // cssX/cssY 来自窗口 client 坐标；gaze 传全局光标前先减 screenX/Y。
+      const Parts = window.RyzaSpineParts
+      if (!Parts || typeof Parts.screenToWorld !== 'function') return null
+      const p = Parts.screenToWorld({ cssX, cssY, rect: r, canvasWidth: canvas.width, canvasHeight: canvas.height,
+        camX: cam && cam.position ? cam.position.x : 0, camY: cam && cam.position ? cam.position.y : 0,
+        zoom: (cam && cam.zoom) || 1, flipX: isCanvasFlippedX(canvas) })
+      if (!p) return null
+      if (_v) { _v.x = p.x; _v.y = p.y; _v.z = 0; return _v }
+      return { x: p.x, y: p.y, z: 0 }
     }
     /* 0.94.0 B 任务书 §5.2：开发者命中叠层（debugHitOverlay 时把区域轮廓与最近命中
      * 画在 2D 画布上；生产默认关）。骨架→css 与 screenToSkeletonWorld 互逆，同一相机。 */
     function drawHitOverlayFx () {
       if (!lastHitFx || Date.now() - lastHitFx.at > 4000) return
+      const canvas = $('petSpineCanvas')
+      const Parts = window.RyzaSpineParts
+      if (!canvas || !Parts || typeof Parts.worldToCanvas !== 'function') return
       const zoom = (cam && cam.zoom) || 1
-      const r = stage.getBoundingClientRect()
-      const cx = r.left + r.width / 2
-      const cy = r.top + r.height / 2
-      const px = cam && cam.position ? cam.position.x : 0
-      const py = cam && cam.position ? cam.position.y : 0
-      const toCss = (wx, wy) => ({ x: cx + (wx - px) / zoom, y: cy - (wy - py) / zoom })
-      const dpr = window.devicePixelRatio || 1
+      const camX = cam && cam.position ? cam.position.x : 0
+      const camY = cam && cam.position ? cam.position.y : 0
+      const toCanvas = (wx, wy) => Parts.worldToCanvas({ wx, wy, canvasWidth: canvas.width, canvasHeight: canvas.height, camX, camY, zoom })
+      const flipped = isCanvasFlippedX(canvas)
       ctx2d.save()
-      ctx2d.scale(dpr, dpr)
       ctx2d.lineWidth = 1.2
       ctx2d.strokeStyle = 'rgba(0,255,204,0.85)'
       ctx2d.font = '11px sans-serif'
@@ -2588,23 +2656,24 @@ async function showSpine (v) {
         if (reg.poly) {
           ctx2d.beginPath()
           for (let i = 0; i < reg.poly.length; i += 2) {
-            const p = toCss(reg.poly[i], reg.poly[i + 1])
+            const p = toCanvas(reg.poly[i], reg.poly[i + 1])
             i ? ctx2d.lineTo(p.x, p.y) : ctx2d.moveTo(p.x, p.y)
           }
           ctx2d.closePath(); ctx2d.stroke()
         } else if (reg.circle) {
-          const c = toCss(reg.circle.cx, reg.circle.cy)
+          const c = toCanvas(reg.circle.cx, reg.circle.cy)
           ctx2d.beginPath(); ctx2d.arc(c.x, c.y, reg.circle.r / zoom, 0, Math.PI * 2); ctx2d.stroke()
         }
       }
       // 最近命中：名字打在命中点旁（tap 的 css 坐标没存，用区域标记 bone/质心代替）
       const h = lastHitFx.hit
       let ax = null, ay = null
-      if (h.circle) { const c = toCss(h.circle.cx, h.circle.cy); ax = c.x; ay = c.y }
-      else if (h.poly) { let sx = 0, sy = 0, n = 0; for (let i = 0; i < h.poly.length; i += 2) { sx += h.poly[i]; sy += h.poly[i + 1]; n++ } const c = toCss(sx / n, sy / n); ax = c.x; ay = c.y }
+      if (h.circle) { const c = toCanvas(h.circle.cx, h.circle.cy); ax = c.x; ay = c.y }
+      else if (h.poly) { let sx = 0, sy = 0, n = 0; for (let i = 0; i < h.poly.length; i += 2) { sx += h.poly[i]; sy += h.poly[i + 1]; n++ } const c = toCanvas(sx / n, sy / n); ax = c.x; ay = c.y }
       if (ax != null) {
         ctx2d.fillStyle = 'rgba(255,225,77,0.95)'
-        ctx2d.fillText('hit: ' + h.part + (h.side && h.side !== 'unknown' ? ':' + h.side : '') + ' (' + h.source + ')', ax + 6, ay - 6)
+        const label = 'hit: ' + h.part + (h.side && h.side !== 'unknown' ? ':' + h.side : '') + ' (' + h.source + ')'
+        if (flipped) { ctx2d.translate(ax + 6, ay - 6); ctx2d.scale(-1, 1); ctx2d.fillText(label, 0, 0) } else ctx2d.fillText(label, ax + 6, ay - 6)
       }
       ctx2d.restore()
     }
@@ -2892,7 +2961,7 @@ async function showSpine (v) {
         playTouchMotion(hit.part, hit.side)
         // ③ 触摸语音反馈（canonical 无专属语音时 body 兜底；不打断感知）
         const lk = legacyKeyOf(hit.part, hit.side)
-        speakTouch(lk)
+        speakTouch(hit.part, lk)
       } catch (e) { console.warn('[pet-ov] 触摸反应失败:', e.message) }
     }
     spineLoadGen++ // 骨架重载 = 新代次（在途触摸事件的 poseGen 立刻过期）
@@ -3302,7 +3371,6 @@ function setupChat () {
   const sendBtn = $('petSendBtn')
   if (!panel || !input || !stage) return
   let hideTimer = null
-  let generating = false
   let bubbleTimer = null
 
   /* ---- 悬停面板只做一件事：输入。回复一律走角色头顶的气泡 ----
@@ -3507,6 +3575,7 @@ function setupChat () {
     if (window.aura.onAssistantSpeechPlan) window.aura.onAssistantSpeechPlan(plan => speechPlanController?.offer(plan))
     window.aura.onAssistantDelta(({ seq, text, reset, roleId, workspace, generation }) => {
       if (reset || seq !== asstSeq) {
+        generating = true
         cancelSpeechPlayback()
         asstSeq = seq
         speechPlanController?.reset({ seq, roleId, workspace, generation })
@@ -4757,6 +4826,7 @@ function setupDrag () {
   // 0.52.0 情绪→表情底色：接收 deflated 广播；跨档变化时解除冷却，下个 tick 尽快上脸
   if (window.aura.onPetFaceHint) {
     window.aura.onPetFaceHint((d) => {
+      touchReactionHint = { roleId: d?.roleId || '', moodTier: d?.moodTier || 'neutral', annoyedLevel: d?.annoyedLevel || '' }
       const next = d && d.deflated != null ? Number(d.deflated) : null
       const bucket = (v) => (v == null ? -1 : v >= 40 ? 2 : v >= 20 ? 1 : 0)
       if (bucket(next) !== bucket(faceHint)) faceHintAppliedAt = 0

@@ -1195,6 +1195,7 @@ function syncInner (char) {
     memoryWriter: args => chatForTalk({ ...args, taskKind: 'writing', writingSource: 'memory' }),
     // 0.21.0：负反馈开关（测试期可关；关了只影响「会不会累加」，已有数值要归零用设置页的回滚/清零）
     feedback: c.feedbackMode === 'off' ? 'off' : 'on',
+    onTouchAttention: () => publishFaceHint(true),
     // 0.36.0 语义判读开关（默认开；关掉就只按词表认，不再多发请求）
     judgeOn: () => cfg().judgeOn !== false,
     /* 0.83.0 阶段 3：等待清算「他问了没答」不再只是一条只写不读的事件——
@@ -1224,6 +1225,8 @@ function syncInner (char) {
     // 第 1 期：归纳/做梦的产出一律进审查队列（唯一收口；没有这个 hook 时 inner 走旧直写兜底）
     enqueueReview: (entries) => reviewEnqueue(entries, reviewScope)
   })
+  // 切角立刻刷新；不等待下一次 60s 心跳，也不沿用上一角色的表现分级。
+  try { publishFaceHint(true) } catch { }
   // 0.22.0 记忆强度每日衰减落盘（两边账本：核心 memoryStore + 桌宠 character/memory）
   try {
     if (!global.__memSweepTimer) {
@@ -3920,14 +3923,25 @@ function getNeeds () {
 // 只是底色：LLM 显式发词永远优先；deflated 没残量也照发（渲染层据此收掉表情）——不装模作样。
 let faceHintTimer = null
 let faceHintLast = null
+function publishFaceHint (force = false) {
+  const st = getNeeds().state()
+  const hint = {
+    roleId: curRoleId(),
+    deflated: Math.round(Number(st && st.deflated) || 0),
+    ...selfMod.touchReactionHint(curWsDir ? selfMod.getState(curWsDir) : null)
+  }
+  const key = JSON.stringify(hint)
+  if (force || key !== faceHintLast) {
+    faceHintLast = key
+    bcast('pet:face-hint', hint)
+  }
+  return hint
+}
 function startFaceHint () {
   if (faceHintTimer) return
+  try { publishFaceHint(true) } catch { }
   faceHintTimer = setInterval(() => {
-    try {
-      const st = getNeeds().state()
-      const d = Math.round(Number(st && st.deflated) || 0)
-      if (d !== faceHintLast) { faceHintLast = d; bcast('pet:face-hint', { deflated: d }) }
-    } catch { }
+    try { publishFaceHint() } catch { }
   }, 60 * 1000)
   try { faceHintTimer.unref && faceHintTimer.unref() } catch { }
 }
