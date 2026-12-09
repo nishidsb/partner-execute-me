@@ -1040,6 +1040,32 @@ function touchReactionHint (st) {
   }
 }
 
+/** 主聊天的情绪余温：复用原 owner 的有效状态，读取不结算、不回血落盘。 */
+function chatMoodBlock (wsDir) {
+  const loaded = readStateFile(wsDir)
+  if (!loaded.ok || !loaded.exists) return ''
+  const st = stateFromValue(loaded.value)
+  const annoyed = effAnnoyed(st)
+  const displeasure = effDispleasure(st)
+  // cold/quiet 由原日终结算与互动 owner 消退；投影不另造时钟或重复结算。
+  const cold = Math.max(0, Math.min(1, Number(st.cold) || 0))
+  const quiet = Math.max(0, Math.min(0.75, Number(st.quiet) || 0))
+  const mood = Number(st.mood)
+  const shades = []
+  if (annoyed >= 0.35) shades.push(annoyed >= 0.6 ? '刚才被碰得有些烦，那点不耐烦还没散，可以轻轻躲开或说停一下' : '被碰得有点多了，语气里还留着一点想躲开的余味')
+  if (displeasure >= 0.15) shades.push('刚才听到的提醒还在心里，回应会稍微收着一点')
+  if (cold >= 0.25) shades.push('那点冷淡还没完全散，慢慢接话就好，不必突然热络')
+  if (mood < 0.35) shades.push('心情还有点低，语气可以沉一点，不用硬撑精神')
+  if (quiet >= 0.35) shades.push('现在比平时话少一点，想说的照常说，不必勉强找话题')
+  const now = Date.now()
+  const recentPets = (Array.isArray(st.touchLog) ? st.touchLog : [])
+    .filter(x => x && x.a === 'pet' && Number(x.t) <= now && now - Number(x.t) < 120000)
+  // 自然回血也会让 mood 接近 1；只有已有近期安抚证据才表达暖意。
+  if (!shades.length && mood >= 0.6 && recentPets.length >= 2) shades.push('刚被轻轻安抚过，心里松了些，接话可以柔和一点')
+  if (!shades.length) return ''
+  return '（此刻的情绪余温：' + shades.slice(0, 2).join('；') + '。\n这些只作淡淡的语气底色，不必解释原因，也不用反复提起。）'
+}
+
 /** 近 60 秒内同类动作的次数（烦不烦看频率，不看单次） */
 function recentCount (st, action, now) {
   const tl = Array.isArray(st && st.touchLog) ? st.touchLog : []
@@ -1329,6 +1355,7 @@ module.exports = {
   DEFAULT_STATE,
   effAnnoyed,
   touchReactionHint,
+  chatMoodBlock,
   moodAfter,
   MOOD_SLOW_TAIL_K,
   MOOD_SLOW_TAIL_GAP,

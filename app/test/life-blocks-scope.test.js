@@ -41,6 +41,8 @@ function fixture () {
     static now () { return now }
   }
   let active = 'role-a'
+  let sleeping = false
+  let away = false
   const desktopReads = []
   const sandbox = {
     Date: FixedDate,
@@ -49,13 +51,17 @@ function fixture () {
     curWsDir: workspaces[active],
     nudgeRec: { workspace: workspaces[active], sleepArmed: 1, sleepEvent: { at: now - 1000 } },
     inner: { recentVoices: () => [active + '-VOICE'] }, log: () => {},
+    sleepQuietNow: () => sleeping,
+    getRoleAway: () => ({ status: () => ({ active: away, roleId: active, kind: 'rest' }), resumeEvent: () => null, planNow: () => null }),
     getDesktopAwareness: () => ({
       onUserText: text => desktopReads.push({ active, text }),
       block: ({ roleId }) => roleId + '-DESKTOP'
     }),
     require: id => id === '../assistant' ? { workspaceDirFor: role => workspaces[role] || '' }
       : id === './continuityContext' ? continuity
-        : id === './touchFacts' ? touchFacts : (() => { throw new Error('unexpected import: ' + id) })()
+        : id === './touchFacts' ? touchFacts
+          : id === './lifeNarrative' ? require('../src/main/companion/lifeNarrative')
+            : id === './crossDayCare' ? require('../src/main/companion/crossDayCare') : (() => { throw new Error('unexpected import: ' + id) })()
   }
   const source = fs.readFileSync(process.env.LIFE_SCOPE_SOURCE || path.join(root, 'src/main/companion/index.js'), 'utf8')
   const helperStart = source.includes('function lifeScopeFor (') ? source.indexOf('function lifeScopeFor (') : source.indexOf('let goalsInst = null')
@@ -67,6 +73,7 @@ function fixture () {
   vm.runInContext(source.slice(helperStart, helperEnd) + '\n' + source.slice(callbackStart, callbackEnd) +
     '\nthis.life = lifeBlocksNow; this.goals = getGoals;', sandbox)
   return { temp, now, sandbox, desktopReads, workspaces,
+    gates: next => { sleeping = !!next.sleeping; away = !!next.away },
     life: (...args) => sandbox.life(...args), goals: (...args) => sandbox.goals(...args),
     activate: role => {
       active = role
@@ -177,4 +184,82 @@ test('goal instances bind explicit workspace; interleaved reads and updates neve
     assert.equal(goals.createGoals({ wsDir: f.workspaces['role-a'] }).listRaw().length, 1)
     assert.equal(goals.createGoals({ wsDir: f.workspaces['role-b'] }).listRaw().length, 2)
   } finally { f.close() }
+})
+
+test('T3 production life → Session: 8h first turn uses one role-scoped event, next turn extinguishes without a care ledger', async () => {
+  const f = fixture(), h = await sessionFixture(f)
+  try {
+    const sessions = { 'role-a': h.create('role-a'), 'role-b': h.create('role-b') }
+    for (const role of ['role-a', 'role-b', 'role-a']) {
+      f.activate(role)
+      // Existing ledger contains a literal user report from the prior visit.
+      userEvents.save(f.workspaces[role], { events: [{ id: role, kind: 'work', stage: 'doing',
+        channel: 'desktop', raw: role + '-USER-REPORT', startedAt: f.now - 9 * 3600e3, stageAt: f.now - 9 * 3600e3,
+        evidence: [{ text: role + '-USER-REPORT', at: f.now - 9 * 3600e3, channel: 'desktop' }] }] })
+      sessions[role].history = [{ role: 'user', content: 'old real user message', at: f.now - 8 * 3600e3 }]
+      await sessions[role].send('今天过得怎么样？')
+      const system = h.captured.at(-1).messages[0].content
+      const other = role === 'role-a' ? 'role-b' : 'role-a'
+      assert.match(system, /跨天轻惦记/)
+      assert.match(system, new RegExp(role + '-USER-REPORT'))
+      assert.doesNotMatch(system, new RegExp(other + '-USER-REPORT'))
+      await sessions[role].send('接着聊眼前的事。')
+      assert.doesNotMatch(h.captured.at(-1).messages[0].content, /跨天轻惦记/)
+    }
+    assert.equal(fs.existsSync(path.join(f.workspaces['role-a'], 'cross-day-care.json')), false)
+  } finally { h.mod.setLifeBlocks(null); f.close() }
+})
+
+test('T3 cross-day care cold start, user sleep, role away, missing role and inactive gates fail closed', () => {
+  const f = fixture()
+  try {
+    userEvents.save(f.workspaces['role-a'], { events: [{ kind: 'work', stage: 'doing', channel: 'desktop', raw: 'SOURCE-A', startedAt: f.now - 9 * 3600e3,
+      evidence: [{ text: 'SOURCE-A', at: f.now - 9 * 3600e3, channel: 'desktop' }] }] })
+    const ctx = { prevUserAt: f.now - 8 * 3600e3 }
+    assert.match(f.life('role-a', '', ctx).crossDayCare, /SOURCE-A/)
+    assert.equal(f.life('role-a', '', { prevUserAt: 0 }).crossDayCare, undefined)
+    f.gates({ sleeping: true })
+    assert.equal(f.life('role-a', '', ctx).crossDayCare, undefined)
+    f.gates({ away: true })
+    assert.equal(f.life('role-a', '', ctx).crossDayCare, undefined)
+    f.gates({})
+    assert.equal(f.life('missing', '', ctx).crossDayCare, undefined)
+    f.activate('role-b')
+    assert.equal(f.life('role-a', '', ctx).crossDayCare, undefined, 'an inactive role cannot borrow active sleep/away gates')
+  } finally { f.close() }
+})
+
+test('T3 mood/care stay dynamic in both layouts and ordinary empty mood has no prefix cost', async () => {
+  const f = fixture(), h = await sessionFixture(f)
+  try {
+    const session = h.create('role-a')
+    const base = { bodily: 'TURN-BODY' }
+    const expected = session.buildSystem('ordinary', base, { layout: 'stable-prefix' })
+    const expectedDigest = { ...session._lastPromptDigest }
+    const normal = session.buildSystem('ordinary', { ...base, moodWarmth: '', crossDayCare: '' }, { layout: 'stable-prefix' })
+    assert.equal(normal, expected)
+    const dynamic = { ...base, moodWarmth: 'T3-MOOD-DYNAMIC', crossDayCare: 'T3-CARE-DYNAMIC' }
+    const stable = session.buildSystem('ordinary', dynamic, { layout: 'stable-prefix' })
+    assert.equal(session._lastPromptDigest.stablePrefixHash, expectedDigest.stablePrefixHash)
+    assert.equal(session._lastPromptDigest.stablePolicyHash, expectedDigest.stablePolicyHash)
+    assert.match(stable, /T3-MOOD-DYNAMIC/)
+    assert.match(stable, /T3-CARE-DYNAMIC/)
+    const legacy = session.buildSystem('ordinary', dynamic, { layout: 'legacy' })
+    assert.deepEqual(stable.split('\n\n').sort(), legacy.split('\n\n').sort())
+  } finally { h.mod.setLifeBlocks(null); f.close() }
+})
+
+test('T3 production host mood projection follows the exact workspace through A to B to A', async () => {
+  const f = fixture(), h = await sessionFixture(f)
+  try {
+    self.patchState(f.workspaces['role-a'], { mood: 0.2, moodAt: Date.now(), annoyed: 0, cold: 0, quiet: 0 })
+    self.patchState(f.workspaces['role-b'], { mood: 0.5, moodAt: Date.now(), annoyed: 0, cold: 0, quiet: 0 })
+    for (const role of ['role-a', 'role-b', 'role-a']) {
+      f.activate(role)
+      await h.create(role).send('接着聊吧。')
+      const system = h.captured.at(-1).messages[0].content
+      if (role === 'role-a') assert.match(system, /此刻的情绪余温.*心情还有点低/)
+      else assert.doesNotMatch(system, /此刻的情绪余温/)
+    }
+  } finally { h.mod.setLifeBlocks(null); f.close() }
 })

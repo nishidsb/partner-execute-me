@@ -336,12 +336,17 @@ function preoccBlock (now, userText) {
 }
 
 /** 每轮现算的生活线段。周日晚额外带本周回顾（事件账本近 7 天挑有内容的） */
-function lifeBlocksNow (roleId, userText) {
+function lifeBlocksNow (roleId, userText, context = {}) {
   const now = Date.now()
   const scope = lifeScopeFor(roleId)
   if (!scope) return {}
   const { card: ch, workspace: ws, roleId: id } = scope
   const blocks = { bodily: dailyState.block(now) }
+  try {
+    const warmth = selfMod.chatMoodBlock(ws)
+    if (warmth) blocks.moodWarmth = warmth
+  } catch { }
+  let careAllowed = false
   // These live singletons belong to the active workspace. An inactive Session
   // can read its persisted life, but must not inherit another role's live state.
   if (scope.active && nudgeRec && nudgeRec.workspace === ws) {
@@ -356,21 +361,31 @@ function lifeBlocksNow (roleId, userText) {
     if (scope.active && typeof getRoleAway === 'function') {
       const ln = require('./lifeNarrative')
       const ra = getRoleAway()
+      const userSleepActive = typeof sleepQuietNow === 'function' ? sleepQuietNow() : true
       const proj = ln.project({
         roleId: id,
         now,
         roleAwayStatus: ra.status(),
         resumeEvent: ra.resumeEvent(id),
         plan: ra.planNow(id),
-        userSleepActive: typeof sleepQuietNow === 'function' ? sleepQuietNow() : false,
+        userSleepActive,
         userSpokeText: userText,
         dailyPhase: dailyState.phase(now)
       })
       const lb = ln.lifeBlock(proj)
       if (lb) blocks.lifeNarrative = lb
       if (proj.suppressDeskActivity) delete blocks.desktopActivity
+      careAllowed = !userSleepActive && proj.stage !== 'away'
     }
   } catch { }
+  // Only the active role has known sleep/away gates. Existing user-event
+  // records are the source of truth; this projection never writes a ledger.
+  if (careAllowed && Number(context.prevUserAt) > 0 && now - Number(context.prevUserAt) >= 8 * 3600 * 1000) {
+    try {
+      const care = require('./crossDayCare').block({ events: userEvents.load(ws).events, prevUserAt: context.prevUserAt, now })
+      if (care) blocks.crossDayCare = care
+    } catch { }
+  }
   try {
     Object.assign(blocks, require('./continuityContext').select({ workspace: ws, roleId: id, query: userText, spaceDir: dpSpaceDir(ws), now }))
   } catch { }

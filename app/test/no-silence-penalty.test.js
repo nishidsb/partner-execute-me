@@ -219,8 +219,8 @@ test('0.81.0 提示词：沉默不再生成失落/收着的话（旧状态迁移
 test('0.81.0 出口一致：主动台词与嘀咕两个出口都按静默窗口直判（不是只拦一个）', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/main/companion/index.js'), 'utf8')
   // 两个出口各一处 + 0.83.0 候选裁决的注入一处（注入的是同一个函数，不是第二套规则）
-  // + 0.92.x 表达候选台账（local-ready）一处 —— 共 4 处，全部走同一个 inner.hushAllows
-  assert.equal((src.match(/inner\.hushAllows\(/g) || []).length, 4, 'sayProactive + sayNarration + 候选裁决注入 + 台账出口')
+  // 当前候选台账复用候选裁决/实际出口，三处均调用同一个 inner.hushAllows。
+  assert.equal((src.match(/inner\.hushAllows\(/g) || []).length, 3, 'sayProactive + sayNarration + 候选裁决注入')
   assert.ok(src.includes('if (!inner.hushAllows(kind))'), 'sayProactive 直判')
   assert.ok(src.includes("if (!inner.hushAllows('narration'))"), 'sayNarration 直判')
   // 功能性的话照出：豁免名单里必须有闹钟与陪学

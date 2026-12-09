@@ -150,9 +150,9 @@ function takeSelfLedger (roleId) {
   if (!selfLedgerFn) return null
   try { return selfLedgerFn(roleId) || null } catch { return null }
 }
-function takeLifeBlocks (roleId, userText) {
+function takeLifeBlocks (roleId, userText, context) {
   if (!lifeBlocksFn) return null
-  try { return lifeBlocksFn(roleId, userText) || null } catch { return null }
+  try { return lifeBlocksFn(roleId, userText, context) || null } catch { return null }
 }
 
 /**
@@ -451,6 +451,8 @@ export class Session {
       if (life.userPresence) pushDynamic(life.userPresence)
       if (life.justsaid) pushDynamic(String(life.justsaid))
       if (life.touchFacts) pushDynamic(String(life.touchFacts))
+      if (life.moodWarmth) pushDynamic(String(life.moodWarmth))
+      if (life.crossDayCare) pushDynamic(String(life.crossDayCare))
       if (life.desktopActivity) pushDynamic(String(life.desktopActivity))
       if (life.lifeNarrative) pushDynamic(String(life.lifeNarrative))
       if (life.ownActivity) pushDynamic(String(life.ownActivity))
@@ -790,7 +792,8 @@ export class Session {
     let reply = ''
     // One immutable fact snapshot for this turn's tool loop, overflow/language
     // retries and safe empty-response completion. The next send reads anew.
-    const lifeSnapshot = structuredClone(takeLifeBlocks(this.role.id, userText))
+    const prevUserAt = Number(this.history.filter(m => m.role === 'user' && !m.internal).at(-1)?.at) || 0
+    const lifeSnapshot = structuredClone(takeLifeBlocks(this.role.id, userText, { prevUserAt }))
     const turnId=randomUUID(),responses=[],requestFacts=[]
     const touchFactsSnapshot=String(lifeSnapshot?.touchFacts||'').slice(0,6000)
     let completionUsed=false,initialReason=null

@@ -146,26 +146,36 @@ function currentTouchHint () {
     ? touchReactionHint : { moodTier: 'neutral', annoyedLevel: '' }
 }
 const MOOD_FACES = [
-  { min: 40, re: /facial.*(sad|down|gloomy|tear)/i },
-  { min: 20, re: /facial.*(sweat|waver|awkward)/i }
+  { min: 40, re: /^facial_add_tear_on$|facial.*(sad|down|gloomy|tear)|^facial_eye_00[3-9]_active$/i },
+  { min: 20, re: /^facial_add_sweat_on$|facial.*(sweat|waver|awkward)/i }
 ]
 function applyMoodFace (ctx) {
-  if (!ctx || !ctx.state || faceHint == null) return
+  if (!ctx || !ctx.state) return
   if (ctx.video?.owns()) return
   if (ctx.faceTimer) return                      // 显式表情在场，不抢
   if (Date.now() - faceHintAppliedAt < 90 * 1000) return
+  const hint = currentTouchHint()
   const d = Number(faceHint) || 0
-  if (d < 20) return
+  const tiers = []
+  if (hint.annoyedLevel === 'high' || hint.annoyedLevel === 'mid') tiers.push(MOOD_FACES[1])
+  if (hint.moodTier === 'low') tiers.push(MOOD_FACES[0])
+  if (!tiers.length) { if (d < 20) return }
+  tiers.push(...MOOD_FACES.filter(tier => d >= tier.min))
   const anims = ctx.anims || []
-  for (const tier of MOOD_FACES) {
-    if (d < tier.min) continue
+  for (const tier of tiers) {
     const hit = anims.find((a) => tier.re.test(a.name))
     if (!hit) continue
     try {
-      ctx.state.setAnimation(5, hit.name, false)
-      const fd = Number(hit.duration) || 2.5
-      clearTimeout(ctx.faceTimer)
-      ctx.faceTimer = setTimeout(() => { try { ctx.state.setEmptyAnimation(5, 0.35) } catch {} }, Math.max(1500, fd * 1000 + 800))
+      const duration = Number(hit.duration)
+      const isPatch = Number.isFinite(duration) && duration === 0
+      ctx.state.setAnimation(5, hit.name, isPatch)
+      const timer = setTimeout(() => {
+        if (ctx.faceTimer !== timer) return // 迟到回调无权清掉显式表情或新动画。
+        ctx.faceTimer = null
+        if (ctx.video?.owns()) return
+        try { ctx.state.setEmptyAnimation(5, 0.35) } catch {}
+      }, isPatch ? 6000 : Math.max(1500, (duration || 2.5) * 1000 + 800))
+      ctx.faceTimer = timer
       faceHintAppliedAt = Date.now()
       console.warn('[pet-ov] 情绪表情底色 deflated=' + d + ' → ' + hit.name)
     } catch { }
