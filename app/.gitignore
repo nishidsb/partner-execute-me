@@ -99,3 +99,9 @@
 .DS_Store
 Thumbs.db
 
+
+# Public mirror exclusions
+/tools/unpack-aarpack.js
+/tools/unpack-previews.js
+/test/fixtures/writing-09840/
+/test/writing-claim-review.test.js
