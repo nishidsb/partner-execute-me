@@ -6,6 +6,8 @@ const assert = require('node:assert')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
+const vm = require('node:vm')
+const { createRequire } = require('node:module')
 
 const vp = require('../src/main/companion/voiceprint')
 
@@ -32,6 +34,90 @@ function fakeExtractor (embOf) {
     }
   }
 }
+
+function offlineEngineFixture ({ modelBytes = 0 } = {}) {
+  const filename = require.resolve('../src/main/companion/voiceprint')
+  const nativeRequire = createRequire(filename)
+  const modelPath = path.join(os.tmpdir(), 'synthetic-voiceprint', 'eres2net.onnx')
+  const files = new Map(modelBytes ? [[modelPath, Buffer.alloc(modelBytes)]] : [])
+  const writes = [], renames = [], engineLoads = []
+  let fetchCalls = 0, mkdirCalls = 0
+  const fakeFetch = async () => {
+    fetchCalls++
+    return { ok: true, arrayBuffer: async () => new ArrayBuffer(1024 * 1024 + 1) }
+  }
+  const fakeFs = {
+    existsSync: file => files.has(String(file)),
+    statSync: file => ({ size: files.get(String(file)).length }),
+    mkdirSync: () => { mkdirCalls++ },
+    writeFileSync: (file, value) => { writes.push(String(file)); files.set(String(file), value) },
+    renameSync: (from, to) => {
+      renames.push([String(from), String(to)])
+      files.set(String(to), files.get(String(from)))
+      files.delete(String(from))
+    }
+  }
+  const module = { exports: {} }
+  const context = vm.createContext({ Buffer, Float32Array, Int16Array, fetch: fakeFetch })
+  const compile = vm.runInContext('(function(require,module,exports){\n' + fs.readFileSync(filename, 'utf8') + '\n})', context, { filename })
+  compile(id => {
+    if (id === 'fs') return fakeFs
+    if (id === 'sherpa-onnx-node') return {
+      SpeakerEmbeddingExtractor: class {
+        constructor (options) { engineLoads.push(options); this.dim = 512 }
+      }
+    }
+    return nativeRequire(id)
+  }, module, module.exports)
+  module.exports.configure({ modelPath, on: true, enroll: false })
+  return {
+    vp: module.exports, modelPath, files, writes, renames, engineLoads, fetch: fakeFetch,
+    fetchCalls: () => fetchCalls, mkdirCalls: () => mkdirCalls
+  }
+}
+
+test('T4 voiceprint: 缺失/不足1MB本地模型禁止下载时零fetch、零mkdir、零part写入', async () => {
+  for (const modelBytes of [0, 1024 * 1024]) {
+    const f = offlineEngineFixture({ modelBytes })
+    const engine = await f.vp.ensureEngine(undefined, { allowDownload: false })
+    assert.equal(engine.ok, false)
+    assert.match(engine.reason, /本地.*未就绪|注册/)
+    assert.equal(f.fetchCalls(), 0)
+    assert.equal(f.mkdirCalls(), 0)
+    assert.deepEqual(f.writes, [])
+    assert.deepEqual(f.renames, [])
+    assert.deepEqual(f.engineLoads, [])
+    assert.equal(f.files.has(f.modelPath + '.part'), false)
+  }
+})
+
+test('T4 voiceprint: 已注册用户本地模型>1MB且allowDownload=false仍零网络加载引擎', async () => {
+  const f = offlineEngineFixture({ modelBytes: 1024 * 1024 + 1 })
+  assert.equal(f.vp.status().enroll, false, '三段注册结束后的老用户状态')
+  assert.equal((await f.vp.ensureEngine(f.fetch, { allowDownload: false })).ok, true)
+  assert.equal(f.engineLoads.length, 1)
+  assert.equal(f.engineLoads[0].model, f.modelPath)
+  assert.equal(f.vp.status().modelReady, true)
+  assert.equal(f.fetchCalls(), 0)
+  assert.equal(f.mkdirCalls(), 0)
+  assert.deepEqual(f.writes, [])
+  assert.equal((await f.vp.ensureEngine(undefined, { allowDownload: false })).ok, true)
+  assert.equal(f.engineLoads.length, 1, '重复ensureEngine复用已加载引擎')
+})
+
+test('T4 voiceprint: 默认/显式true保留注册下载，完整part重命名后加载引擎', async () => {
+  for (const options of [undefined, { allowDownload: true }]) {
+    const f = offlineEngineFixture()
+    const result = await f.vp.ensureEngine(f.fetch, options)
+    assert.equal(result.ok, true)
+    assert.equal(f.fetchCalls(), 1)
+    assert.deepEqual(f.writes, [f.modelPath + '.part'])
+    assert.deepEqual(f.renames, [[f.modelPath + '.part', f.modelPath]])
+    assert.equal(f.files.get(f.modelPath).length, 1024 * 1024 + 1)
+    assert.equal(f.files.has(f.modelPath + '.part'), false)
+    assert.equal(f.engineLoads.length, 1)
+  }
+})
 
 test('0.48.0 余弦相似度与判定阈值', () => {
   const a = [1, 0, 0, 2]
@@ -162,7 +248,9 @@ test('0.48.0 接线锁死：transcribe 带 PCM 验声纹、chatter/reply 两处�
   assert.ok(panel.includes('✓ 他的声音'), '面板展示声纹判定（诚实显示）')
   // 0.48.2 主进程链透传：handle 收第三参、队列 job 带 pcm、pump 喂 transcribe
   // （0.48.1 真机实锤：preload 传了、transcribe 也收，但 handle/队列两层都丢参，声纹零日志）
-  const main = fs2.readFileSync(path.join(__dirname, '../src/main/companion/index.js'), 'utf8')
+  // R1 IPC registration moved to ipcRegister; keep the same full-chain check.
+  const main = fs2.readFileSync(path.join(__dirname, '../src/main/companion/index.js'), 'utf8') + '\n' +
+    fs2.readFileSync(path.join(__dirname, '../src/main/companion/ipcRegister.js'), 'utf8')
   assert.ok(main.includes("async (_e, base64, mime, pcmB64, via)"), 'handle 透传 PCM + via')
   assert.ok(main.includes('transcribeQueued(base64, mime, pcmB64, via)'), 'handle → 队列带 PCM + via')
   assert.ok(main.includes('transcribe(job.base64, job.mime, job.pcm, job.via)'), 'pump → transcribe 带 PCM + via')

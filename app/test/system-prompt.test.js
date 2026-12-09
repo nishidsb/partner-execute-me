@@ -156,6 +156,30 @@ test('stable-prefix retains every live context source behind one unchanged polic
   }
 })
 
+test('T4: the unchanged body boundary follows agency rules once in shared Tier 0, never in host notices', async () => {
+  const { dir, sess } = await sandbox()
+  const { AGENCY_RULES } = await import(IMP('core/agency.js'))
+  const boundary = '（身体边界：你是桌前坐姿的小人，能做挥手/点头/托腮/拍手/耳语/小范围走动/趴下打盹这些动作；' +
+    '现实物理上不能触碰用户或操作现实物品，不把角色日常叙事写成已核实的用户经历、持久记忆或电脑工具结果；' +
+    '允许自然表达吃饭、休息、暂离或转向小屏幕安静一会。）'
+  const session = new sess.Session({ id: 'body-boundary', name: 'Boundary', persona: 'BODY-PERSONA', worldInfo: [] })
+  try {
+    const prompts = ['legacy', 'stable-prefix'].map(layout => session.buildSystem('你好', { bodily: 'BODY-LIVE-A' }, { layout }))
+    for (const prompt of prompts) {
+      const sections = prompt.split('\n\n')
+      assert.equal(sections.filter(text => text === boundary).length, 1)
+      assert.equal(sections[sections.indexOf(AGENCY_RULES) + 1], boundary)
+    }
+    assert.deepEqual(prompts[0].split('\n\n').sort(), prompts[1].split('\n\n').sort())
+    assert.ok(prompts[1].indexOf(boundary) < prompts[1].indexOf('BODY-LIVE-A'))
+    const digest = session._lastPromptDigest
+    assert.ok(digest.sectionDigests.some(section => section.kind === 'stable' && section.len === boundary.length))
+    session.buildSystem('换一轮', { bodily: 'BODY-LIVE-B' }, { layout: 'stable-prefix' })
+    assert.equal(session._lastPromptDigest.stablePolicyHash, digest.stablePolicyHash)
+    assert.ok(!read('main/assistant/index.js').includes('（身体边界：'), 'host no longer injects this fixed rule into notices')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('stable-prefix preserves shared core rules before language and turn variations', async () => {
   const { dir, sess } = await sandbox()
   const { FIXED_INDEX } = await import(IMP('core/budget.js'))

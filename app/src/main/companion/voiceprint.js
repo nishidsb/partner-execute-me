@@ -146,10 +146,11 @@ function deleteTemplate () {
 
 /* ---------------- 引擎（懒加载 + 模型按需下载） ---------------- */
 
-async function ensureModel (fetchFn) {
+async function ensureModel (fetchFn, { allowDownload = true } = {}) {
   try {
     if (fs.existsSync(modelPath) && fs.statSync(modelPath).size > 1024 * 1024) return { ok: true }
   } catch { }
+  if (allowDownload !== true) return { ok: false, reason: '本地声纹模型未就绪，等待显式开启声纹注册后下载' }
   const f = fetchFn || (typeof fetch === 'function' ? fetch : null)
   if (!f) return { ok: false, reason: '环境没有 fetch，无法下载声纹模型' }
   fs.mkdirSync(path.dirname(modelPath), { recursive: true })
@@ -172,13 +173,13 @@ async function ensureModel (fetchFn) {
   return { ok: false, reason: '模型下载全部失败（网络不通），声纹暂不可用' }
 }
 
-async function ensureEngine (fetchFn) {
+async function ensureEngine (fetchFn, { allowDownload = true } = {}) {
   if (extractor) return { ok: true }
   let sherpa = null
   try { sherpa = require('sherpa-onnx-node') } catch (e) {
     return { ok: false, reason: 'sherpa-onnx-node 没装上（' + (e && e.message).slice(0, 60) + '）' }
   }
-  const m = await ensureModel(fetchFn)
+  const m = await ensureModel(fetchFn, { allowDownload })
   if (!m.ok) return m
   try {
     extractor = new sherpa.SpeakerEmbeddingExtractor({ model: modelPath, numThreads: 2, debug: 0, provider: 'cpu' })

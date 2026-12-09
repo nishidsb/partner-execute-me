@@ -281,11 +281,10 @@ function create (o) {
         '也不描述你「看见/听到」的任何现实动静；想法和生活叙事可以自然表达，但别把它们写成已经核实的用户经历、持久记忆或真实电脑工具结果。'
     },
     /** 回复链用的情境块（0.92.0 PC07）：暂离中他来消息——先回应，给 ⟦back⟧ 出口 */
-    chatBlock () {
-      const base = this.block()
-      if (!base) return ''
-      const s = statusNow()
-      return base + '\n他刚刚开口了——先自然回应他这句话：可以边回应边继续待着，也可以表示这就回桌前；' +
+    chatBlock ({ includeState = true } = {}) {
+      const base = includeState ? this.block() : ''
+      if (includeState ? !base : !statusNow().active) return ''
+      return (base ? base + '\n' : '') + '他刚刚开口了——先自然回应他这句话：可以边回应边继续待着，也可以表示这就回桌前；' +
         '决定回桌前时在回复的最末尾加上 ⟦back⟧（系统会把暂离收掉），没决定就什么都不用加。'
     },
     /** 续接事件（0.92.0 PC06）：有身份、有界、可消费。

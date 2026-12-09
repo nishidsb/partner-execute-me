@@ -2774,7 +2774,7 @@ function lifeNarrativeNow (userText) {
   })
   return {
     ...proj,
-    chatNotice: ln.chatNotice(proj, { roleAwayChatBlock: ra.chatBlock() })
+    chatNotice: ln.chatNotice(proj, { roleAwayChatBlock: ra.chatBlock({ includeState: false }) })
   }
 }
 
@@ -6317,7 +6317,9 @@ function registerIpc () {
         same: c0.voiceprintSame, maybe: c0.voiceprintMaybe,
         log
       })
-      voiceprint.ensureEngine().catch(() => { })
+      if (c0.voiceprintOn !== false) {
+        voiceprint.ensureEngine(undefined, { allowDownload: c0.voiceprintEnroll === true }).catch(() => { })
+      }
     } catch (e) { log('[voiceprint] 初始化失败：' + (e && e.message)) }
     try {
       const { app } = require('electron')

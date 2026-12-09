@@ -923,12 +923,6 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     replyFormInfo = rf.classify({ text: t, voice: isVoice })
     const h = rf.hint(replyFormInfo.form)
     if (h) session.pushNotice('（' + h + '）')
-    /* 0.89.0 E2：身体边界每次随轮注入（她能做什么/不能声称做什么——能力表就
-       这一条摘要，几百字节，比生成后撤回便宜，也符合「确定性裁决优先于提示词」
-       的分层：提示词管生成，bodyCap.claimsImpossible 管出口兜底）。 */
-    session.pushNotice('（身体边界：你是桌前坐姿的小人，能做挥手/点头/托腮/拍手/耳语/小范围走动/趴下打盹这些动作；' +
-      '现实物理上不能触碰用户或操作现实物品，不把角色日常叙事写成已核实的用户经历、持久记忆或电脑工具结果；' +
-      '允许自然表达吃饭、休息、暂离或转向小屏幕安静一会。）')
     log('[chat] 回应形式: ' + replyFormInfo.form + '（' + replyFormInfo.why + '）')
   } catch { }
   /* 0.87.0 主线 D2 / 0.88.0 R4：他说的是「怎么相处」，就真的改行为——不再只写进记忆。
@@ -1033,7 +1027,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     const raBlock = (lifeProj && lifeProj.chatNotice)
       ? lifeProj.chatNotice
       : require('../companion').roleAwayChatBlock()
-    if (raBlock) session.pushNotice(raBlock)
+    if (raBlock && (!lifeProj || lifeProj.stage === 'away')) session.pushNotice(raBlock)
     if (lifeProj && (lifeProj.stage === 'returned' || lifeProj.stage === 'recalled')) {
       activeResumeId = String(lifeProj.resumeId || '')
     }

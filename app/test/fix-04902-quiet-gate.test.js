@@ -39,7 +39,10 @@ test('渲染层：接住 quiet 返回——静默留痕，不冒泡不进对话'
   const quietAt = src.indexOf('r.quiet')
   // 0.80.4 起识别结果先进 800ms 碎句聚合窗（pendingVoice），真正发起对话在窗到期后
   const aggAt = src.indexOf('pendingVoice.parts.push(verdict.text || r.text)')
-  const voiceSendAt = src.indexOf('petChatSend(all, true)')
+  // T2 moved the IPC call into sendPetVoice so silent/stale/rejected turns release generating.
+  const voiceSendAt = src.indexOf('sendPetVoice(all)')
+  const helper = src.slice(src.indexOf('function sendPetVoice (text)'), src.indexOf('function isCanvasFlippedX'))
+  assert.ok(helper.includes('window.aura.petChatSend(text, true)'), '聚合后的语音仍带 voice 标记进入原 IPC')
   assert.ok(quietAt > 0 && aggAt > quietAt, 'quiet 分支在聚合/发起对话之前（安静段根本不发起对话）')
   assert.ok(voiceSendAt > aggAt, '真正发起对话在聚合窗之后: ' + voiceSendAt)
 })

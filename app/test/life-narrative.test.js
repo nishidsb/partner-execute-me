@@ -6,6 +6,11 @@ const roleAway = require('../src/main/companion/roleAway')
 const lifeNarrative = require('../src/main/companion/lifeNarrative')
 const bodyCap = require('../src/main/companion/bodyCap')
 const dailyState = require('../src/main/companion/daily-state')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const os = require('node:os')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 
 test('E1-1: 说「等会儿吃饭」尚未进入暂离 → 记录 plan，不误报吃完也不强制立刻离开', () => {
   let now = 1_700_000_000_000
@@ -196,4 +201,106 @@ test('E1-6: 切角 A → B → A → 不串角色、不重复回返、不把旧�
   assert.equal(ra.planNow('role-a'), null)
   assert.equal(ra.active(), false)
   assert.equal(ra.resumeEvent('role-a'), null)
+})
+
+test('T4: default away chatBlock retains its full contract; a projected state needs only the reply/back outlet', () => {
+  const now = 1_700_000_000_000
+  const ra = roleAway.create({ now: () => now, log: () => {} })
+  assert.equal(ra.chatBlock(), '')
+  assert.equal(ra.chatBlock({ includeState: false }), '')
+  ra.tryBegin({ ok: true, kind: 'meal', reason: '去吃晚饭', resume: '回来继续整理' }, 'ryza')
+  const base = ra.block()
+  const complete = ra.chatBlock()
+  const outlet = ra.chatBlock({ includeState: false })
+  assert.equal(complete, base + '\n' + outlet, 'the legacy default still includes the exact base and outlet')
+  assert.match(complete, /看不到/)
+  assert.match(complete, /不描述你「看见\/听到」的任何现实动静/)
+  assert.match(outlet, /他刚刚开口了——先自然回应/)
+  assert.match(outlet, /⟦back⟧/)
+  assert.doesNotMatch(outlet, /你此刻的状态|屏幕上开着什么|暂时离开桌前去吃东西了/)
+
+  const proj = lifeNarrative.project({ roleId: 'ryza', now, roleAwayStatus: ra.status() })
+  const state = lifeNarrative.lifeBlock(proj)
+  const replyOutlet = lifeNarrative.chatNotice(proj, { roleAwayChatBlock: outlet })
+  const joined = state + '\n' + replyOutlet
+  assert.equal(replyOutlet, outlet)
+  assert.equal(joined.split('【当前生活状态：暂离中】').length - 1, 1)
+  assert.equal(joined.split('他刚刚开口了').length - 1, 1)
+  assert.equal(joined.split('⟦back⟧').length - 1, 1)
+  assert.match(state, /看不到屏幕/)
+  assert.match(state, /不评论屏幕上开着什么、他在打什么字、桌面上有什么/)
+  assert.match(state, /不描述你「看见\/听到」的现实动静/)
+  assert.match(state, /生活叙事.*已核实的用户经历、持久记忆或真实电脑工具结果/)
+  assert.match(state, /也可以完全沉默/)
+  assert.equal(lifeNarrative.chatNotice(proj), state, 'no reply outlet retains the state-only fallback')
+})
+
+test('T4: host notices repeat neither plans nor returns, retain a single away outlet and the legacy fallback', () => {
+  const source = fs.readFileSync(require.resolve('../src/main/assistant/index.js'), 'utf8')
+  const start = source.indexOf("  let activeResumeId = ''")
+  const end = source.indexOf('  /* 0.86.0 A2', start)
+  assert.ok(start >= 0 && end > start)
+  function notices (lifeProj) {
+    const pushed = []
+    let fallbackCalls = 0
+    const ctx = vm.createContext({ lifeProj, session: { pushNotice: text => pushed.push(text) },
+      require: name => { assert.equal(name, '../companion'); return { roleAwayChatBlock: () => { fallbackCalls++; return 'LEGACY-AWAY' } } } })
+    vm.runInContext(source.slice(start, end) + '\nglobalThis.resume = activeResumeId', ctx)
+    return { pushed, fallbackCalls, resume: ctx.resume }
+  }
+  for (const stage of ['planned', 'returned', 'recalled', 'present']) {
+    const r = notices({ stage, chatNotice: 'ALREADY-IN-LIFE', resumeId: 'resume-id' })
+    assert.deepEqual(r.pushed, [], stage)
+    assert.equal(r.resume, ['returned', 'recalled'].includes(stage) ? 'resume-id' : '')
+  }
+  assert.deepEqual(notices({ stage: 'away', chatNotice: 'REPLY-OUTLET' }).pushed, ['REPLY-OUTLET'])
+  const legacy = notices(null)
+  assert.deepEqual(legacy.pushed, ['LEGACY-AWAY'])
+  assert.equal(legacy.fallbackCalls, 1)
+})
+
+test('T4: production projection and host → Session include away state and response outlet once in both prompt layouts', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-life-dedup-'))
+  const now = 1_700_000_000_000
+  const ra = roleAway.create({ now: () => now, log: () => {} })
+  ra.tryBegin({ ok: true, kind: 'rest', reason: '歇一会儿', resume: '回来继续整理' }, 'ryza')
+  const companion = fs.readFileSync(require.resolve('../src/main/companion/index.js'), 'utf8')
+  const projectionStart = companion.indexOf('function lifeNarrativeNow (')
+  const projectionEnd = companion.indexOf('\nfunction getChatter', projectionStart)
+  const host = fs.readFileSync(require.resolve('../src/main/assistant/index.js'), 'utf8')
+  const noticeStart = host.indexOf("  let activeResumeId = ''")
+  const noticeEnd = host.indexOf('  /* 0.86.0 A2', noticeStart)
+  const imp = name => import(pathToFileURL(path.join(__dirname, '../src/assistant/core', name)))
+  try {
+    const cfg = await imp('config.js')
+    cfg.initDataDir(root)
+    cfg.getConfig().provider = { type: 'mock', model: 'synthetic' }
+    const { Session } = await imp('core/session.js')
+    class FixedDate extends Date { static now () { return now } }
+    const projectionCtx = vm.createContext({
+      Date: FixedDate, getRoleAway: () => ra, curRoleId: () => 'ryza', sleepQuietNow: () => false, dailyState,
+      require: name => { assert.equal(name, './lifeNarrative'); return lifeNarrative }
+    })
+    vm.runInContext(companion.slice(projectionStart, projectionEnd) + '\nglobalThis.projectLife = lifeNarrativeNow', projectionCtx)
+    const proj = projectionCtx.projectLife('你在忙什么？')
+    assert.equal(proj.stage, 'away')
+    assert.equal(proj.chatNotice, ra.chatBlock({ includeState: false }))
+    assert.doesNotMatch(proj.chatNotice, /【你此刻的状态|看不到/)
+    const state = lifeNarrative.lifeBlock(proj)
+    const systems = []
+    for (const layout of ['legacy', 'stable-prefix']) {
+      const session = new Session({ id: 'ryza', name: 'Synthetic', persona: 'fixture', worldInfo: [] })
+      const ctx = vm.createContext({ lifeProj: proj, session,
+        require: () => { throw Error('production projection should avoid the legacy fallback') } })
+      vm.runInContext(host.slice(noticeStart, noticeEnd), ctx)
+      const system = session.buildSystem('你在忙什么？', { lifeNarrative: state }, { layout })
+      assert.equal(system.split('【当前生活状态：暂离中】').length - 1, 1, layout + ' state')
+      assert.equal(system.split('他刚刚开口了').length - 1, 1, layout + ' reply outlet')
+      assert.equal(system.split('⟦back⟧').length - 1, 1, layout + ' back marker')
+      assert.doesNotMatch(system, /【你此刻的状态（系统核实的角色叙事/)
+      assert.match(system, /看不到屏幕.*不描述你「看见\/听到」的现实动静/)
+      systems.push(system)
+    }
+    assert.deepEqual(systems[0].split('\n\n').sort(), systems[1].split('\n\n').sort())
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })

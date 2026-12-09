@@ -561,6 +561,10 @@ export class Session {
     // 0.98.1 行动本人感（主人「她不像本人，像程序执行完反馈再说话」）：每轮常驻，~250 字符。
     // 放在动作段之后、系统工具段之前——讲的是「怎么对待工具」，离工具区最近。
     parts.push(AGENCY_RULES)
+    // T4：固定身体边界由两种布局共用 Tier 0，避免每轮落入动态 notices。
+    parts.push('（身体边界：你是桌前坐姿的小人，能做挥手/点头/托腮/拍手/耳语/小范围走动/趴下打盹这些动作；' +
+      '现实物理上不能触碰用户或操作现实物品，不把角色日常叙事写成已核实的用户经历、持久记忆或电脑工具结果；' +
+      '允许自然表达吃饭、休息、暂离或转向小屏幕安静一会。）')
     // 0.98.1 她「亲手做过的事」账本：自主活动/系统代做行为的入账（有内容才占上下文）
     const selfLedgerBlock = buildSelfLedgerBlock(takeSelfLedger(this.role.id) || [])
     if (selfLedgerBlock) pushDynamic(selfLedgerBlock)

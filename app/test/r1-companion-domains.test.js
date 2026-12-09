@@ -212,7 +212,7 @@ test('R1-4: ipcRegister 幂等防重复注册、支持清理注销、preload 通
   assert.equal(handles.has('watch:status'), true)
 })
 
-test('R1-boot: companion/index.js 顶层加载无 TDZ，且重复 registerIpc 不重复注册', () => {
+test('R1-boot: companion/index.js 顶层加载无 TDZ，重复 registerIpc 幂等且零网络请求', async () => {
   const fs = require('node:fs')
   const os = require('node:os')
   const path = require('node:path')
@@ -220,10 +220,24 @@ test('R1-boot: companion/index.js 顶层加载无 TDZ，且重复 registerIpc �
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-r1-boot-'))
   const compPath = require.resolve('../src/main/companion')
   const orig = Module._load
+  const originalFetch = globalThis.fetch
+  const originalTimeout = globalThis.setTimeout
+  const originalInterval = globalThis.setInterval
+  const cachedModules = new Map(Object.entries(require.cache))
+  const timers = new Set()
+  const intervals = new Set()
+  let fetchCalls = 0
+  let netFetchCalls = 0
+  let localProbeCalls = 0
   const handles = new Map()
   const noop = () => { }
-  delete require.cache[compPath]
-  Module._load = function (req, parent, isMain) {
+  const isolatedLoad = function (req, parent, isMain) {
+    // Local model discovery is a separate boot concern. Keep that explicit
+    // dependency offline while both network transports remain counted guards
+    // around the real voiceprint initialization and all remaining boot work.
+    if (req === './localLlm' && parent && parent.filename === compPath) {
+      return { configure: noop, pick: () => null, probe: async () => { localProbeCalls++; return false } }
+    }
     if (req === 'electron') {
       return {
         app: { getPath: () => dir, getAppPath: () => process.cwd(), getVersion: () => '0.0.0-test', relaunch: noop, exit: noop, on: noop },
@@ -237,7 +251,7 @@ test('R1-boot: companion/index.js 顶层加载无 TDZ，且重复 registerIpc �
         dialog: {},
         screen: { getAllDisplays: () => [{}], getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 }, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) },
         powerMonitor: { getSystemIdleState: () => 'active' },
-        net: { fetch: async () => ({ ok: false }) },
+        net: { fetch: async () => { netFetchCalls++; throw new Error('unexpected synthetic Electron network request') } },
         session: { fromPartition: () => ({ setProxy: async () => { } }) },
         clipboard: { readText: () => '' }
       }
@@ -246,6 +260,16 @@ test('R1-boot: companion/index.js 顶层加载无 TDZ，且重复 registerIpc �
   }
   let comp = null
   try {
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
+      version: 6,
+      global: { companion: { localLlmOn: false, voiceprintOn: true, voiceprintEnroll: false } },
+      displays: {}
+    }))
+    globalThis.fetch = async () => { fetchCalls++; throw new Error('unexpected synthetic global network request') }
+    globalThis.setTimeout = (...args) => { const timer = originalTimeout(...args); timers.add(timer); return timer }
+    globalThis.setInterval = (...args) => { const timer = originalInterval(...args); intervals.add(timer); return timer }
+    delete require.cache[compPath]
+    Module._load = isolatedLoad
     comp = require(compPath)
     assert.ok(typeof comp.registerIpc === 'function')
     assert.equal(comp.registerIpc(), true)
@@ -254,11 +278,72 @@ test('R1-boot: companion/index.js 顶层加载无 TDZ，且重复 registerIpc �
     const firstCount = handles.size
     assert.equal(comp.registerIpc(), false)
     assert.equal(handles.size, firstCount)
+    await new Promise(setImmediate)
+    assert.equal(localProbeCalls, 1, '本地模型发现依赖显式stub且只初始化一次')
+    assert.equal(fetchCalls, 0, '缺声纹模型且未开启注册时不得经 globalThis.fetch 下载')
+    assert.equal(netFetchCalls, 0, '隔离本地发现依赖后启动不得经 Electron net.fetch 发请求')
   } finally {
     try { comp && comp.stop() } catch { }
     Module._load = orig
-    delete require.cache[compPath]
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalTimeout
+    globalThis.setInterval = originalInterval
+    for (const timer of timers) clearTimeout(timer)
+    for (const timer of intervals) clearInterval(timer)
+    for (const key of Object.keys(require.cache)) {
+      if (!cachedModules.has(key)) delete require.cache[key]
+    }
+    for (const [key, value] of cachedModules) require.cache[key] = value
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('T4: 真实启动声纹块按开关与注册意图传递 allowDownload，不把已有注册当下载授权', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const vm = require('node:vm')
+  const source = fs.readFileSync(path.join(__dirname, '../src/main/companion/index.js'), 'utf8')
+  const start = source.indexOf("    try {\n      const { app } = require('electron')\n      const vpDir")
+  const endMarker = "    } catch (e) { log('[voiceprint] 初始化失败：' + (e && e.message)) }"
+  const end = source.indexOf(endMarker, start)
+  assert.ok(start >= 0 && end > start, '必须执行 registerIpc 内完整声纹初始化生产块')
+  const block = source.slice(start, end + endMarker.length)
+  for (const config of [
+    { voiceprintOn: false, voiceprintEnroll: false },
+    { voiceprintOn: false, voiceprintEnroll: true },
+    { voiceprintOn: true, voiceprintEnroll: false },
+    { voiceprintOn: true, voiceprintEnroll: true },
+    {}
+  ]) {
+    const calls = [], configured = [], errors = []
+    const context = vm.createContext({
+      path,
+      cfg: () => config,
+      require: name => {
+        assert.equal(name, 'electron')
+        return { app: { getPath: kind => { assert.equal(kind, 'userData'); return path.resolve('synthetic-voiceprint-root') } } }
+      },
+      vad: { configure: () => {} },
+      voiceprint: {
+        configure: options => configured.push(options),
+        ensureEngine: (...args) => { calls.push(args); return Promise.resolve({ ok: false, reason: 'synthetic engine' }) }
+      },
+      log: message => errors.push(message)
+    })
+    vm.runInContext(block, context)
+    await new Promise(setImmediate)
+    assert.deepEqual(errors, [], '测试不能被生产 try/catch 静默绕过')
+    assert.equal(configured.length, 1)
+    assert.equal(configured[0].on, config.voiceprintOn !== false)
+    assert.equal(configured[0].enroll, config.voiceprintEnroll === true)
+    assert.equal(configured[0].modelPath, path.join(path.resolve('synthetic-voiceprint-root'), 'voiceprint', 'eres2net.onnx'))
+    if (config.voiceprintOn === false) assert.equal(calls.length, 0, '关闭声纹时不启动引擎，即使注册标志残留')
+    else {
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0][0], undefined)
+      assert.equal(calls[0][1]?.allowDownload, config.voiceprintEnroll === true,
+        '启动本地加载始终允许，只有显式注册才授权缺模型下载')
+    }
   }
 })
 
