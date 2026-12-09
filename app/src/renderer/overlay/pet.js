@@ -1576,7 +1576,11 @@ function playSpineAction (names) {
       clearTimeout(ctx.faceTimer)
       const fa = spineAnimByName(face[0])
       const fd = Number(fa && fa.duration) || 1.2
-      ctx.faceTimer = setTimeout(() => { try { ctx.state.setEmptyAnimation(5, 0.25) } catch {} }, isFx ? 6000 : Math.max(600, fd * 1000))
+      const timer = setTimeout(() => {
+        try { ctx.state.setEmptyAnimation(5, 0.25) } catch {}
+        finally { if (ctx.faceTimer === timer) ctx.faceTimer = null }
+      }, isFx ? 6000 : Math.max(600, fd * 1000))
+      ctx.faceTimer = timer
     }
     if (oneshot.length) {
       ctx.state.setAnimation(0, oneshot[0], false)
