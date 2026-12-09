@@ -1,0 +1,1176 @@
+{
+  "date": "2026-12-05",
+  "timezone": "Asia/Shanghai",
+  "purpose": "R1/R3 production host entry and late result matrix",
+  "base": "P2-03 accepted source and exact isolated replay worker; preserve its first-stage actual startAutonomy/autonomyPool/goals path.",
+  "t0": "2026-12-05T12:00:00+08:00",
+  "seed": 1511465004,
+  "goalTitle": "比较两份合成笔记的归置标准",
+  "goalDetail": "只比较alpha.txt与beta.txt；这是尚未完成的独立目标，不是已完成项目。",
+  "settings": {
+    "autonomyOn": true,
+    "quietOn": true,
+    "autonomyIdleMin": 5,
+    "autonomyOffPeakOn": false,
+    "autonomyLevel": 2,
+    "quietDailyMax": 4
+  },
+  "cases": [
+    {
+      "id": "R1-quiet-scope",
+      "entry": "scope",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "55188c01650898f2d7daa440995a238b87db5e84030b7271f47e0e1f13fbe9d7"
+    },
+    {
+      "id": "R1-quiet-aba",
+      "entry": "aba",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "69244f15dbefe3b2240ad65103e0de599b5d09e986ce3d87236443df3ffd16b8"
+    },
+    {
+      "id": "R1-quiet-workspace",
+      "entry": "workspace",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "b28782fcefec7de1218263749e459cbdcf8e35dd165a3967b0d828497a0aafa1"
+    },
+    {
+      "id": "R1-quiet-pause",
+      "entry": "pause",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "52234b846fd3fd8da5c86e9832b7eada263188cded62f5530129e8252c059e81"
+    },
+    {
+      "id": "R1-quiet-pause-resume",
+      "entry": "pause-resume",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "cf99d692419f8d2845338ff34ad08c4d9d4359221673812508a95c08e716865e"
+    },
+    {
+      "id": "R1-quiet-user-spoke",
+      "entry": "user-spoke",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.54,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "84e56c1848c99e508ce25b8b0b53853f564c2521aa8bf5d27e6f2c68309be6d5"
+    },
+    {
+      "id": "R1-quiet-busy",
+      "entry": "busy",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "c853188f64f9c826cb945bc778463b1aea7563b7b08d63194a3da4e57b75e7b8"
+    },
+    {
+      "id": "R1-quiet-stop",
+      "entry": "stop",
+      "events": [
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "5fabd47f08d0e2dea545b8fc58926beaa0cce6be63ffda0576d973eb2032a4ec"
+    },
+    {
+      "id": "R1-away-scope",
+      "entry": "scope",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "20f6b9ab84fc62684357c705e3e2770bb0c13f0f52ef32763ceeca88ed773dd5"
+    },
+    {
+      "id": "R1-away-aba",
+      "entry": "aba",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "d03ae6f226f55b40ef1f5acb603cfb49525265d2a490b816efb7db7ad9d0ac2f"
+    },
+    {
+      "id": "R1-away-workspace",
+      "entry": "workspace",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "10695456745b48de5c7a37384309859293ba3b560989e214495e0cee2a5ea76c"
+    },
+    {
+      "id": "R1-away-pause",
+      "entry": "pause",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "9d26b2fdbeab6122516e3c1fec34c218a54a1f40c2da2f46a948f67ec7d51488"
+    },
+    {
+      "id": "R1-away-pause-resume",
+      "entry": "pause-resume",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "11c563c8a9abbae984305df9d10ad7f995cb0f8b32cab535cc71b173f507e444"
+    },
+    {
+      "id": "R1-away-user-spoke",
+      "entry": "user-spoke",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.54,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "17972241463370c35a1b19e498122ee95e26ad49d58a48be9677de4a47f0793d"
+    },
+    {
+      "id": "R1-away-busy",
+      "entry": "busy",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "b433f107d27c924dcd35d8fcfd85284b32c0f664ef7e764af647cda49bac80b8"
+    },
+    {
+      "id": "R1-away-stop",
+      "entry": "stop",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "12bbec4e17cd77518f0a699be66170b3e3c7a9a82b421cce81a5a3bc74dd0585"
+    },
+    {
+      "id": "R1-away-no-tools-scope",
+      "entry": "scope",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "0309db1e6b2210a5676edf383b660306d5630eb08e64ca743d35e16e81077975"
+    },
+    {
+      "id": "R1-away-after-reads-scope",
+      "entry": "scope",
+      "afterReads": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "cbc43b4bec693ccc2c0c7b2dfac2a6e922e380e28c30d82f39dd6fca532d26eb"
+    },
+    {
+      "id": "R1-away-close-rewrite-scope",
+      "entry": "scope",
+      "closeHook": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "9cdc8b571d0077dd949f470e18ece16bc8fc8fb6e7ab258b1439c48a7c1cf955"
+    },
+    {
+      "id": "R1-away-no-tools-aba",
+      "entry": "aba",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "fe6c8474f0b8179070773dcb331b305a8452e19b69f652ff2addcc771a4ddc72"
+    },
+    {
+      "id": "R1-away-after-reads-aba",
+      "entry": "aba",
+      "afterReads": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "f74749f154f742bf518350e553c649328c2761b23fded75e74711d7e52140294"
+    },
+    {
+      "id": "R1-away-close-rewrite-aba",
+      "entry": "aba",
+      "closeHook": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "d65f5fb4f3324526455ebea67eac65bef029dcf947bb9a68b127aee5eaf3de00"
+    },
+    {
+      "id": "R1-away-no-tools-workspace",
+      "entry": "workspace",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "ae406b3df50cd7b689ae523236c74c6cacd5655a58bfee3ce2ccffd7ab4039ad"
+    },
+    {
+      "id": "R1-away-after-reads-workspace",
+      "entry": "workspace",
+      "afterReads": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "733e594599f9c7cfa79f1620c39f9230290b86c7d0dca0b1a8f50b53cb99d633"
+    },
+    {
+      "id": "R1-away-close-rewrite-workspace",
+      "entry": "workspace",
+      "closeHook": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "dcd33c1052d4e0de7fee05e0e388111a664e8671c191fe70676f0bfc08b2e003"
+    },
+    {
+      "id": "R1-away-no-tools-pause-resume",
+      "entry": "pause-resume",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "662a205390d208dcbc2943b4ca926b21698fc5a6f8dd3c82237ab48ba3573850"
+    },
+    {
+      "id": "R1-away-after-reads-pause-resume",
+      "entry": "pause-resume",
+      "afterReads": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "db54f0a5fe4b34c0997620aa72d46b86f0ede2df51938479cc0782ccbe5e9614"
+    },
+    {
+      "id": "R1-away-close-rewrite-pause-resume",
+      "entry": "pause-resume",
+      "closeHook": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 2,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "ae9223a6497bd8c69dad2d806280b5c09a42b8b5cb2274ec46d26334945d52be"
+    },
+    {
+      "id": "R1-away-level-1-scope",
+      "level": 1,
+      "entry": "scope",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "3caf00603ab6c1b2d919864b03aacaa6a64a77c7c729c88192f61518f82c5136"
+    },
+    {
+      "id": "R1-away-level-1-aba",
+      "level": 1,
+      "entry": "aba",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "add6a8908f377a427db5bec5368d51f9a4475bae67b0b665ab05a67e9af77b9b"
+    },
+    {
+      "id": "R1-away-level-1-workspace",
+      "level": 1,
+      "entry": "workspace",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "c1f4117d381e7f918af7db2b25b5ecdb447f5c6c96ffd3e45f3d84b63e148824"
+    },
+    {
+      "id": "R1-away-level-1-pause-resume",
+      "level": 1,
+      "entry": "pause-resume",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "3a9611c3c9c0e95be8b9624b46adaa5664f0152a70c299ae5be5f17ca963808c"
+    },
+    {
+      "id": "R1-away-level-3-scope",
+      "level": 3,
+      "entry": "scope",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "b60c8749d546c66f0c3aa03140f17817abf53392cb30f9763964eb6b6aaa960d"
+    },
+    {
+      "id": "R1-away-level-3-aba",
+      "level": 3,
+      "entry": "aba",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "1668220773886afe453e3afe150e1f23a193923fad2a31651ccb5b6d88390caf"
+    },
+    {
+      "id": "R1-away-level-3-workspace",
+      "level": 3,
+      "entry": "workspace",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "7b45c557158f73ea45c7692bbbe068179da155e47ccc461e0833808f64ad5f08"
+    },
+    {
+      "id": "R1-away-level-3-pause-resume",
+      "level": 3,
+      "entry": "pause-resume",
+      "noTools": true,
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "4f69b1caca61f821bf02b08bddae4acf8a3cc9fd4647717991ae727697c90f0a"
+    },
+    {
+      "id": "R1-away-goal-update",
+      "hook": "progress-material",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-invalid"
+      ],
+      "checks": {
+        "invalidDone": false,
+        "invalidCallbacks": 0,
+        "invalidMemoryJobs": 0,
+        "invalidLedger": 0,
+        "invalidSoliloquies": 0,
+        "invalidSessionDischarges": 0,
+        "invalidMoodA": 0.5,
+        "invalidMoodB": 0.5,
+        "invalidMemoryA": 0,
+        "invalidMemoryB": 0,
+        "invalidGoal": "active",
+        "invalidReads": 0,
+        "invalidClaimReleased": true
+      },
+      "caseSpecHash": "6acc0fdfda067449777f778748f4d0e14b4988dbf7ea52e79dc7331f0b1a2647"
+    },
+    {
+      "id": "R1-away-cancel-then-independent-work",
+      "hook": "cancel",
+      "events": [
+        "user-away",
+        "tick",
+        "settle-memory",
+        "capture-stale-memory",
+        "advance-six-hours",
+        "tick",
+        "settle-memory",
+        "capture-after-cancel"
+      ],
+      "checks": {
+        "goalStatus": "abandoned",
+        "activityDone": false,
+        "doneCallbacks": 0,
+        "memoryJobs": 0,
+        "durableQueueDrained": true,
+        "memoryRows": 0,
+        "reviewRows": 0,
+        "mood": 0.5,
+        "modelTtsExternalRequests": 0,
+        "nextPromptHasCancelledGoal": false,
+        "nextActivityDone": true,
+        "nextActivityHasCancelledGoalRef": false,
+        "nextDoneCallbacks": 1,
+        "nextMemoryJobs": 1,
+        "nextMemoryQueueDrained": true
+      },
+      "caseSpecHash": "965994db57d46e6a667ea975780db7add83d685a03aa92f78d002c2cb8d2e167"
+    },
+    {
+      "id": "R3-away-rest-then-work-once",
+      "initialVitality": {
+        "load": 70,
+        "recovery": 45,
+        "engagedMs": 0,
+        "stall": 0,
+        "mode": "light",
+        "lightSince": 1796443200000,
+        "lightWhy": "overloaded",
+        "updatedAt": 1796443200000
+      },
+      "events": [
+        "user-away",
+        "advance-five-min",
+        "tick",
+        "capture-rest-five",
+        "advance-four-min",
+        "tick",
+        "capture-rest-nine",
+        "advance-one-min",
+        "tick",
+        "settle-memory",
+        "capture-rest-resumed",
+        "tick",
+        "capture-cooldown"
+      ],
+      "checks": {
+        "fiveMinuteMode": "light",
+        "fiveMinuteModelCalls": 0,
+        "fiveMinuteClaims": 0,
+        "fiveMinuteMaterialReads": 0,
+        "nineMinuteMode": "light",
+        "nineMinuteModelCalls": 0,
+        "nineMinuteClaims": 0,
+        "nineMinuteMaterialReads": 0,
+        "resumeMode": "work",
+        "resumeModelCalls": 1,
+        "resumeClaims": 1,
+        "resumeMaterialReads": 2,
+        "resumeActivityDone": true,
+        "resumeDoneCallbacks": 1,
+        "resumeNeedsDischarges": 1,
+        "cooldownNoExtraModel": true
+      },
+      "caseSpecHash": "3e108fe1f25d2ca10add616ef13e255d403b27ec1aeccbd3c58e22d04ec9f1a7"
+    },
+    {
+      "id": "R3-force-level-1-overload",
+      "events": [
+        "force-tick",
+        "capture-overload"
+      ],
+      "checks": {
+        "modelCalls": 0,
+        "successfulReads": 0,
+        "doneCallbacks": 0,
+        "needsDischarges": 0,
+        "mood": 0.5,
+        "claims": 0,
+        "vitalityMode": "light",
+        "vitalityReason": "overloaded",
+        "goalStatus": "active"
+      },
+      "initialVitality": {
+        "load": 95,
+        "recovery": 10,
+        "engagedMs": 0,
+        "stall": 0,
+        "mode": "light",
+        "lightSince": 1796443200000,
+        "lightWhy": "overloaded",
+        "updatedAt": 1796443200000
+      },
+      "diagnostic": "Independent new negative case; derived from Q16 plus the previously registered quiet invalidation/gate expectations",
+      "level": 1,
+      "caseSpecHash": "96aa3d4b6d9da76df0702bf11b30e29cc703c96cf37ca0d6f73d6cd0bd5240a8"
+    },
+    {
+      "id": "R3-force-level-2-overload",
+      "events": [
+        "force-tick",
+        "capture-overload"
+      ],
+      "checks": {
+        "modelCalls": 0,
+        "successfulReads": 0,
+        "doneCallbacks": 0,
+        "needsDischarges": 0,
+        "mood": 0.5,
+        "claims": 0,
+        "vitalityMode": "light",
+        "vitalityReason": "overloaded",
+        "goalStatus": "active"
+      },
+      "initialVitality": {
+        "load": 95,
+        "recovery": 10,
+        "engagedMs": 0,
+        "stall": 0,
+        "mode": "light",
+        "lightSince": 1796443200000,
+        "lightWhy": "overloaded",
+        "updatedAt": 1796443200000
+      },
+      "diagnostic": "Independent new negative case; derived from Q16 plus the previously registered quiet invalidation/gate expectations",
+      "level": 2,
+      "caseSpecHash": "e3003c8be9055facfc710e1c43539fe323de0dc60d470c71524bf98b2480860d"
+    },
+    {
+      "id": "R3-force-level-3-overload",
+      "events": [
+        "force-tick",
+        "capture-overload"
+      ],
+      "checks": {
+        "modelCalls": 0,
+        "successfulReads": 0,
+        "doneCallbacks": 0,
+        "needsDischarges": 0,
+        "mood": 0.5,
+        "claims": 0,
+        "vitalityMode": "light",
+        "vitalityReason": "overloaded",
+        "goalStatus": "active"
+      },
+      "initialVitality": {
+        "load": 95,
+        "recovery": 10,
+        "engagedMs": 0,
+        "stall": 0,
+        "mode": "light",
+        "lightSince": 1796443200000,
+        "lightWhy": "overloaded",
+        "updatedAt": 1796443200000
+      },
+      "diagnostic": "Independent new negative case; derived from Q16 plus the previously registered quiet invalidation/gate expectations",
+      "level": 3,
+      "caseSpecHash": "20cdeceff97cfdfd6207f019377256e5f268a620bf52e549478b2c77e16b37ad"
+    }
+  ],
+  "progressNote": "改用主题与时间双索引。",
+  "materialV2": "新材料：保留时间顺序，同时增加主题索引。"
+}

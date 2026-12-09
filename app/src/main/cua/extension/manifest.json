@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Ryza Grounding Bridge",
+  "version": "1.0.0",
+  "description": "Read-only DOM observation bridge for Ryza Assistant desktop grounding (no DOM mutation, no eval, clicks happen at OS level outside the browser)",
+
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "webNavigation"
+  ],
+  "host_permissions": ["<all_urls>"],
+
+  "background": {
+    "service_worker": "background.js"
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["msg_bridge.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "ISOLATED"
+    }
+  ]
+}

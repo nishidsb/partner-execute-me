@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; pointer-events: none; }
+  /* 幽灵光点：她每次点击落下的位置 */
+  .dot {
+    position: absolute; width: 22px; height: 22px; border-radius: 50%;
+    margin: -11px 0 0 -11px;
+    background: radial-gradient(circle, rgba(255,196,120,.95) 0%, rgba(255,140,60,.55) 45%, rgba(255,120,40,0) 72%);
+    border: 2px solid rgba(255,180,90,.9);
+    animation: dotPop .35s ease-out, dotFade 2.6s ease-in .5s forwards;
+  }
+  .dot.move { width: 14px; height: 14px; margin: -7px 0 0 -7px; border-color: rgba(160,200,255,.8); background: radial-gradient(circle, rgba(160,200,255,.8) 0%, rgba(120,170,255,.35) 45%, rgba(120,170,255,0) 70%); }
+  .dot.drag { border-color: rgba(190,255,150,.95); background: radial-gradient(circle, rgba(190,255,150,.9) 0%, rgba(150,230,110,.5) 45%, rgba(150,230,110,0) 72%); }
+  .dot.key, .dot.type { border-radius: 8px; }
+  @keyframes dotPop { 0% { transform: scale(.2); opacity: .2 } 60% { transform: scale(1.25) } 100% { transform: scale(1) } }
+  @keyframes dotFade { to { opacity: 0 } }
+  /* 拖拽轨迹线 */
+  svg#trail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  svg#trail line { stroke: rgba(190,255,150,.75); stroke-width: 3; stroke-linecap: round; }
+  /* 动作徽章：她在做什么（点/拖/输入…） */
+  .badge {
+    position: absolute; max-width: 240px;
+    padding: 3px 10px; border-radius: 10px;
+    font-size: 12px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    color: #ffe9d0; background: rgba(30, 22, 14, .78);
+    border: 1px solid rgba(255,180,90,.4);
+    animation: badgeIn .25s ease-out, dotFade 2.8s ease-in .8s forwards;
+  }
+  @keyframes badgeIn { from { transform: translateY(4px); opacity: 0 } to { transform: none; opacity: 1 } }
+</style>
+</head>
+<body>
+  <svg id="trail"></svg>
+  <script>
+    /* CUA 幽灵指针渲染层：主进程是唯一说话来源，这里只画。
+       生命极短（2.6s 自灭），上限 40 个节点防堆积；无状态、无输入、零控制权。 */
+    const MAX = 40
+    const body = document.body
+    const trail = document.getElementById('trail')
+    let last = null   // 最近一次落点（key/type 没有坐标，徽章钉在最后一次动作旁）
+
+    function prune () {
+      while (body.querySelectorAll('.dot,.badge').length > MAX) {
+        const old = body.querySelector('.dot,.badge')
+        if (old) old.remove()
+        const l = trail.querySelector('line')
+        if (l) l.remove()
+      }
+    }
+
+    window.gh.onAction((a) => {
+      try {
+        prune()
+        const x = Number(a.x), y = Number(a.y)
+        const kind = a.kind || ''
+        // 徽章：有 label 或 key/type 类动作才画；位置优先本动作落点，退回上次落点
+        const bx = x != null ? x : (last && last.x), by = y != null ? y : (last && last.y)
+        if ((a.label || kind === 'key' || kind === 'type') && bx != null) {
+          const b = document.createElement('div')
+          b.className = 'badge'
+          b.style.left = (bx + 18) + 'px'
+          b.style.top = (by - 30) + 'px'
+          b.textContent = a.label || (kind === 'key' ? '按键' : '输入中')
+          body.appendChild(b)
+        }
+        // 拖拽轨迹线
+        if (kind === 'drag' && x != null && a.x2 != null) {
+          const l = document.createElementNS('http://www.w3.org/2000/svg', 'line')
+          l.setAttribute('x1', x); l.setAttribute('y1', y)
+          l.setAttribute('x2', Number(a.x2)); l.setAttribute('y2', Number(a.y2))
+          trail.appendChild(l)
+          setTimeout(() => { try { l.remove() } catch {} }, 2600)
+        }
+        // 光点
+        if (x != null) {
+          const d = document.createElement('div')
+          d.className = 'dot ' + kind
+          d.style.left = x + 'px'
+          d.style.top = y + 'px'
+          body.appendChild(d)
+          setTimeout(() => { try { d.remove() } catch {} }, 3200)
+          last = { x, y }
+        }
+      } catch { /* 渲染层任何异常都不外溢 */ }
+    })
+  </script>
+</body>
+</html>

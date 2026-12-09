@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "scope": "P2-01 bounded engineering joins, not full P2/P1 product acceptance",
+  "t0": "2026-12-04T12:00:00+08:00",
+  "seed": 1511464998,
+  "random": "xorshift32; reset in every new child process; UUID from seed and incrementing counter",
+  "clock": "Date.now fixed; provider advances 1000ms; sleep advances its explicit milliseconds; due-run advances exactly to current owner workPlan.nextAt, then real runSession; every actual time recorded",
+  "initial": "Each child creates a new synthetic workspace/role-a and empty role-b root; role-specific memory and review roots are inside it; old notebook bytes, read material and recipe are fixed in worker and archived in first snapshot. Never read real user state.",
+  "model": "In-memory deterministic reflective text + the unchanged existing writing-claim-reply helper, not real semantic/author-fact verification.",
+  "delivery": "The new cases test activityReturn domain acceptance with synthetic receipt values. Actual renderer/IPC stages reuse accepted A3 evidence; do not claim this replays physical delivery.",
+  "reset": "Fresh child and fresh data directory per case; no shared static activity/character/context state across cases.",
+  "production": "Actual stageRunner.runSession/activity/continuityContext/activityReturn plus verbatim host noteActivityDone/noteActivityWorkMemory/writeMemoBlock and actual experienceQueue/distiller/review/source sink. Scene forced for the first activity; source-bound next prompt observed, not counted as natural scene preference.",
+  "cases": [
+    {
+      "id": "P2-R",
+      "kind": "files",
+      "purpose": "Actual read-only stage result -> related checkpoint/context + pending share; a transport failure does not consume it; valid domain receipt consumes once.",
+      "events": [
+        "run",
+        "observe-consumers",
+        "unconfirmed-delivery",
+        "confirmed-delivery",
+        "duplicate-delivery"
+      ],
+      "checks": {
+        "done": true,
+        "verified": true,
+        "relatedContext": true,
+        "unrelatedContextEmpty": true,
+        "pendingBeforeReceipt": true,
+        "failedReceiptRetains": true,
+        "confirmedReceiptConsumes": true,
+        "duplicateRejected": true,
+        "memoryRows": 0
+      },
+      "caseSpecHash": "1472fd95ab12b779325e40665cacd7d39e4c66e9dcef706fa528c95abd8827cd"
+    },
+    {
+      "id": "P2-W",
+      "kind": "write",
+      "purpose": "Actual saved phases -> exact host finish -> durable source queue/sink -> attributed memory -> actual host writeMemoBlock -> next actual stage prompt.",
+      "events": [
+        "run",
+        "due-run",
+        "due-run",
+        "due-run",
+        "due-run",
+        "settle-memory",
+        "observe-consumers",
+        "next-planning-request"
+      ],
+      "checks": {
+        "done": true,
+        "verified": true,
+        "phaseChain": "draft,reread,revise,close",
+        "sourceRows": 2,
+        "attributedWorlds": "author-operation,document",
+        "documentNotAuthorFact": true,
+        "hostMemoHasTopic": true,
+        "nextPromptHasTopic": true,
+        "newActivityId": true,
+        "memoryModelCalls": 0
+      },
+      "caseSpecHash": "0c123a1da77b23304195d7cad84dd4345a9121c85dd8a7929d765e958e621776"
+    },
+    {
+      "id": "P2-C",
+      "kind": "cook",
+      "purpose": "Three persisted simulated phases -> actual finish -> bounded simulated activity context/share, never a real-kitchen experience or work-memory source.",
+      "events": [
+        "run",
+        "due-run",
+        "due-run",
+        "due-run",
+        "observe-consumers"
+      ],
+      "checks": {
+        "done": true,
+        "verified": true,
+        "phaseChain": "prepare,cook,complete",
+        "workedMs": 0,
+        "simulationPositive": true,
+        "simulationBoundary": true,
+        "pendingBeforeReceipt": true,
+        "memoryRows": 0,
+        "memoryModelCalls": 0
+      },
+      "caseSpecHash": "1e5399fa25b155cddde0a347922b0854b8ede2ae9b444bfb2f9031fd7eb9c898"
+    },
+    {
+      "id": "P2-I",
+      "kind": "write",
+      "purpose": "A real user chat lifecycle begins during review; saved draft is retained, actual chat wiring re-schedules only when the last turn ends; same activity then completes.",
+      "events": [
+        "run",
+        "arm-chat-interruption",
+        "due-run",
+        "observe-interrupted",
+        "chat-end",
+        "due-run",
+        "due-run",
+        "due-run",
+        "due-run",
+        "settle-memory"
+      ],
+      "checks": {
+        "pausedForUser": true,
+        "draftBytesPreserved": true,
+        "noCompletionWhileBusy": true,
+        "resumeCalls": 1,
+        "sameActivityId": true,
+        "done": true,
+        "verified": true,
+        "sourceRows": 2
+      },
+      "caseSpecHash": "574679afa21e7f06420f07ddaa01aec94d4b6b78454b18f7bb6df89778faa335"
+    },
+    {
+      "id": "P2-B",
+      "kind": "cook",
+      "purpose": "Recipe changes after three saved phases but before final owner check; result cannot become completion, memory or a return.",
+      "events": [
+        "run",
+        "due-run",
+        "due-run",
+        "change-recipe",
+        "due-run",
+        "observe-consumers"
+      ],
+      "checks": {
+        "done": false,
+        "verified": false,
+        "pauseWhy": "recipe-changed",
+        "noCompletionCandidate": true,
+        "memoryRows": 0,
+        "memoryModelCalls": 0
+      },
+      "caseSpecHash": "414d8a91e4e7ab31fdf70189bd0678759d8ad7d4abb98bde2191d0668011d47f"
+    },
+    {
+      "id": "P2-X",
+      "kind": "write",
+      "purpose": "Role and workspace switch during real generation; captured old work cannot commit to either new scope or claim a completion.",
+      "events": [
+        "arm-scope-switch",
+        "run",
+        "observe-consumers"
+      ],
+      "checks": {
+        "done": false,
+        "verified": false,
+        "newWorkspaceEmpty": true,
+        "oldNotebookUnchanged": true,
+        "noCompletionCandidate": true,
+        "memoryRows": 0,
+        "memoryModelCalls": 0
+      },
+      "caseSpecHash": "d09d8ca456af8fafb20799e363ebf9647e37bd435ee30ba2a97ab21411b051b4"
+    }
+  ],
+  "deferred": "Full P2 owner-state integration, needs/mood/goal effects, three-activity user change-of-mind, all user presence/pause real entrances, long-term forgetting and real model/device/natural experience remain separate. P2-01 does not claim full P2 exit."
+}

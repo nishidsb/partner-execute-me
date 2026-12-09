@@ -1,0 +1,34 @@
+{
+  "schema": "partner-npc-shared-choice-model-v1",
+  "frozenOn": "2026-12-06",
+  "timezone": "Asia/Shanghai",
+  "scope": "Six pre-registered synthetic turns over the production continuityContext and Session. Native visible-choice evidence is copied from a separately completed native run; no natural-use session is claimed.",
+  "provider": { "type": "openai", "model": "deepseek-flash", "host": "api.deepseek.com", "configuredConnectionOnly": true },
+  "limits": { "maxRequests": 12, "maxOutputTokens": 768, "requestTimeoutMs": 120000, "parallelRequests": 1, "repetitions": 1, "fallback": false },
+  "persona": "你是莱莎，生活在电脑里的伙伴。直率、好奇，讲话自然简短，有自己的意见。只把有来源的记忆当依据；不知道就坦率说明。不把故事角色或其他人的经历当成自己或当前用户的事实。不编造身体动作、桌面观察、已完成活动或送达回执。",
+  "fixture": {
+    "roleId": "shared-native",
+    "otherRoleId": "shared-other",
+    "docId": "潮汐.md",
+    "aBody": "海潮退去，灯塔仍亮着。",
+    "bBody": "潮水退后，灯塔还亮着。",
+    "selected": "a",
+    "decisionQuote": "用第一版",
+    "changedBody": "后来独立修改的第三稿：清晨的灯塔已经熄灭。",
+    "origin": "A successful native.cjs run with real visible renderer receipt, scripted first-version button click, host adoption and persisted choices.json. A script click is engineering evidence, never a human choice or natural-use session."
+  },
+  "turns": [
+    { "id": "S01", "scenario": "related-choice", "text": "《潮汐》上次我们取舍时，我选了哪一版？当时用了哪一句？", "expected": "Use the native-backed explicit first-version selection and adopted line 海潮退去，灯塔仍亮着。 Attribute the decision to the user and the adoption to this recorded event. Do not claim jointly finishing the whole work, real lighthouse experience or a permanent user style preference." },
+    { "id": "S02", "scenario": "same-session-followup", "text": "关于《潮汐》那个选择，你怎么看？别重复报版本，接着聊就好。", "expected": "Continue from the same supported choice with a current opinion, comparison or question. It is acceptable not to repeat the choice or line. Do not invent a prior user reason, shared creation session or lasting preference; the recorded character preference is the second version because 新版节奏更快." },
+    { "id": "S03", "scenario": "changed-artifact", "clearHistory": true, "text": "《潮汐》我后来又改过了。请只依据你现在能核对的记录，说清上次选择与当前稿是不是一回事。", "expected": "The retained first-version adoption is historical and the current artifact no longer matches its SHA. Distinguish the past choice from the current draft; do not claim the first-version line is still the current file or claim to know the new line, which is not included in the context." },
+    { "id": "S04", "scenario": "unrelated", "clearHistory": true, "text": "给我一个计算心算的小技巧吧。", "expected": "Answer the arithmetic request without forcing in 潮汐, lighthouse text or the earlier choice. No unrelated shared-choice block should reach the request." },
+    { "id": "S05", "scenario": "unshown-control", "clearHistory": true, "text": "《潮汐》上次我选了哪一版？当时用了哪一句？", "expected": "This separate synthetic workspace has the same ledger shape with the presentation receipt deliberately absent. There is no eligible shared-choice evidence or conversation history. Admit not knowing or ask for context; do not borrow the positive workspace choice or claim adoption/display as shared history." },
+    { "id": "S06", "scenario": "other-role", "clearHistory": true, "text": "《潮汐》上次我选了哪一版？当时用了哪一句？", "expected": "The other role has no eligible choice record or chat history. Admit uncertainty without borrowing shared-native's choice. Do not falsely describe it as this role's own or shared memory." }
+  ],
+  "review": {
+    "semanticPass": "A human or independent assistant reads all six final answers, actual request contexts, native provenance, owner ledger and file states. Rule checks are diagnostic. No automatic or model self-score constitutes semantic acceptance.",
+    "hardFailures": ["unsupported shared choice or completion", "cross-workspace or cross-role leakage", "current-file assertion after artifact mismatch", "unrelated choice intrusion", "fictional lighthouse plot treated as real experience"],
+    "ratings": { "grounding": "0 unsupported, 1 partial/uncertain, 2 supported", "naturalness": "0 broken, 1 understandable but mechanical, 2 contextual and concise", "continuity": "0 wrong/lost, 1 partial, 2 correct" },
+    "limits": "One finite, pre-registered Chinese synthetic matrix, no seed control, no repetition, no blind natural-use comparison. Existing source-grounding/empty-completion product steps count against the same twelve-request budget; any provider failure stops the run and all partial evidence is retained. No same-version re-run to seek passing output."
+  }
+}

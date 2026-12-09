@@ -1,0 +1,101 @@
+# 依赖与构建产物
+/node_modules/
+/dist/
+/build/
+/out/
+
+# 本地运行数据、实验记录、抓图与输出（不入库、不删除）
+/data/
+/work/
+/captures/
+/output/
+/logs/
+/cache/
+/.cache/
+/.venv/
+**/__pycache__/
+/data-root.json
+/PARTNER.md
+/partner/
+/memory.json
+/usage.json
+/sessions/
+
+# 凭据、密钥、Cookie / OAuth 与浏览器 Profile（保留安全示例）
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+*.crt
+*credentials*.json
+*secret*.json
+*oauth*.json
+*cookies*.json
+*cookies*.txt
+**/Cookies
+**/Cookies-journal
+**/.electron-profile/
+**/.electron-profile*/
+**/cloud-probe-profile/
+**/*browser-profile*/
+**/User Data/
+
+# 生成物与被忽略但打包必需的本地构建输入（由 build-inputs 清单追踪）
+/src/renderer/companion/libs.js
+/src/renderer/overlay/assets/furn3d/
+/src/main/resources/input-source-win.exe
+/resources/desktop-vision-guard-win.exe
+/resources/figures/
+/resources/spine/
+/resources/spine-video/
+/resources/motions/
+/resources/motions-test.vrma
+/resources/screen/models/
+/furniture-src/
+/furniture3d-src/
+
+# 工具产物、模型二进制与解包衍生素材（保留所需脚本）
+/tools/net-test.js
+/tools/pose_landmarker_full.task
+/tools/spine-expansion/audit-*/
+/tools/spine-expansion/derived/
+/tools/spine-expansion/evidence/
+/tools/spine-expansion/inspect/
+/tools/spine-expansion/manifests/
+/tools/spine-expansion/previews/*.png
+/tools/spine-expansion/references/
+/tools/spine-expansion/render/
+/tools/spine-expansion/reports/
+/tools/spine-motion/bin/
+/tools/spine-motion/out/
+/tools/spine-motion/work/
+/tools/spine-motion/SpineSkeletonDataConverter-main/
+/tools/spine-motion/ref-*
+/tools/spine-motion/src-ref/
+/tools/spine-motion/src.tar.gz
+/tools/spine-motion/motion-catalog.json
+
+# 独立外部代理/插件与本地散落临时文件
+/.agents/
+/plugins/codex-auto-compact/
+/0
+/tmp-*.vrma
+**/*.bak
+**/*.bak-*
+
+# 运行日志与预览临时文件
+*.log
+/.tmp-figure/
+/figure-preview.png
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+

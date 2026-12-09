@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #stage {
+    width: 372px; height: 292px;
+    border-radius: 14px;
+    background: rgba(24, 26, 34, 0.82);
+    backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+    transition: opacity .6s ease;
+    color: #e8e6f0;
+  }
+  #stage.dim { opacity: .55; }
+  /* 顶栏：她在干嘛 */
+  #head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 12px 6px;
+    font-size: 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex: none;
+  }
+  #dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #9f8cff;
+    animation: pulse 2s ease-in-out infinite;
+    flex: none;
+  }
+  @keyframes pulse { 0%,100% { opacity: .4 } 50% { opacity: 1 } }
+  #what { font-weight: 600; flex: none; }
+  #think { opacity: .7; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 内容区 */
+  #body { flex: 1; overflow: hidden; padding: 8px 12px; font-size: 12px; position: relative; }
+  .kind { display: none; height: 100%; }
+  .kind.on { display: block; }
+  /* bili */
+  #bili-list { height: 100%; overflow: hidden; }
+  .vrow {
+    display: flex; gap: 8px; padding: 5px 6px; border-radius: 6px;
+    align-items: center; transition: background .3s;
+  }
+  .vrow.sel { background: rgba(159, 140, 255, .22); }
+  .vrow .thumb {
+    width: 52px; height: 30px; border-radius: 4px; flex: none;
+    display: flex; align-items: center; justify-content: center; font-size: 14px;
+  }
+  .vrow .vt { flex: 1; min-width: 0; }
+  .vrow .vtitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+  .vrow .vmeta { font-size: 10px; opacity: .55; margin-top: 2px; }
+  /* files */
+  #files-list .frow { display: flex; gap: 8px; padding: 4px 6px; border-radius: 6px; align-items: baseline; }
+  #files-list .frow.sel { background: rgba(159, 140, 255, .22); }
+  #files-list .fname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #files-list .fsize { font-size: 10px; opacity: .55; flex: none; }
+  #file-view {
+    position: absolute; inset: 8px 12px; background: rgba(24,26,34,.95); border-radius: 8px;
+    padding: 10px; overflow: hidden; display: none;
+  }
+  #file-view.on { display: block; }
+  #file-view .fv-name { font-size: 11px; opacity: .75; margin-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,.1); padding-bottom: 4px; }
+  #file-view .fv-body { font-size: 11px; line-height: 1.65; opacity: .9; max-height: 200px; overflow: hidden; white-space: pre-wrap; word-break: break-all; }
+  /* write */
+  #paper {
+    height: 100%; border-radius: 8px; padding: 10px 12px;
+    background: rgba(250, 246, 235, .92); color: #3a3548;
+    font-size: 12px; line-height: 1.75; overflow: hidden;
+    white-space: pre-wrap; word-break: break-all;
+    box-shadow: inset 0 0 24px rgba(180, 160, 120, .15);
+  }
+  /* daze */
+  #daze { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; opacity: .9; }
+  #daze .dz-icon { font-size: 34px; animation: breathe 3.5s ease-in-out infinite; }
+  @keyframes breathe { 0%,100% { transform: scale(1); opacity: .7 } 50% { transform: scale(1.12); opacity: 1 } }
+  #daze .dz-text { font-size: 12px; opacity: .75; }
+  /* 底栏：她刚说的话 */
+  #foot {
+    flex: none; padding: 6px 12px 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11px; line-height: 1.5; color: #cfc8ff;
+    min-height: 30px; max-height: 52px; overflow: hidden;
+  }
+  #foot:empty { display: none; }
+  /* 0.93.0 草稿查看器 + 指选态 */
+  .kind#k-draft { display: none; }
+  .kind#k-draft.on { display: flex; flex-direction: column; gap: 6px; }
+  #draft-paras { flex: 1; overflow-y: auto; font-size: 11px; line-height: 1.6; }
+  #draft-paras .para { padding: 3px 5px; border-radius: 5px; white-space: pre-wrap; word-break: break-all; }
+  #draft-paras .para.hl { background: rgba(255, 213, 158, .3); outline: 1px solid rgba(255, 213, 158, .5); }
+  #draft-paras .para.pickable { cursor: pointer; }
+  #draft-paras .para.picked { background: rgba(159, 140, 255, .35); outline: 1px solid rgba(159, 140, 255, .6); }
+  #point-bar {
+    display: none; flex: none; align-items: center; gap: 6px;
+    padding: 5px 8px; border-radius: 7px;
+    background: rgba(159, 140, 255, .18); border: 1px solid rgba(159, 140, 255, .4);
+    font-size: 10px;
+  }
+  #point-bar.on { display: flex; }
+  #point-bar .pv { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .85; }
+  #point-bar button {
+    flex: none; border: none; border-radius: 5px; padding: 3px 8px;
+    font-size: 10px; cursor: pointer; background: rgba(255,255,255,.16); color: #fff;
+  }
+  #point-bar button.primary { background: #7a68e0; }
+  #stage.pointing { border-color: rgba(159, 140, 255, .65); }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <div id="head">
+      <div id="dot"></div>
+      <div id="what">莱莎的小屏幕</div>
+      <div id="think"></div>
+    </div>
+    <div id="body">
+      <div class="kind" id="k-bili"><div id="bili-list"></div></div>
+      <div class="kind" id="k-files">
+        <div id="files-list"></div>
+        <div id="file-view"><div class="fv-name"></div><div class="fv-body"></div></div>
+      </div>
+      <div class="kind" id="k-write"><div id="paper"></div></div>
+      <div class="kind" id="k-draft"><div id="draft-paras"></div>
+        <div id="point-bar">
+          <span class="pv" id="point-preview">指选模式：点一段选中</span>
+          <button id="point-clear">清除</button>
+          <button id="point-cancel">取消</button>
+          <button id="point-done" class="primary">就这样</button>
+        </div>
+      </div>
+      <div class="kind" id="k-daze"><div class="dz-icon">💤</div><div class="dz-text">趴着打盹…</div></div>
+    </div>
+    <div id="foot"></div>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id)
+    const KINDS = ['bili', 'files', 'write', 'draft', 'daze']
+    const PALETTE = ['#8ea7ff', '#ffb7c5', '#ffd59e', '#a8e6cf', '#c9b1ff', '#ffe0ac']
+
+    function showKind (k) {
+      for (const it of KINDS) $('k-' + it).classList.toggle('on', it === k)
+    }
+
+    window.stg.onScene((sc) => {
+      if (!sc) return
+      $('what').textContent = sc.title || '莱莎的小屏幕'
+      $('think').textContent = ''
+      $('foot').textContent = ''
+      $('stage').classList.remove('dim')
+      showKind(sc.kind)
+      if (sc.kind === 'bili') {
+        const list = $('bili-list')
+        list.innerHTML = ''
+        for (const v of (sc.items || [])) {
+          const row = document.createElement('div')
+          row.className = 'vrow' + (v.sel ? ' sel' : '')
+          row.dataset.bvid = v.bvid || ''
+          const th = document.createElement('div')
+          th.className = 'thumb'
+          th.style.background = PALETTE[(v.i || 0) % PALETTE.length] + '55'
+          th.textContent = '▶'
+          const vt = document.createElement('div')
+          vt.className = 'vt'
+          const t1 = document.createElement('div')
+          t1.className = 'vtitle'
+          t1.textContent = v.title || ''
+          const t2 = document.createElement('div')
+          t2.className = 'vmeta'
+          t2.textContent = v.meta || ''
+          vt.append(t1, t2)
+          row.append(th, vt)
+          list.appendChild(row)
+        }
+      } else if (sc.kind === 'files') {
+        const list = $('files-list')
+        list.innerHTML = ''
+        $('file-view').classList.remove('on')
+        for (const f of (sc.items || [])) {
+          const row = document.createElement('div')
+          row.className = 'frow'
+          const n = document.createElement('div')
+          n.className = 'fname'
+          n.textContent = (f.dir ? '📁 ' : '📄 ') + (f.name || '')
+          const s = document.createElement('div')
+          s.className = 'fsize'
+          s.textContent = f.size || ''
+          row.append(n, s)
+          list.appendChild(row)
+        }
+      } else if (sc.kind === 'write') {
+        $('paper').textContent = ''
+      } else if (sc.kind === 'daze') {
+        $('daze').querySelector('.dz-text').textContent = sc.text || '趴着打盹…'
+      }
+    })
+
+    window.stg.onThinking((t) => { $('think').textContent = t || '' })
+
+    window.stg.onAppend((t) => {
+      const p = $('paper')
+      p.textContent += t || ''
+      p.scrollTop = p.scrollHeight
+    })
+
+    window.stg.onFileView((fv) => {
+      if (!fv) return
+      $('file-view').querySelector('.fv-name').textContent = fv.name || ''
+      $('file-view').querySelector('.fv-body').textContent = fv.body || ''
+      $('file-view').classList.add('on')
+    })
+
+    window.stg.onLine((t) => { $('foot').textContent = t || '' })
+
+    window.stg.onDone(() => { $('stage').classList.add('dim'); $('think').textContent = '' })
+
+    /* ---------------- 0.93.0 草稿查看器 + 指选态 + 高亮（JR 任务书 A） ----------------
+       指选只读：选中不上报消息、不写盘；「就这样」才上报片段给宿主绑定焦点。
+       新场景推送 = 查看器被覆盖 → 如在指选态立即上报结束，宿主恢复穿透。 */
+    let draftMeta = null
+    let pickedFrag = null
+    let pointing = false
+
+    function exitPointing (why, silent) {
+      if (!pointing) return
+      pointing = false
+      pickedFrag = null
+      $('stage').classList.remove('pointing')
+      $('point-bar').classList.remove('on')
+      document.querySelectorAll('#draft-paras .para').forEach((el) => el.classList.remove('pickable', 'picked'))
+      if (!silent) window.stg.report({ type: 'point-mode-end', why: why || 'done' })
+    }
+
+    function enterPointing () {
+      pointing = true
+      pickedFrag = null
+      $('stage').classList.remove('dim')
+      $('stage').classList.add('pointing')
+      $('point-bar').classList.add('on')
+      $('point-preview').textContent = '指选模式：点一段选中（30 秒无操作自动退出）'
+      document.querySelectorAll('#draft-paras .para').forEach((el) => el.classList.add('pickable'))
+    }
+
+    function renderDraft (dv) {
+      draftMeta = dv || null
+      const box = $('draft-paras')
+      box.innerHTML = ''
+      if (!dv || !Array.isArray(dv.paras)) return
+      for (const p of dv.paras) {
+        const el = document.createElement('div')
+        el.className = 'para' + (pointing ? ' pickable' : '')
+        el.dataset.fid = p.id
+        el.textContent = p.text
+        el.addEventListener('click', () => {
+          if (!pointing) return
+          document.querySelectorAll('#draft-paras .para').forEach((x) => x.classList.remove('picked'))
+          el.classList.add('picked')
+          pickedFrag = p
+          $('point-preview').textContent = '已选：' + String(p.text || '').slice(0, 40) + (p.text && p.text.length > 40 ? '…' : '')
+        })
+        box.appendChild(el)
+      }
+      showKind('draft')
+    }
+
+    window.stg.onDraftView((dv) => {
+      if (!dv) return
+      $('what').textContent = dv.name || '莱莎的草稿'
+      renderDraft(dv)
+      if (dv.point) enterPointing()
+    })
+
+    window.stg.onHighlight((h) => {
+      if (!h || !h.fragId) return
+      const el = document.querySelector('#draft-paras .para[data-fid="' + String(h.fragId).replace(/["\\]/g, '') + '"]')
+      if (!el) { window.stg.report({ type: 'highlight', genId: h.genId, ok: false, why: 'frag-not-found' }); return }
+      // 查看器不在前台时也先把它显示出来（她指的这句必须真的被看到）
+      showKind('draft')
+      el.scrollIntoView({ block: 'center' })
+      el.classList.add('hl')
+      window.stg.report({ type: 'highlight', genId: h.genId, ok: true })
+      setTimeout(() => el.classList.remove('hl'), 6000)
+    })
+
+    window.stg.onPointMode((pm) => { if (pm && pm.on) enterPointing(); else exitPointing(pm && pm.why) })
+
+    // 别的场景覆盖查看器 = 查看器关闭：指选态立即结束并上报（宿主恢复穿透 + 焦点失效）
+    const _origScene = window.stg.onScene
+    window.stg.onScene((sc) => {
+      if (pointing) exitPointing('viewer-closed')
+      _origScene(sc)
+    })
+
+    $('point-done').addEventListener('click', () => {
+      if (!pointing || !pickedFrag) { $('point-preview').textContent = '先点一段再确认'; return }
+      const frag = pickedFrag
+      exitPointing('picked', true)
+      window.stg.report({ type: 'pick', docId: draftMeta && draftMeta.docId, revId: draftMeta && draftMeta.revId, fragId: frag.id, text: frag.text })
+      $('point-preview').textContent = '已指给莱莎（发送下一条消息时带上）'
+      $('point-bar').classList.add('on')
+      setTimeout(() => { if (!pointing) $('point-bar').classList.remove('on') }, 4000)
+    })
+    $('point-clear').addEventListener('click', () => {
+      pickedFrag = null
+      document.querySelectorAll('#draft-paras .para').forEach((x) => x.classList.remove('picked'))
+      $('point-preview').textContent = '已清除（可重新点选）'
+      window.stg.report({ type: 'pick-clear' })
+    })
+    $('point-cancel').addEventListener('click', () => exitPointing('cancel'))
+  </script>
+</body>
+</html>

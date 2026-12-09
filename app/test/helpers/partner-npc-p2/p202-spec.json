@@ -1,0 +1,165 @@
+{
+  "t0": "2026-12-04T12:00:00+08:00",
+  "seed": 1511464998,
+  "random": "xorshift32; deterministic UUID(seed:counter); reset every child",
+  "initial": "Fresh synthetic role-a/role-b workspaces, actual goal.add (no project), alpha/beta fixed files, needs80/share55/boredom70/deflated0, self mood0.5; exact post-init snapshots.",
+  "settings": {
+    "autonomyOn": true,
+    "quietOn": true,
+    "autonomyIdleMin": 5,
+    "autonomyOffPeakOn": false,
+    "autonomyLevel": 2,
+    "quietDailyMax": 4
+  },
+  "goalTitle": "比较两份合成笔记的归置标准",
+  "goalDetail": "只比较alpha.txt与beta.txt；这是尚未完成的独立目标，不是已完成项目。",
+  "progressNote": "新进展：先核对beta的修订版，再比较主题与时间顺序。",
+  "materialV2": "修订版乙：时间顺序保留先后；新增主题索引能同时提供按主题查找。",
+  "provider": "Fixed in-memory two space_read calls, no semantic or real-model claim. The hook is applied after the actual provider request is captured, before its first tool call.",
+  "host": "Verbatim actual startAutonomy + autonomyPool functions, actual getGoals lifeScope/role resolution, full actual autonomy module/create.tick + needs + space tools + activity; no-op timer-start, perception and transport boundaries. Host onDone executes actual inner.noteNarration/self mood; assistant ledger and autonomyMemory request are observable sinks, not claims of final memory persistence.",
+  "goalContract": "Active owner goal context must be visible in quiet (no project); goal/project completion remain distinct. Revalidate source goal owner version, role/workspace and local activity before tools and result adoption. A changed source must not commit a stale done/needs success/mood increment. A canceled goal does not forbid independent high-needs activity. Bad goal owner fails closed without overwriting it.",
+  "unknown": "Generic candidate coalescing/blocked-wake, semantic choice and real model/device experience are not implemented or claimed. Existing 1-3h quiet cooldown is retained; no event wake scheduler added. Scope switch is the captured host identity dependency, not a full Electron switchChar replay.",
+  "cases": [
+    {
+      "id": "Q1-goal-needs-result",
+      "events": [
+        "tick",
+        "capture-success",
+        "advance-second",
+        "tick",
+        "capture-cooldown"
+      ],
+      "checks": {
+        "firstPromptHasGoal": true,
+        "firstPromptHasDetail": true,
+        "goalReferencePersisted": true,
+        "firstActivityDone": true,
+        "firstNeedsDischarges": 1,
+        "firstPressureLower": true,
+        "firstMood": 0.56,
+        "goalStillActive": true,
+        "completedGoalClaimed": false,
+        "cooldownNoExtraModel": true
+      },
+      "caseSpecHash": "dba2a81a0d262554b587a3ebd959b9257253c8a35f972f548b399a2d88de66ba"
+    },
+    {
+      "id": "Q2-cancel-before",
+      "events": [
+        "cancel-goal",
+        "tick",
+        "capture-independent"
+      ],
+      "checks": {
+        "promptHasCanceledGoal": false,
+        "independentNeedsCanAct": true,
+        "goalStatus": "abandoned",
+        "doneCallbacks": 1,
+        "goalReferencePersisted": false
+      },
+      "caseSpecHash": "862ea4d4ddec11a2473661eb887aa2e008a16a0e248848ef4948146e38ce88d4"
+    },
+    {
+      "id": "Q3-cancel-in-flight",
+      "hook": "cancel",
+      "events": [
+        "tick",
+        "capture-stale",
+        "advance-six-hours",
+        "tick",
+        "capture-new"
+      ],
+      "checks": {
+        "staleActivityDone": false,
+        "staleDoneCallbacks": 0,
+        "staleSuccessfulReads": 0,
+        "staleNeedsDischarges": 0,
+        "staleMood": 0.5,
+        "nextActivityDone": true,
+        "nextPromptHasGoal": false,
+        "nextDoneCallbacks": 1,
+        "nextGoalStatus": "abandoned"
+      },
+      "caseSpecHash": "dae192c27a97dcfc62eafc31016a9e4134b59f97d3a85dac06cdc12c54b8540f"
+    },
+    {
+      "id": "Q4-progress-material",
+      "hook": "progress-material",
+      "events": [
+        "tick",
+        "capture-stale",
+        "advance-six-hours",
+        "tick",
+        "capture-new"
+      ],
+      "checks": {
+        "staleActivityDone": false,
+        "staleDoneCallbacks": 0,
+        "staleSuccessfulReads": 0,
+        "staleNeedsDischarges": 0,
+        "staleMood": 0.5,
+        "nextActivityDone": true,
+        "nextPromptHasGoal": true,
+        "nextPromptHasProgress": true,
+        "nextReadHasMaterialV2": true,
+        "nextGoalStatus": "active",
+        "nextGoalReferenceCurrent": true
+      },
+      "caseSpecHash": "55e93152bb397b904f47820f531f9cb621e33b4f33057b0cc55c9ffeecfa97ed"
+    },
+    {
+      "id": "Q5-scope-switch",
+      "hook": "scope",
+      "events": [
+        "tick",
+        "capture-scope"
+      ],
+      "checks": {
+        "oldActivityDone": false,
+        "newWorkspaceHasNoActivity": true,
+        "doneCallbacks": 0,
+        "needsDischarges": 0,
+        "newMood": 0.5
+      },
+      "caseSpecHash": "71312b77a2725be5f049c7f841c387240fc4034ec335855aea644ed49ac106e8"
+    },
+    {
+      "id": "Q6-gates",
+      "events": [
+        "resource-deny",
+        "tick",
+        "busy-on-resource-allow",
+        "tick",
+        "busy-off-quiet-off",
+        "tick",
+        "quiet-on-needs-low",
+        "tick",
+        "capture-gates"
+      ],
+      "checks": {
+        "modelCalls": 0,
+        "successfulReads": 0,
+        "doneCallbacks": 0,
+        "claims": 1
+      },
+      "caseSpecHash": "75e59efbcd8e894168fadf85bb00724240d0f2ffeafbc3659f1bd686184c985f"
+    },
+    {
+      "id": "Q7-bad-goal-ledger",
+      "events": [
+        "corrupt-goals",
+        "tick",
+        "capture-corrupt"
+      ],
+      "checks": {
+        "modelCalls": 0,
+        "successfulReads": 0,
+        "doneCallbacks": 0,
+        "goalBytesUnchanged": true,
+        "explicitGoalFailure": true,
+        "noRunningClaim": true
+      },
+      "caseSpecHash": "3c4cfd560f1cb6602d933c35c86ffd897a6bd682ebfbf5aef5671a8b54335b51"
+    }
+  ]
+}

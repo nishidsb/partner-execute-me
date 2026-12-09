@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "status": "candidate-01 and candidate-02 generated; neither accepted for design fidelity or binding",
+  "modelManifest": "reference-editor-downloads.json",
+  "task": "Create strict left-facing profile artwork for the current Ryza3 Spine head while preserving source identity and original illustration style",
+  "firstRunReferencePolicy": "Use only the original Ryza3 alpha-correct head for the first trial; secondary official sheet reserved for a separately logged iteration if geometry is not followed",
+  "references": [
+    {
+      "path": "references/reference-editor-inputs/ryza3-original-head.png",
+      "role": "Primary identity and exact accessory/style authority; existing original front head assembly"
+    },
+    {
+      "path": "references/ryza3-official/model-turnaround.jpg",
+      "role": "Secondary same-generation geometry reference only; do not adopt different lighting, pose or material style"
+    }
+  ],
+  "positivePrompt": "Create a strict left-facing profile version of the exact original reference head. Preserve original asymmetric hair, headwear and ornaments exactly. Do not redesign or invent accessories. Geometry-only references never override identity authority.",
+  "outputPolicy": "Save unedited model output, all parameters and hashes. Generated full-head image is draft source only, not a final animation attachment. Reconstruct separate RGBA parts only after artwork passes acceptance.",
+  "initialTest": {
+    "width": 512,
+    "height": 640,
+    "steps": 4,
+    "cfg": 1,
+    "sampler": "euler",
+    "seed": 41729,
+    "execution": "Exact supported command-line names will be derived from verified local executable --help before execution"
+  },
+  "acceptance": "artwork-acceptance.json A01-A08; reject identity/accessory drift even when profile direction is correct",
+  "runtimeScope": "Local isolated Vulkan binary; optional CPU offload if supported; no system driver/Python changes, no cloud upload",
+  "promptAuthority": "Exact executed prompts and reference hashes are in per-candidate provenance files; generic plan text is not an execution log"
+}

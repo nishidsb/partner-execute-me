@@ -1,0 +1,349 @@
+{
+  "name": "motion_A_901_lie_side",
+  "base": "motion_A_009_idle",
+  "_doc": "垂头打盹(v2):渐困歪头闭眼→熟睡呼吸→惊醒回正。全程正面坐姿,素材原生姿态,无全身旋转",
+  "ops": [
+    {
+      "op": "author",
+      "bone": "control_roll_head",
+      "rotate": [
+        {
+          "t": 0,
+          "v": 0
+        },
+        {
+          "t": 1.8,
+          "v": 30,
+          "curve": [
+            0.35,
+            0,
+            0.45,
+            1
+          ]
+        },
+        {
+          "t": 2.4,
+          "v": 30
+        },
+        {
+          "t": 3.1,
+          "v": 30
+        },
+        {
+          "t": 3.8,
+          "v": 30
+        },
+        {
+          "t": 4.5,
+          "v": 30
+        },
+        {
+          "t": 4.75,
+          "v": 30
+        },
+        {
+          "t": 5.05,
+          "v": -24,
+          "curve": [
+            0.4,
+            0,
+            0.6,
+            1
+          ]
+        },
+        {
+          "t": 5.5,
+          "v": 0
+        }
+      ]
+    },
+    {
+      "op": "author",
+      "bone": "head",
+      "rotate": [
+        {
+          "t": 0,
+          "v": 0
+        },
+        {
+          "t": 1.8,
+          "v": 30,
+          "curve": [
+            0.35,
+            0,
+            0.45,
+            1
+          ]
+        },
+        {
+          "t": 2.4,
+          "v": 30
+        },
+        {
+          "t": 3.1,
+          "v": 30
+        },
+        {
+          "t": 3.8,
+          "v": 30
+        },
+        {
+          "t": 4.5,
+          "v": 30
+        },
+        {
+          "t": 4.75,
+          "v": 30
+        },
+        {
+          "t": 5.05,
+          "v": -24,
+          "curve": [
+            0.4,
+            0,
+            0.6,
+            1
+          ]
+        },
+        {
+          "t": 5.5,
+          "v": 0
+        }
+      ]
+    },
+    {
+      "op": "author",
+      "bone": "neck",
+      "rotate": [
+        {
+          "t": 0,
+          "v": 0
+        },
+        {
+          "t": 1.8,
+          "v": 12,
+          "curve": [
+            0.35,
+            0,
+            0.45,
+            1
+          ]
+        },
+        {
+          "t": 4.75,
+          "v": 12
+        },
+        {
+          "t": 5.5,
+          "v": 0
+        }
+      ]
+    },
+    {
+      "op": "author",
+      "bone": "head",
+      "translate": [
+        {
+          "t": 0,
+          "x": -55,
+          "y": 0
+        },
+        {
+          "t": 1.8,
+          "x": -55,
+          "y": 0
+        },
+        {
+          "t": 4.75,
+          "x": -55,
+          "y": 0
+        },
+        {
+          "t": 5.5,
+          "x": -55,
+          "y": 0
+        }
+      ]
+    },
+    {
+      "op": "author",
+      "bone": "body",
+      "rotate": [
+        {
+          "t": 0,
+          "v": 0
+        },
+        {
+          "t": 1.8,
+          "v": 10,
+          "curve": [
+            0.35,
+            0,
+            0.45,
+            1
+          ]
+        },
+        {
+          "t": 4.75,
+          "v": 10
+        },
+        {
+          "t": 5.5,
+          "v": 0
+        }
+      ]
+    },
+    {
+      "op": "author",
+      "bone": "center",
+      "translate": [
+        {
+          "t": 0,
+          "x": 0,
+          "y": 0
+        },
+        {
+          "t": 1.8,
+          "x": 0,
+          "y": -30
+        },
+        {
+          "t": 2.3,
+          "x": 0,
+          "y": -18
+        },
+        {
+          "t": 2.9,
+          "x": 0,
+          "y": -34
+        },
+        {
+          "t": 3.5,
+          "x": 0,
+          "y": -18
+        },
+        {
+          "t": 4.1,
+          "x": 0,
+          "y": -34
+        },
+        {
+          "t": 4.75,
+          "x": 0,
+          "y": -30
+        },
+        {
+          "t": 5.5,
+          "x": 0,
+          "y": 0
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "025_face_eyeball_L",
+      "frames": [
+        {
+          "t": 1.8
+        },
+        {
+          "t": 4.9,
+          "name": "face_eyeball_L_01"
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "026_face_eyeball_R",
+      "frames": [
+        {
+          "t": 1.8
+        },
+        {
+          "t": 4.9,
+          "name": "face_eyeball_R_01"
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "019_face_eyehilight_L",
+      "frames": [
+        {
+          "t": 1.8
+        },
+        {
+          "t": 4.9,
+          "name": "face_eyehilight_L_01"
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "020_face_eyehilight_R",
+      "frames": [
+        {
+          "t": 1.8
+        },
+        {
+          "t": 4.9,
+          "name": "face_eyehilight_R_01"
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "027_face_eyewhite_L",
+      "frames": [
+        {
+          "t": 1.8
+        },
+        {
+          "t": 4.9,
+          "name": "027_face_eyewhite_L"
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "028_face_eyewhite_R",
+      "frames": [
+        {
+          "t": 1.8
+        },
+        {
+          "t": 4.9,
+          "name": "028_face_eyewhite_R"
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "021_face_eyerash_L",
+      "frames": [
+        {
+          "t": 1.8,
+          "name": "face_eyerash_L_top_03"
+        },
+        {
+          "t": 4.9,
+          "name": "face_eyerash_L_top_01"
+        }
+      ]
+    },
+    {
+      "op": "authorSlot",
+      "slot": "022_face_eyerash_R",
+      "frames": [
+        {
+          "t": 1.8,
+          "name": "face_eyerash_R_top_03"
+        },
+        {
+          "t": 4.9,
+          "name": "face_eyerash_R_top_01"
+        }
+      ]
+    }
+  ]
+}

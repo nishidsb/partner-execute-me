@@ -1,0 +1,125 @@
+{
+  "date": "2026-12-05",
+  "timezone": "Asia/Shanghai",
+  "purpose": "Carry a quiet autonomous completion through the real source-bound durable experience queue, review receipt, memory sink, and next host memo consumer; reject an in-flight completed-goal result before that sink.",
+  "base": "P2-03 accepted source and exact isolated replay worker; preserve its first-stage actual startAutonomy/autonomyPool/goals path.",
+  "t0": "2026-12-05T12:00:00+08:00",
+  "seed": 1511465004,
+  "goalTitle": "比较两份合成笔记的归置标准",
+  "goalDetail": "只比较alpha.txt与beta.txt；这是尚未完成的独立目标，不是已完成项目。",
+  "settings": { "autonomyOn": true, "quietOn": true, "autonomyIdleMin": 5, "autonomyOffPeakOn": false, "autonomyLevel": 2, "quietDailyMax": 4 },
+  "cases": [
+    {
+      "id": "Q11-quiet-to-memory",
+      "events": ["tick", "settle-memory", "capture-memory"],
+      "checks": {
+        "quietActivityDone": true,
+        "doneCallbacks": 1,
+        "memoryJobs": 1,
+        "durableQueueCapturedAtEnqueue": true,
+        "durableQueueDrained": true,
+        "memoryRows": 1,
+        "memoryWorld": "derived-expression",
+        "contentFactVerified": false,
+        "sourceQuoteRetained": true,
+        "reviewApplied": true,
+        "reviewScopeCorrect": true,
+        "nextHostMemoHasSource": true,
+        "relatedRecallHasSource": true,
+        "retrievalHitCountIncreased": true,
+        "contentFactVerifiedAfterRetrieval": false,
+        "noMaterialInvented": true,
+        "memoryProviderCalls": 1,
+        "modelTtsExternalRequests": 0
+      }
+    },
+    {
+      "id": "Q12-stale-result-no-memory",
+      "hook": "complete",
+      "events": ["tick", "settle-memory", "capture-stale-memory"],
+      "checks": {
+        "goalStatus": "done",
+        "activityDone": false,
+        "doneCallbacks": 0,
+        "memoryJobs": 0,
+        "durableQueueDrained": true,
+        "memoryRows": 0,
+        "reviewRows": 0,
+        "mood": 0.5,
+        "modelTtsExternalRequests": 0
+      }
+    },
+    {
+      "id": "Q13-blocked-ticks-wake-on-existing-recovery",
+      "initialVitality": { "load": 70, "recovery": 45, "engagedMs": 0, "stall": 0, "mode": "light", "lightSince": 1796443200000, "lightWhy": "overloaded", "updatedAt": 1796443200000 },
+      "events": ["advance-five-min", "tick", "capture-rest-five", "advance-four-min", "tick", "capture-rest-nine", "advance-one-min", "tick", "settle-memory", "capture-rest-resumed"],
+      "checks": {
+        "fiveMinuteMode": "light",
+        "fiveMinuteModelCalls": 0,
+        "fiveMinuteClaims": 0,
+        "fiveMinuteMaterialReads": 0,
+        "nineMinuteMode": "light",
+        "nineMinuteModelCalls": 0,
+        "nineMinuteClaims": 0,
+        "nineMinuteMaterialReads": 0,
+        "resumeMode": "work",
+        "resumeModelCalls": 1,
+        "resumeClaims": 1,
+        "resumeMaterialReads": 2,
+        "resumeActivityDone": true,
+        "resumeDoneCallbacks": 1,
+        "resumeNeedsDischarges": 1
+      }
+    },
+    {
+      "id": "Q14-user-cancels-goal-during-provider-call",
+      "hook": "cancel",
+      "events": ["tick", "settle-memory", "capture-stale-memory", "advance-six-hours", "tick", "settle-memory", "capture-after-cancel"],
+      "checks": {
+        "goalStatus": "abandoned",
+        "activityDone": false,
+        "doneCallbacks": 0,
+        "memoryJobs": 0,
+        "durableQueueDrained": true,
+        "memoryRows": 0,
+        "reviewRows": 0,
+        "mood": 0.5,
+        "modelTtsExternalRequests": 0,
+        "nextPromptHasCancelledGoal": false,
+        "nextActivityDone": true,
+        "nextActivityHasCancelledGoalRef": false,
+        "nextDoneCallbacks": 1,
+        "nextMemoryJobs": 1,
+        "nextMemoryQueueDrained": true
+      }
+    },
+    {
+      "id": "Q15-recalled-work-memory-can-be-forgotten-without-revival",
+      "events": ["tick", "settle-memory", "capture-memory", "forget-memory", "capture-forgotten-memory"],
+      "checks": {
+        "forgetReceiptConfirmed": true,
+        "forgottenEntryRetainedForAudit": true,
+        "nextHostMemoNoLongerHasSource": true,
+        "relatedRecallNoLongerHasSource": true,
+        "durableQueueStillDrained": true,
+        "reviewReceiptStillApplied": true
+      }
+    },
+    {
+      "id": "Q16-user-away-uses-existing-workspace-activity",
+      "events": ["user-away", "tick", "settle-memory", "capture-away"],
+      "checks": {
+        "awayActivityKind": "autonomy-space",
+        "awayActivityDone": true,
+        "awayActivityReasonHasGoal": true,
+        "awayModelCalls": 1,
+        "awayMaterialReads": 2,
+        "awayDoneCallbacks": 1,
+        "awayNeedsDischarges": 1,
+        "awayMood": 0.56,
+        "awayClaims": 1,
+        "awayMemoryQueueDrained": true
+      }
+    }
+  ]
+}

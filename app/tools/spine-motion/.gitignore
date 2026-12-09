@@ -1,0 +1,8 @@
+# spine-motion 工作产物：转换出的 JSON 是解包 skel 的完整衍生数据，
+# 与 resources/spine 同级红线——永不进任何仓库/公开发布
+work/
+out/
+bin/
+ref-*
+src-ref/
+src.tar.gz

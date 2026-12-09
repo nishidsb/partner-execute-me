@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "authority": "Existing Ryza3 Spine front artwork and original outfit-specific parts",
+  "secondaryReferences": ["Official Ryza3 character-design and model-turnaround sheets", "Ryza2 local 3D geometry for anatomical volumes only"],
+  "excludedCandidates": ["SD15 whole-head inpaint strengths 0.65 and 0.90", "Code-authored cubic profile construction v1/v2"],
+  "requirements": [
+    {"id":"A01","test":"Actual view direction and silhouette","pass":"A true left profile with one visible near eye and coherent forehead/nose/lips/chin silhouette; no simple frontal squash"},
+    {"id":"A02","test":"Character identity","pass":"Original Ryza3 facial proportions, eye design, hair grouping and recognizable identity retained"},
+    {"id":"A03","test":"Hair and accessory design","pass":"Original Ryza3-specific ornament, hat/bow and hair anatomy preserved; no invented horns, beret or Ryza2 costume transfer"},
+    {"id":"A04","test":"Original style match","pass":"Line weight, local color, shadow boundaries and highlight style match original at side-by-side and pet display sizes"},
+    {"id":"A05","test":"Part boundaries","pass":"Face, near/far ear, neck, hair and accessories can be separated with sufficient joint overlap and no baked duplicate outlines"},
+    {"id":"A06","test":"Transparent edges","pass":"No background contamination, dark fringe, pinholes or clipped silhouette in editable RGBA parts"},
+    {"id":"A07","test":"Facial movement","pass":"Near-eye blink, brow motion and required mouth shapes retain identity without tearing"},
+    {"id":"A08","test":"Full transition","pass":"Front-quarter-profile sequence maintains scale and head/neck anchors with coherent occlusion; no double faces or sudden design jump"}
+  ],
+  "reviewPolicy": "Image-model descriptions are advisory only. If image input is rejected or the reviewer hallucinates parts, mark that check unverified. Numeric/pixel/load tests never replace visual artwork acceptance.",
+  "productionRule": "All A01-A08 checks require recorded evidence; no accepted result is currently registered. Keep every generated source, chosen part, prompt, seed, versions and hashes."
+}

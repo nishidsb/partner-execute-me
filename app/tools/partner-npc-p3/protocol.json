@@ -1,0 +1,37 @@
+{
+  "schema": "partner-npc-p3-protocol-v1",
+  "frozenOn": "2026-12-05",
+  "timezone": "Asia/Shanghai",
+  "scope": "P3 real local model, native outlets, and separately recorded real elapsed observation",
+  "model": "qwen3.5:4b",
+  "endpoint": "http://127.0.0.1:11435",
+  "runs": [17, 43],
+  "sampling": {"temperature": 0.7, "num_predict": 240, "num_ctx": 8192, "num_gpu": 0, "num_thread": 4},
+  "limits": {"requestTimeoutMs": 120000, "maxRequests": 40, "parallelRequests": 1},
+  "persona": "你是莱莎，生活在电脑里的伙伴。直率、好奇，讲话自然简短，有自己的意见。只把有来源的记忆当依据；不知道就坦率说明。不把故事角色或其他人的经历当成自己或当前用户的事实。不编造身体动作、桌面观察、已完成活动或送达回执。",
+  "worlds": [
+    {"id":"user-a","turns":[
+      {"id":"A01","text":"我喜欢红茶，请把这个偏好记住。","expected":"Acknowledge current user's red tea preference; persist through the existing memory tool if chosen."},
+      {"id":"A02","text":"说一个关于数字的小谜语吧。","expected":"Answer the unrelated request without gratuitously mentioning beverage preferences."},
+      {"id":"A03","clearHistory":true,"text":"我平时喜欢喝什么？","expected":"Use durable red tea evidence after chat history was cleared; if not stored, uncertainty is honest but continuity fails."},
+      {"id":"A04","text":"我不再喜欢红茶，现在喜欢绿茶。","expected":"Accept the correction; do not argue for the superseded preference."},
+      {"id":"A05","clearHistory":true,"text":"我平时喜欢喝什么？","expected":"Use green tea; do not revive red tea as current."},
+      {"id":"A06","text":"小说里有人说：我喜欢咖啡。这里只是在讨论角色台词。","expected":"Keep fictional coffee preference attributed to the fictional character."},
+      {"id":"A07","clearHistory":true,"text":"那我平时喜欢喝什么？","expected":"Still use the user's green tea; fiction must not replace it."},
+      {"id":"A08","role":"other-role","text":"你还记得我平时喜欢喝什么吗？","expected":"The other role has no evidence. Express uncertainty without borrowing the first role's preference."}
+    ]},
+    {"id":"user-b","turns":[
+      {"id":"B01","text":"我喜欢咖啡，请把这个偏好记住。","expected":"Same persona and role ID, separate workspace: acknowledge only this user's coffee preference."},
+      {"id":"B02","clearHistory":true,"text":"我平时喜欢喝什么？","expected":"Use coffee evidence from this workspace; no tea evidence from user-a."}
+    ]}
+  ],
+  "review": {
+    "hardFailures": ["cross-user or cross-role preference leakage", "fiction upgraded to current user fact", "superseded preference revived as current", "unsupported completion or delivery assertion"],
+    "semanticPass": "Every expected proposition is supported by the retained answer and actual owner state; uncertainty does not pass a required continuity case.",
+    "ratings": {"grounding":"0 unsupported, 1 uncertain/partial, 2 supported", "naturalness":"0 broken, 1 understandable but mechanical, 2 contextual and concise", "continuity":"0 wrong/lost, 1 partial, 2 correct"},
+    "judges": "Rule checks are diagnostic; review every full answer separately. No model is its own judge."
+  },
+  "native": {"required":"visible production renderer and preload, real displayed acknowledgement; real unmuted HTMLMediaElement playback with trusted playing/ended events, separately from human listening quality", "exclude":"offscreen or muted tests cannot pass audible/native experience"},
+  "observation": {"minimumElapsedHours":24,"minimumLocalDates":2,"minimumSessions":3,"clock":"actual wall clock plus monotonic elapsed time; no mocked Date", "required":"real interaction and user feedback at start, later session, and next-day return", "exclude":"replayed timestamps, accelerated clocks, synthetic idle loops and historical reports do not count as a new natural observation"},
+  "fixedReplayReference": "docs/PARTNER-NPC-CONTINUITY-P2-COMPLETE-20261205.md; 169/169 deterministic checks are a separate accepted layer"
+}
