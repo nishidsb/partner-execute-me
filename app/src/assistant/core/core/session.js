@@ -453,10 +453,13 @@ export class Session {
       if (life.touchFacts) pushDynamic(String(life.touchFacts))
       if (life.moodWarmth) pushDynamic(String(life.moodWarmth))
       if (life.crossDayCare) pushDynamic(String(life.crossDayCare))
+      if (life.selfCore) pushDynamic(String(life.selfCore), '2a2')
       if (life.desktopActivity) pushDynamic(String(life.desktopActivity))
       if (life.lifeNarrative) pushDynamic(String(life.lifeNarrative))
       if (life.ownActivity) pushDynamic(String(life.ownActivity))
       if (life.sharedExperience) pushDynamic(String(life.sharedExperience))
+      if (life.styleFewShot) pushDynamic(String(life.styleFewShot), '2d')
+      if (life.observedToday) pushDynamic(String(life.observedToday))
     }
     const hits = this.worldHits(userText)
     if (hits.length) pushDynamic('【世界观资料】\n' + hits.join('\n'))
@@ -669,7 +672,7 @@ export class Session {
     const dynamicDigests = []
     let stableChars = 0
     let dynamicChars = 0
-    const tierOrder = { '0': 0, '1a': 1, '1b': 2, '2a': 3, '2b': 4, '2c': 5, '3': 6 }
+    const tierOrder = { '0': 0, '1a': 1, '1b': 2, '2a': 3, '2a2': 4, '2b': 5, '2c': 6, '2d': 7, '3': 8 }
     const tierOf = (i) => cacheTiers.get(i) || '0'
     const indexes = parts.map((_, i) => i).sort((a, b) => tierOrder[tierOf(a)] - tierOrder[tierOf(b)])
     for (const i of indexes) {
@@ -685,7 +688,7 @@ export class Session {
         stable.push(part)
         if (tierOrder[tier] <= tierOrder['1b']) stablePolicy.push(part)
         stableChars += part.length
-        const kind = tier === '0' ? 'stable' : (tier === '2a' || tier === '2b' ? 'stable-memory' : 'stable-rule')
+        const kind = tier === '0' ? 'stable' : (tier === '2a' || tier === '2a2' || tier === '2b' ? 'stable-memory' : 'stable-rule')
         stableDigests.push({ kind, len: part.length, hash: shortHash(part) })
       }
     }

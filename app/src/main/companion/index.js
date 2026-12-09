@@ -343,6 +343,20 @@ function lifeBlocksNow (roleId, userText, context = {}) {
   const { card: ch, workspace: ws, roleId: id } = scope
   const blocks = { bodily: dailyState.block(now) }
   try {
+    const selfCore = selfMod.chatSelfCoreBlock(ws, { budget: 750 })
+    if (selfCore) blocks.selfCore = selfCore
+  } catch { }
+  try {
+    const c = cfg()
+    if (c.styleOn !== false) {
+      const pool = styleMod.load(ws)
+      const lang = c.replyLang === 'auto' ? '' : (c.replyLang || '')
+      const sec = styleMod.buildSection(styleMod.pickStable(pool, lang, 4), evoCorrections(ws), 650)
+      if (sec) blocks.styleFewShot = sec
+    }
+  } catch { }
+  let roleAwayActive = false
+  try {
     const warmth = selfMod.chatMoodBlock(ws)
     if (warmth) blocks.moodWarmth = warmth
   } catch { }
@@ -372,10 +386,31 @@ function lifeBlocksNow (roleId, userText, context = {}) {
         userSpokeText: userText,
         dailyPhase: dailyState.phase(now)
       })
+      roleAwayActive = proj.stage === 'away'
       const lb = ln.lifeBlock(proj)
       if (lb) blocks.lifeNarrative = lb
       if (proj.suppressDeskActivity) delete blocks.desktopActivity
       careAllowed = !userSleepActive && proj.stage !== 'away'
+    }
+  } catch { }
+  try {
+    const c = cfg()
+    if (scope.active && curWsDir === ws && !roleAwayActive && c.desktopAwarenessOn === true && c.watchEnabled === true && c.desktopAwarenessPaused !== true && c.petPaused !== true) {
+      const facts = require('./materialFacts')
+      const observed = facts.recent(inner.observesToday(5, now), { now, maxAge: facts.OBSERVE_MS })
+        .slice(-2)
+        .map(e => String(e.text || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+      let remaining = 220
+      const lines = []
+      for (const text of observed) {
+        if (remaining <= 0) break
+        const line = text.slice(0, remaining)
+        if (line) { lines.push('· ' + line); remaining -= line.length }
+      }
+      if (lines.length) {
+        blocks.observedToday = '【悄悄瞥见（不是共同经历，适当时顺口带过即可，别说“根据记录”）】\n' + lines.join('\n')
+      }
     }
   } catch { }
   // Only the active role has known sleep/away gates. Existing user-event

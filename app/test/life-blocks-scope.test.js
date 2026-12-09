@@ -14,6 +14,7 @@ const userEvents = require('../src/main/companion/userEvents')
 const touchFacts = require('../src/main/companion/touchFacts')
 const continuity = require('../src/main/companion/continuityContext')
 const sleepPolicy = require('../src/main/companion/sleepPolicy')
+const style = require('../src/main/companion/style')
 const imp = p => import(pathToFileURL(path.join(root, 'src/assistant/core', p)))
 
 // Execute the production host callback, not a test-written replacement of it.
@@ -43,6 +44,8 @@ function fixture () {
   let active = 'role-a'
   let sleeping = false
   let away = false
+  let awarenessConfig = { styleOn: false, desktopAwarenessOn: false, watchEnabled: false }
+  const observations = Object.fromEntries(cards.map(c => [c.id, []]))
   const desktopReads = []
   const sandbox = {
     Date: FixedDate,
@@ -50,7 +53,14 @@ function fixture () {
     dailyState, sleepPolicy, goalsMod: goals, userEvents, selfMod: self,
     curWsDir: workspaces[active],
     nudgeRec: { workspace: workspaces[active], sleepArmed: 1, sleepEvent: { at: now - 1000 } },
-    inner: { recentVoices: () => [active + '-VOICE'] }, log: () => {},
+    inner: {
+      recentVoices: () => [active + '-VOICE'],
+      observesToday: n => (observations[active] || []).slice(-Math.max(0, Number(n) || 0))
+    },
+    cfg: () => awarenessConfig,
+    styleMod: style,
+    evoCorrections: ws => 'FIXTURE-CORRECTION-' + path.basename(ws),
+    log: () => {},
     sleepQuietNow: () => sleeping,
     getRoleAway: () => ({ status: () => ({ active: away, roleId: active, kind: 'rest' }), resumeEvent: () => null, planNow: () => null }),
     getDesktopAwareness: () => ({
@@ -60,6 +70,7 @@ function fixture () {
     require: id => id === '../assistant' ? { workspaceDirFor: role => workspaces[role] || '' }
       : id === './continuityContext' ? continuity
         : id === './touchFacts' ? touchFacts
+        : id === './materialFacts' ? require('../src/main/companion/materialFacts')
           : id === './lifeNarrative' ? require('../src/main/companion/lifeNarrative')
             : id === './crossDayCare' ? require('../src/main/companion/crossDayCare') : (() => { throw new Error('unexpected import: ' + id) })()
   }
@@ -74,6 +85,8 @@ function fixture () {
     '\nthis.life = lifeBlocksNow; this.goals = getGoals;', sandbox)
   return { temp, now, sandbox, desktopReads, workspaces,
     gates: next => { sleeping = !!next.sleeping; away = !!next.away },
+    setAwarenessConfig: next => { awarenessConfig = { ...awarenessConfig, ...next } },
+    setObservations: next => { for (const [role, rows] of Object.entries(next)) observations[role] = rows },
     life: (...args) => sandbox.life(...args), goals: (...args) => sandbox.goals(...args),
     activate: role => {
       active = role
@@ -166,6 +179,59 @@ test('active card with stale workspace cannot borrow desktop, speech mirror or s
     f.sandbox.curWsDir = f.workspaces['role-a']
     f.sandbox.nudgeRec.workspace = f.workspaces['role-b']
     assert.equal(f.life('role-a', '').userPresence, undefined, 'sleep declaration needs its own matching workspace')
+  } finally { f.close() }
+})
+
+test('N1 observedToday is workspace-scoped, refreshes A → B → A, and respects disabled observation gates', () => {
+  const f = fixture()
+  try {
+    f.setAwarenessConfig({ desktopAwarenessOn: true, watchEnabled: true })
+    f.setObservations({
+      'role-a': [{ kind: 'observe', text: 'role-a observation', at: f.now - 1000 }],
+      'role-b': [{ kind: 'observe', text: 'role-b observation', at: f.now - 1000 }]
+    })
+
+    f.activate('role-a')
+    assert.match(f.life('role-a', '').observedToday, /role-a observation/)
+    f.activate('role-b')
+    assert.match(f.life('role-b', '').observedToday, /role-b observation/)
+    assert.doesNotMatch(f.life('role-b', '').observedToday, /role-a observation/)
+    f.activate('role-a')
+    assert.match(f.life('role-a', '').observedToday, /role-a observation/)
+    assert.doesNotMatch(f.life('role-a', '').observedToday, /role-b observation/)
+
+    f.sandbox.curWsDir = f.workspaces['role-b']
+    assert.equal(f.life('role-a', '').observedToday, undefined, 'stale current workspace fails closed')
+    f.sandbox.curWsDir = f.workspaces['role-a']
+
+    f.setAwarenessConfig({ desktopAwarenessOn: false })
+    assert.equal(f.life('role-a', '').observedToday, undefined, 'turning desktop awareness off hides prior observations')
+    f.setAwarenessConfig({ desktopAwarenessOn: true, desktopAwarenessPaused: true })
+    assert.equal(f.life('role-a', '').observedToday, undefined, 'paused observation does not enter the prompt')
+    f.setAwarenessConfig({ desktopAwarenessPaused: false, petPaused: true })
+    assert.equal(f.life('role-a', '').observedToday, undefined, 'a paused companion does not leak old observation data')
+    f.setAwarenessConfig({ petPaused: false })
+    f.gates({ away: true })
+    assert.equal(f.life('role-a', '').observedToday, undefined, 'role-away phase suppresses observations')
+  } finally { f.close() }
+})
+
+test('N1 styleFewShot reloads the correct role workspace through A → B → A', () => {
+  const f = fixture()
+  try {
+    f.setAwarenessConfig({ styleOn: true, replyLang: 'zh' })
+    for (const role of ['role-a', 'role-b']) {
+      style.save(f.workspaces[role], [{
+        user: role + '-STYLE-USER', reply: role + '-STYLE-REPLY', lang: 'zh', at: f.now - 1000
+      }])
+    }
+    for (const role of ['role-a', 'role-b', 'role-a']) {
+      const blocks = f.life(role, '今天怎么样？')
+      assert.match(blocks.styleFewShot, new RegExp(role + '-STYLE-REPLY'))
+      assert.match(blocks.styleFewShot, new RegExp('FIXTURE-CORRECTION-' + role))
+      const other = role === 'role-a' ? 'role-b' : 'role-a'
+      assert.doesNotMatch(blocks.styleFewShot, new RegExp(other + '-STYLE-REPLY'))
+    }
   } finally { f.close() }
 })
 

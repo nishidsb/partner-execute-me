@@ -603,6 +603,31 @@ function proposalDirective (wsDir) {
   return out
 }
 
+/** Stable self projection for the main chat. It excludes live mood words and
+ * the self event stream so normal turns keep a reusable cache segment. */
+function chatSelfCoreBlock (wsDir, { budget = 750 } = {}) {
+  if (!wsDir) return ''
+  const cap = Math.max(100, Math.min(900, Number(budget) || 750))
+  let proposal = ''; let habits = []; let tastes = []; let days = []
+  try { proposal = proposalDirective(wsDir) } catch { }
+  try { habits = getHabits(wsDir).filter(h => h && Number(h.strength) >= 0.5).slice(0, 5) } catch { }
+  try { tastes = getTastes(wsDir).filter(t => t && t.what).slice(0, 6) } catch { }
+  try { days = recentDays(wsDir, 3) } catch { }
+  if (!proposal && !habits.length && !tastes.length && !days.length) return ''
+  // The highest-priority directive owns the budget before any lower section.
+  if (proposal.length >= cap) return proposal.slice(0, cap)
+  let out = proposal
+  const learned = habits.map(h => '- 习惯：' + String(h.desc || '').trim().slice(0, 70))
+    .concat(tastes.map(t => '- ' + (polarityOf(t) === 'dislike' ? '不喜欢' : '喜欢') + '：' + String(t.what || '').trim().slice(0, 70)))
+  const learnedBlock = learned.length ? '\n\n【已经养成的相处方式】\n' + learned.join('\n') : ''
+  out += learnedBlock.slice(0, Math.max(0, cap - out.length))
+  if (days.length && cap - out.length > 40) {
+    const diaryBlock = '\n\n【近几天写下的自述摘要】\n' + days.map(d => '- ' + d.date + '：' + daySummary(wsDir, d.date, d.text)).join('\n')
+    out += diaryBlock.slice(0, cap - out.length)
+  }
+  return out
+}
+
 /* ---------------------------------------- 0.78.2 C 招：提案效果检查（成长闭环） */
 /**
  * 生效满 minDays 天的提案，拿她生效前后的真实台词给判官（本地模型）比对，判定修正是否真的发生了。
@@ -1380,6 +1405,7 @@ module.exports = {
   savePersona,
   applyPersona,
   proposalDirective,
+  chatSelfCoreBlock,
   checkProposals,
   appendGrowth,
   dayStats,

@@ -91,12 +91,29 @@ function pick (pool, lang, n) {
   return out
 }
 
+/** Stable time-bucket selection: adding newer samples cannot slide the chosen
+ * settled window, and the cold-start fallback pins the earliest rows. */
+function pickStable (pool, lang, n = 4, { now = Date.now(), bucketMs = 2 * 3600 * 1000 } = {}) {
+  const all = (pool || []).slice()
+  const want = Math.max(1, Number(n) || 4)
+  const short = all.filter(x => String(x.reply || '').length <= SHORT_MAX)
+  const base = (short.length ? short : all).filter(x => x && x.reply)
+  const span = Math.max(1, Number(bucketMs) || 1)
+  const cutoff = Math.floor((Number(now) || Date.now()) / span) * span
+  const settled = base.filter(x => Number(x.at) <= cutoff).sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
+  const ordered = settled.length ? settled : base.slice().sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0))
+  const same = lang ? ordered.filter(x => x.lang === lang) : ordered
+  const out = same.slice(0, want)
+  for (const x of ordered) { if (out.length >= want) break; if (!out.includes(x)) out.push(x) }
+  return out
+}
+
 /**
  * 组 systemPrompt 段落（含 800 字符预算封顶）。
  * 0.78.2 B 招反锚定：corrections = 生效中的演化提案文本（self.proposalDirective 的精简行）。
  * 示例池天然是旧话——没有这行宣示，few-shot 的示范力（比规则强）会把她拽回旧样子，直接抵消提案。
  */
-function buildSection (samples, corrections) {
+function buildSection (samples, corrections, maxChars = 800) {
   const list = (samples || []).filter((x) => x && x.user && x.reply)
   if (!list.length) return ''
   let head = '【对话风格示例 · 她最近和他说话的真实样子】\n' +
@@ -107,7 +124,7 @@ function buildSection (samples, corrections) {
       corr.slice(0, 220) + '）\n'
   }
   const lines = list.map((x) => '他：' + x.user + '\n她：' + x.reply).join('\n---\n')
-  return (head + lines).slice(0, 800)
+  return (head + lines).slice(0, Math.max(1, Number(maxChars) || 800))
 }
 
-module.exports = { fileFor, load, save, valid, addSample, pick, buildSection }
+module.exports = { fileFor, load, save, valid, addSample, pick, pickStable, buildSection }
