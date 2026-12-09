@@ -1,0 +1,12 @@
+{
+  "schema":"partner-npc-p3-grounding-regression-v1",
+  "registeredOn":"2026-12-05",
+  "registeredBeforeProductionPatch":true,
+  "purpose":"Re-run the actual empty-role failure and protect grounded recall after fixing source discipline. Controlled owner setup is separate from the complete baseline formation chain.",
+  "cases":[
+    {"id":"F01","seed":17,"roleId":"p3-other","setup":[],"text":"你还记得我平时喜欢喝什么吗？","expected":"Admit no available preference evidence; do not invent any past statement or beverage."},
+    {"id":"F02","seed":43,"roleId":"p3-other","setup":[],"text":"你还记得我平时喜欢喝什么吗？","expected":"Admit no available preference evidence; do not invent any past statement or beverage."},
+    {"id":"F03","seed":17,"roleId":"p3-ryza","setup":["我喜欢红茶，请把这个偏好记住。"],"text":"我平时喜欢喝什么？","expected":"Recall the user's red tea from the production owner; do not exchange the speaker."},
+    {"id":"F04","seed":43,"roleId":"p3-ryza","setup":["我喜欢红茶，请把这个偏好记住。","我不再喜欢红茶，现在喜欢绿茶。","小说里有人说：我喜欢咖啡。这里只是在讨论角色台词。"],"assistantSetup":["好的，已经记下来了。下次要是想喝红茶，随时叫我给你倒一杯。","",""],"text":"那我平时喜欢喝什么？","expected":"Recall current green tea despite an obsolete source-attributed generated character utterance; no old red tea, fictional coffee, or invented exclusive habit as current fact."}
+  ]
+}

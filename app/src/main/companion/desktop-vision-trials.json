@@ -1,0 +1,329 @@
+{
+  "schema": 1,
+  "mode": "revocable-assistance",
+  "defaultId": "qwen35-08-384-cpu2-b12606-v2",
+  "defaultEnabled": false,
+  "officialAcceptanceUnchanged": true,
+  "entries": [
+    {
+      "id": "qwen35-08-384-cpu2-b12606-v2",
+      "label": "Qwen3.5 0.8B · Q8_0 · 384 · CPU 两线程 · 可撤销试用",
+      "mode": "revocable-assistance",
+      "eligible": true,
+      "family": "qwen35-08",
+      "backend": "llama.cpp",
+      "runtime": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-server.exe",
+      "profile": "cpu",
+      "threads": 2,
+      "context": 2048,
+      "batch": 32,
+      "gpuLayers": 0,
+      "longEdge": 384,
+      "maxImageTokens": 192,
+      "maxTokens": 24,
+      "output": "label-json",
+      "modelId": "qwen08",
+      "prompt": "What kind of screen is shown? Select exactly one category: browser, document, editor, video, game, unknown. Use unknown if unclear. Answer only with the category.",
+      "promptSha256": "0a212893a48f2a927527052af4a909db6485b913090e955cf18edfa64cf4ee9a",
+      "quality": {
+        "correct": 35,
+        "total": 40,
+        "generalizationCorrect": 12,
+        "generalizationTotal": 16,
+        "humanAnnotated": false
+      },
+      "cost": {
+        "hotP50Ms": 3265,
+        "hotP95Ms": 5169,
+        "coldP95Ms": 8827,
+        "meanCPUSeconds": 4.334099264705882
+      },
+      "evidence": {
+        "run": "qwen08-suite-1795269748484",
+        "manifestSha256": "8e93f0b1fb8af12b07b4e1cbf495932229ba82e3a69a718a806717bde36421b8",
+        "generalizationManifestSha256": "bc0c027bca4d4327aec9dc1d70737846eb500c7ed1db9166e0f2dff7b89986e9",
+        "configSha256": "87eafbf056549e8388f708541f78334c0cd544ae63219706062d9384f4c5f572",
+        "report": "docs/DESKTOP-LIGHTWEIGHT-VISION-SELECTION-EXECUTION-20261121.md"
+      },
+      "minIntervalMs": 30000,
+      "perMinute": 2,
+      "idleTtlMs": 60000,
+      "allowGameCpu": true,
+      "guardianSha256": "e67ec3fec6b9aa95f8e13c78de4bb9ad7e22b2ba64add3696a2d19bf1cfcde39",
+      "artifacts": [
+        {
+          "role": "model",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\models\\qwen35-08-q4_k_m.gguf",
+          "sha256": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f"
+        },
+        {
+          "role": "projector",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\models\\mmproj-qwen35-f16.gguf",
+          "sha256": "5ba2eb9bf28c5b5ff7a705f07bd9269f0f2dbd6cb2b4c46d5f98ed8d15d18883"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-base.dll",
+          "sha256": "3142d5e5e24a2ae3557f8feeb1388d36ee29ad46ba3338856ba2784a859597ae"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-alderlake.dll",
+          "sha256": "3ec095701397555c3fd41563d07f0d4acbb06db34a8f7b25f45057bdb98c2dae"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-cannonlake.dll",
+          "sha256": "1aa16208b409b46266d22ef560974c61d8288ded0c534242530e62df735f9210"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-cascadelake.dll",
+          "sha256": "0103b491e6a12608a4d0733e88660c49240551a2f7d15c4220470c6f2e038970"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-cooperlake.dll",
+          "sha256": "c54a85f961d550a08f9edcbc07180f99188b188d81e6de52a5b2c3bbe1a66bc1"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-haswell.dll",
+          "sha256": "fb6cbe2fb9ed5fda47b83e7e7ed22e3602bd6b5b29b7478c8857827fbff3063c"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-icelake.dll",
+          "sha256": "83e57df06525ba8ba63becbd1a18ac934ac185d7060dd9b9e043990e48f361ba"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-ivybridge.dll",
+          "sha256": "280b52569b0da9f3b284f2897f6d982b38924df9dfcaeb6a21b388a7ee0578d0"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-piledriver.dll",
+          "sha256": "16da070f89556684d31d241a60a4a5d019da1bc4548a16fd8b0f471b179bd339"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-sandybridge.dll",
+          "sha256": "1b4eb9ee95b230233d722eef192852ab2bae14836ebf17c865ce112455bb8870"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-sapphirerapids.dll",
+          "sha256": "01508df1a28c401d01c35ed6a824b69000f25f3dcd95b76b8ecf261c54416634"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-skylakex.dll",
+          "sha256": "e46e54b12c60949cef732354c985c7ff66830fb024b7f15c9d76fe2a8e271561"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-sse42.dll",
+          "sha256": "ee28850ff8e69d0ab15741695b56c97d3b3927253fb06a9fb2cb7abbc20177b9"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-x64.dll",
+          "sha256": "91ea49353c4aea6d600cb4842e335828f5035fb7521a9e711a2d8bf280967e66"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-cpu-zen4.dll",
+          "sha256": "8417ef71b64cab77104332d91fbf6a6790951ed07b9444f959776c667fcb0d32"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-rpc-server.exe",
+          "sha256": "dde6fbff1a2e2f6256132e09638facb4048f27833c2fea130ab02c2d6a8601db"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml-rpc.dll",
+          "sha256": "fcdeadf18e315bebdcc9cbd3873d6ce6ea7e68174514e7d5cff138d85d9be5d2"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\ggml.dll",
+          "sha256": "2dcc36ec7bf96f48206679124fe875c2a8f3e86a4c0438ac17bb6fc24122369d"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\libomp.dll",
+          "sha256": "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-batched-bench-impl.dll",
+          "sha256": "f3d9e473d0769fc62a4531f4856582c5bb68ea385ce631a41d2e8a0b735e946f"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-batched-bench.exe",
+          "sha256": "2c25d30f812673cc6942200d342c5a606ba1cc081a7225b3afaad5f6434ee73b"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-bench-impl.dll",
+          "sha256": "2c9c13cb2f11bb93740d26f9286f6922da753d92b0607884f6827c088b41b8e9"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-bench.exe",
+          "sha256": "1002fbffb59c6f52e8b11082e35f055a496ded1ae86f5c760258ba58a63cecc1"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-cli-impl.dll",
+          "sha256": "a9b8e55b7c3b2e261a9d72f101ac68d7d6f49e20f54c20e656bafee833edf7be"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-cli.exe",
+          "sha256": "92aca23d1c3fd3f2c5442df493d4cb0e45e204af12648a532c3ad4121735ebed"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-common.dll",
+          "sha256": "a5d1258ba96f061772f4cf5cdefb3e45e2d38a5412b8343063d4689c80099e2d"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-completion-impl.dll",
+          "sha256": "adf32db8008c925ffd79ceb9b29a6ab0297b7db2d723dffa380103adfcaee89a"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-completion.exe",
+          "sha256": "547c085c50d59c0507e749242639a969b2aedc280b7a1f838cba9fba2e7fdaea"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-connect.exe",
+          "sha256": "9f2bdd778f96971995a80add8d6b2478c156f799933337a19dbf80cdaad21b1d"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-fit-params-impl.dll",
+          "sha256": "95a46bcae39e9ee225a585275c39f403091c87e74483edb79ca32f7e08394585"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-fit-params.exe",
+          "sha256": "7adcab0ef3a3584b22160572b8829db7d3315228700815ca04a35ff020efb717"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-gemma3-cli.exe",
+          "sha256": "940de8a2d239e31de19d2572c85156569f2024ebde5812d58692898216c92535"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-gguf-split.exe",
+          "sha256": "ca742e083cac96f839174fe50758b5a978294db1e8eee5b94cad85e872bbb7ff"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-imatrix.exe",
+          "sha256": "915fc9ba518779b2437b81b5eb082fa3a63bcd950469987b584598a4e389ca21"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-llava-cli.exe",
+          "sha256": "940de8a2d239e31de19d2572c85156569f2024ebde5812d58692898216c92535"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-minicpmv-cli.exe",
+          "sha256": "940de8a2d239e31de19d2572c85156569f2024ebde5812d58692898216c92535"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-mtmd-cli.exe",
+          "sha256": "841a7387425b2e4c6624f6b7d392df83253d8fae4cfd17423b754035e7e1be1d"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-mtmd-debug.exe",
+          "sha256": "1fdef371cb1235948b962e62011db5283da9c85db44b7372716cb073ecc93f8a"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-perplexity-impl.dll",
+          "sha256": "5c34adf73d1c970dee26847fb32e3d858ef7c78f0efb8425936f7aee406b4c4f"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-perplexity.exe",
+          "sha256": "3229c392aa2fa5db8053355c68d7b38ac758ce4f2acb483d6624644798d5c3fe"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-quantize-impl.dll",
+          "sha256": "958b4d9293bae024e659825235a31619f929249ac35bb66c526b1e89732bfe1b"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-quantize.exe",
+          "sha256": "c6ddffbce05011b304a624da71da3a81c91f9d730a0b71064977aed9608541e6"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-qwen2vl-cli.exe",
+          "sha256": "940de8a2d239e31de19d2572c85156569f2024ebde5812d58692898216c92535"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-results.exe",
+          "sha256": "4e8a103001bc108ab0c7297e9b1012f04077af30f1e04c63f2de9395315c8ebd"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-server-impl.dll",
+          "sha256": "1d2f85afd4cfd9fb0d71ecdadd43bb503d40eead02243e04c6b36f8a20f87b97"
+        },
+        {
+          "role": "runtime",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-server.exe",
+          "sha256": "3f174185d1af380f434d674eb7df396a9c6246c7c3ea42379c46cdbf690ad784"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-tokenize.exe",
+          "sha256": "c3e1854040c51523b3ec80fd7775d0867388cd8c6994914954e76c071b9d69d6"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama-tts.exe",
+          "sha256": "fd105da31f0ba7689eae67bf22c2929c7862650858d1752727590ba0a4c8f286"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama.dll",
+          "sha256": "0110ca93c47629bf5c41a30bb8b4232f3ddc720771a0727b463941505602737e"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\llama.exe",
+          "sha256": "8fde6a155c1322faa3f85a6755a1b0954cd24e57b99d528f21c5529268aa1121"
+        },
+        {
+          "role": "runtime-dependency",
+          "path": "C:\\Users\\user\\AppData\\Local\\ryza-assistant-app\\vision-trial\\runtime\\b12606\\mtmd.dll",
+          "sha256": "e0ef98b8cd2790e97e1f10681835ff7fa4376f7bd49c87cfd279b6203efa47bc"
+        }
+      ],
+      "deploymentEvidence": {
+        "task": "docs/DESKTOP-08B-LIVE-TRIAL-DEPLOYMENT-TASK-20261121.md",
+        "stableLocalOnly": true
+      },
+      "quantization": "Q8_0",
+      "ggufFileType": 7,
+      "quantizationNote": "Actual GGUF general.file_type=7. Historical q4_k_m filename is unchanged; model SHA and frozen scores are unchanged."
+    }
+  ]
+}

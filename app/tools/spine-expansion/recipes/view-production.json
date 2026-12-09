@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "sample": "crf_skn_002_0001_99",
+  "identityAuthority": "Ryza 3 original Spine artwork: proportions, facial identity, hair, costume, accessories, linework and shading",
+  "referenceRestriction": "Ryza 2 VRM is spatial/anatomical reference only. Never copy its outfit, hair design, accessories or facial identity into the Ryza 3 Spine assets.",
+  "pairedSeated": "crf_skn_002_0001_01",
+  "stage": "character-specific coverage evidence; artwork production pending",
+  "nativeControlFindings": {
+    "report": "render/native-sweep/output/report.json",
+    "method": "native aim bone translations, not camera rotation",
+    "visualEvidence": "advisory local model judged tested strong offsets still primarily frontal; no true profile/back shown",
+    "validAngleDegrees": null,
+    "reason": "control values have no verified degree mapping"
+  },
+  "viewTargets": [
+    {"id":"front","yaw":0,"pitch":0,"status":"baseline-rendered-not-full-regression-approved"},
+    {"id":"left-front-quarter","yaw":-45,"pitch":0,"status":"requires-artwork-and-binding"},
+    {"id":"right-front-quarter","yaw":45,"pitch":0,"status":"requires-artwork-and-binding"},
+    {"id":"left-profile","yaw":-90,"pitch":0,"status":"requires-artwork-and-binding"},
+    {"id":"right-profile","yaw":90,"pitch":0,"status":"requires-artwork-and-binding"},
+    {"id":"left-rear-quarter","yaw":-135,"pitch":0,"status":"requires-artwork-and-binding"},
+    {"id":"right-rear-quarter","yaw":135,"pitch":0,"status":"requires-artwork-and-binding"},
+    {"id":"back","yaw":180,"pitch":0,"status":"requires-artwork-and-binding"},
+    {"id":"overhead-moderate","yaw":0,"pitch":20,"status":"requires-reference-and-artwork"},
+    {"id":"low-moderate","yaw":0,"pitch":-15,"status":"requires-reference-and-artwork"}
+  ],
+  "angleConvention": "Target reference angles only, not verified supported ranges; positive pitch is viewing down from above",
+  "firstCandidate": {
+    "id":"left-profile-head",
+    "sourceRegions":["034_face","026_nose","037_neck"],
+    "relatedRegions":"all original hair/ear/eye/mouth pieces reviewed as a set",
+    "newEditableParts":["profile-face-cheek-jaw","profile-eye-brow","profile-nose","profile-mouth","far-ear","near-ear","neck-side-overlap","hair-front-profile","hair-back-profile","outfit-specific-head-accessories"],
+    "preserve":"Original front facial attachments, lip sync, artwork and rig untouched",
+    "requiredTests":["source-original side by side identity","individual part transparent edge","face/hair/ear draw order","head turn midpoint","mouth and eye overlay","actual pet-size readability"],
+    "status":"not-produced"
+  },
+  "backDesign": {
+    "reference":"references/local-3d (if rendering succeeds), plus original cropped front/side-overlap pieces",
+    "reliability":"Local 3D Ryza2 model is a structure reference only; exact outfit and Spine style correspondence unresolved",
+    "needsDesignDecisionIfUnreferenced":true
+  },
+  "sourceProtection":"All new pixels, skeletons and atlases remain independent derived assets; never replace production by unreviewed candidate"
+}
