@@ -1,5 +1,7 @@
 # Partner.execute(me);
 
+> **2026-12-10 源码同步：0.98.53-rc.11。** 当前维护的应用位于 [`app/`](app/)，根目录命令已转发到此目录；其他根目录旧代码及旧文档保留作历史资料。安装依赖使用 `npm --prefix app ci`。版本标签、回退和公开范围见 [同步说明](app/docs/PUBLIC-SOURCE-SYNC.md)。
+
 > **名字出处**：程序名 **Partner.execute(me);** 致敬日本音乐组合 **Mili** 的歌曲
 > **《world.execute(me);》**（收录于专辑《Miracle Milk》，2016）。
 > 程序的视觉语言（炭黑单色、电源符号、代码感排版）同样取自该曲 MV。

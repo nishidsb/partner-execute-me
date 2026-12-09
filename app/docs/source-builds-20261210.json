@@ -1,0 +1,1151 @@
+{
+  "schemaVersion": 1,
+  "syncedOn": "2026-12-10",
+  "sourceVersion": "0.98.53-rc.11",
+  "privateAssetsExcluded": true,
+  "packagedBinariesPublished": false,
+  "publicHistoryRewrittenForPrivacyAndAppPrefix": true,
+  "publicTagsIdentifySanitizedSourceNotByteIdenticalPrivatePackages": true,
+  "builds": [
+    {
+      "buildId": "0.98.53-rc.1-gc5b01df-in57348742-b01",
+      "appVersion": "0.98.53-rc.1",
+      "stage": "G1",
+      "builtAt": "2026-12-07T09:02:07.711Z",
+      "tag": "build/0.98.53-rc.1-gc5b01df-in57348742-b01",
+      "localSourceCommit": "c5b01df9eefac3cece70522a618b4caa5f78f48b",
+      "publicSourceCommit": "d121c015597b8d579a0d8c719a56365f2c7c42b1",
+      "status": "historical-source",
+      "inputsDigest": "57348742779a6439b731ada37b5dfbff5722afef3025f1e33741fbb440d5c5de",
+      "lockfileSha256": "072630d046c65e32c0bb770ef6cf7f7197549400d2c19e6a51b609d35f84d728",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402720289,
+          "sha256": "e1a0ca067fd1c60701c4d9d02414faeb926f1c5cac72581f768b87e1217c9c17"
+        },
+        "appAsar": {
+          "bytes": 432836060,
+          "sha256": "eac10650f24496671c507b192d7db20d0d3c00a1d21ef71181302b1024db524f"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/main/datadir.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/smokeIsolation.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/main.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check tools/smoke-isolated-candidate.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/datadir.test.js test/build-info.test.js test/i18n.test.js test/companion-ui.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-07T09:05:22.406Z",
+          "passed": false,
+          "failedAssertionCount": 1
+        },
+        {
+          "at": "2026-12-07T09:10:00.196Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-07T09:10:00.196Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.2-g8ff8e7c-in0005122f-b02",
+      "appVersion": "0.98.53-rc.2",
+      "stage": "E1",
+      "builtAt": "2026-12-07T12:57:13.355Z",
+      "tag": "build/0.98.53-rc.2-g8ff8e7c-in0005122f-b02",
+      "localSourceCommit": "8ff8e7c430837a23e7712a23dded4c5cbc261302",
+      "publicSourceCommit": "79554b961982b0f3a940be025e38b781ac68f9c6",
+      "status": "historical-source",
+      "inputsDigest": "0005122f694a96399c58ec7abed4cee9f956951a35e62d5eb9c9d4e2377514c9",
+      "lockfileSha256": "95ba8457e7fd91fdbb6994d5c648ce01c9b84391c7e58ae51b9505af054a303c",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402721370,
+          "sha256": "b168dcf1db7840f65d4c659c40b0fe51347cc37216b640bc46c8a6f04e4fa428"
+        },
+        "appAsar": {
+          "bytes": 432852801,
+          "sha256": "8c52bc2a71b3d82fb12a2a7a89aec01410b68316c20dd508be43d4d8790a0522"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/main/companion/lifeNarrative.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/awayIntent.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/roleAway.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/bodyCap.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/daily-state.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/assistant/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/life-narrative.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/life-narrative.test.js test/activity-return.test.js test/activity-return-timing.test.js test/active-companionship-resume.test.js test/life-blocks-scope.test.js test/presence-state.test.js test/daily-state.test.js test/pc12-rework.test.js test/round5-evolution.test.js test/round6-continuity.test.js test/round8-partner-continuity.test.js test/voice-timing.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-07T12:59:53.740Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-07T12:59:53.740Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.3-g423d1bf-infbbfe633-b03",
+      "appVersion": "0.98.53-rc.3",
+      "stage": "E2",
+      "builtAt": "2026-12-07T13:03:25.553Z",
+      "tag": "build/0.98.53-rc.3-g423d1bf-infbbfe633-b03",
+      "localSourceCommit": "423d1bfcbc2eb6c4881416f0fba014a69a9d8924",
+      "publicSourceCommit": "ca98f2f9d9c3fda38529c6f0e83897ad9a819964",
+      "status": "historical-source",
+      "inputsDigest": "fbbfe6332a9ef1eac1d4de89ed225fff295e46d4e05dfb760d65c9914137d9e5",
+      "lockfileSha256": "eea1315f35041fea329092e1e77268a666830310e7b0c09141c819f25fa35d08",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402728491,
+          "sha256": "82fb612dc35d1a1f070e680154e2e443747e3009132ec08d83dedc79cfa43c65"
+        },
+        "appAsar": {
+          "bytes": 432857315,
+          "sha256": "10a0a1e6374815a3a113e63005b806549a8722a078b74e8edc6bd64efccf89c9"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/assistant/core/config.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/assistant/core/core/usage.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/assistant/core/core/session.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/cache-prefix-diagnostics.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/session-turn-scope.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/cache-prefix-diagnostics.test.js test/system-prompt.test.js test/usage-report.test.js test/tool-schema-minification.test.js test/session-turn-scope.test.js test/partner-npc-p3-transport.test.js test/session-tool-outcome.test.js test/session-receipt-grounding.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-07T13:06:02.010Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-07T13:06:02.010Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.4-g38c807c-inec8aa98c-b04",
+      "appVersion": "0.98.53-rc.4",
+      "stage": "E3",
+      "builtAt": "2026-12-07T13:12:17.364Z",
+      "tag": "build/0.98.53-rc.4-g38c807c-inec8aa98c-b04",
+      "localSourceCommit": "38c807c6ec37aafe3c7416375fb96336948c0f8d",
+      "publicSourceCommit": "613a3ff1e4f13f4a255e728533e7c81f309d92b0",
+      "status": "historical-source",
+      "inputsDigest": "ec8aa98c2095471a1e90f55a7a469b1cd328a63f75917375000c331329dea6ad",
+      "lockfileSha256": "4c04964ac44dc06aa9d9b7e9c3b5e230124441f69c603d1d9890bfede179d1ba",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402735174,
+          "sha256": "0c0d740a4c0175b527bbc982cf7ea5769e3c4b6c83bc91b22d19ebf0328e37df"
+        },
+        "appAsar": {
+          "bytes": 432868913,
+          "sha256": "bd00cfbafc2aa0c00a569412665fdc617aa5f1f7cf088a5d86f836afa094faa3"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/main/companion/ttsTiming.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/ttsEndpointLane.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/tts.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/ttsLocal.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/speechSession.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/assistant/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/preload/overlay.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/renderer/overlay/pet.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/tts-timing.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/tts-timing.test.js test/tts-local.test.js test/tts-route.test.js test/tts-cancellation.test.js test/tts-local-cancel.test.js test/tts-endpoint-lane.test.js test/tts-speech-lifecycle.test.js test/tts-audio-caption.test.js test/tts-display-receipt.test.js test/tts-prepared-handoff.test.js test/prepared-speech-owner.test.js test/tts-assistant-subtitle-overlap.test.js test/narration-preparation.test.js test/narration-preparation-host.test.js test/chatter-prepared-speech.test.js test/speech-script.test.js test/narration-scene-generation.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-07T13:14:52.532Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-07T13:14:52.532Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.5-g0ee0ac0-ina06c1cba-b05",
+      "appVersion": "0.98.53-rc.5",
+      "stage": "R1",
+      "builtAt": "2026-12-07T13:26:46.632Z",
+      "tag": "build/0.98.53-rc.5-g0ee0ac0-ina06c1cba-b05",
+      "localSourceCommit": "0ee0ac07057e4445f735df633d732f78407f61cd",
+      "publicSourceCommit": "96f1cf8600150ed10f2105ec9ffa35bcca2f490d",
+      "status": "superseded-or-non-delivery",
+      "inputsDigest": "a06c1cba39cecadd2321100dd02bb9dcf077b44866d46d551438abe314785edb",
+      "lockfileSha256": "610be3d56b6287d85bb0a5a93cefcb0194a9b97c671e8c07ff1c91498303c9a0",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402721682,
+          "sha256": "b478e3a3a38dc9776fcf1b61f84401b16cb9613edc9294adf9afb90a4e1d4303"
+        },
+        "appAsar": {
+          "bytes": 432869215,
+          "sha256": "571a6791a40d4023317fb71a987a590b75675712904a8ea8bfc66b3960aa7d83"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/main/companion/ipcRegister.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/figure-manage.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/r1-companion-domains.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/r1-companion-domains.test.js test/companion-ui.test.js test/figure-manage.test.js test/tool-bridge-wiring.test.js test/presence-state.test.js test/study.test.js test/tts-timing.test.js test/life-narrative.test.js test/cache-prefix-diagnostics.test.js test/build-info.test.js test/datadir.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": []
+    },
+    {
+      "buildId": "0.98.53-rc.5-g45e3949-ina06c1cba-b06",
+      "appVersion": "0.98.53-rc.5",
+      "stage": "R1",
+      "builtAt": "2026-12-07T13:36:12.124Z",
+      "tag": "build/0.98.53-rc.5-g45e3949-ina06c1cba-b06",
+      "localSourceCommit": "45e3949aa9b0f765947532b53ecc8e8e5b3ab0ea",
+      "publicSourceCommit": "97533c583a9fabb762af54a9db74f2a9e9ac5f86",
+      "status": "historical-source",
+      "inputsDigest": "a06c1cba39cecadd2321100dd02bb9dcf077b44866d46d551438abe314785edb",
+      "lockfileSha256": "610be3d56b6287d85bb0a5a93cefcb0194a9b97c671e8c07ff1c91498303c9a0",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402731325,
+          "sha256": "b40267e02a9ce18842fcb8b7f9de6347938f9b59f5c0e437c8868af37cf3ba97"
+        },
+        "appAsar": {
+          "bytes": 432869701,
+          "sha256": "072a1ff82abc55c2aef9637013cbb4f6dabba021cceab8709bff001dfc471e27"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/main/companion/presenceGate.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/studyCoordinator.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/speechOrchestrator.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/ipcRegister.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/r1-companion-domains.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/r1-companion-domains.test.js test/companion-ui.test.js test/figure-manage.test.js test/tool-bridge-wiring.test.js test/presence-state.test.js test/study.test.js test/tts-timing.test.js test/life-narrative.test.js test/cache-prefix-diagnostics.test.js test/build-info.test.js test/datadir.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-07T13:39:23.158Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-07T13:39:23.158Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.6-gae044fd-in9edba303-b07",
+      "appVersion": "0.98.53-rc.6",
+      "stage": "T1",
+      "builtAt": "2026-12-08T10:00:35.617Z",
+      "tag": "build/0.98.53-rc.6-gae044fd-in9edba303-b07",
+      "localSourceCommit": "ae044fd63578110ba781c9fd0224bf8607adb1e8",
+      "publicSourceCommit": "d737445ccde16cbf898dd33ebc1c6e835feb53c2",
+      "status": "superseded-or-non-delivery",
+      "inputsDigest": "9edba303e94af2fc5eded116f88cb78e5425c0705c3bc60d3930a0a732ceff49",
+      "lockfileSha256": "dbff0811f08bcc6bb68ac9127e659ca22f09b479b71cbdb21e276d8ad438bdfc",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402729876,
+          "sha256": "17a0bb4efe0db97cc32a0b4a58c7f9c3fbe35e31f5db92f8ab7aed67f37aa274"
+        },
+        "appAsar": {
+          "bytes": 432878789,
+          "sha256": "945efa6bfa6eede9b2380f3c15e1e8042c9bf786e0db0e9958b4c8d47cf59489"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/main/companion/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/inner.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/self.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/speechOrchestrator.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/ttsTiming.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/renderer/overlay/app.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/renderer/overlay/pet.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/renderer/shared/spine-parts.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/spine-touch-projection.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/touch-reaction-hints.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/spine-touch-projection.test.js test/touch-reaction-hints.test.js test/round20-spine43-hit.test.js test/round20-interaction.test.js test/round16-touch-rework.test.js test/round17-touch-body-reactions.test.js test/reaction.test.js test/touchfb.test.js test/overlay-mouse-pass-through.test.js test/tts-timing.test.js test/tts-speech-lifecycle.test.js test/tts-cancellation.test.js test/tts-local-cancel.test.js test/tts-endpoint-lane.test.js test/tts-assistant-subtitle-overlap.test.js test/assistant-question-delivery.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-08T10:13:31.674Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-08T10:13:31.674Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.6-g4f83837-in9edba303-b09",
+      "appVersion": "0.98.53-rc.6",
+      "stage": "T1",
+      "builtAt": "2026-12-08T10:54:08.346Z",
+      "tag": "build/0.98.53-rc.6-g4f83837-in9edba303-b09",
+      "localSourceCommit": "4f838377f834ea33d29c985586a4a64e3c1e88fe",
+      "publicSourceCommit": "19e8ca5f3c37e4cdca3d922758f31a211cacec60",
+      "status": "historical-source",
+      "inputsDigest": "9edba303e94af2fc5eded116f88cb78e5425c0705c3bc60d3930a0a732ceff49",
+      "lockfileSha256": "dbff0811f08bcc6bb68ac9127e659ca22f09b479b71cbdb21e276d8ad438bdfc",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402724163,
+          "sha256": "182bee2cd267e4e3ab2888bd6abbed97e43788cc61b66ceebe5a9cdd4bcece80"
+        },
+        "appAsar": {
+          "bytes": 432877988,
+          "sha256": "64f40f5740851d7a1d555475b88cf26162c145f1d3698cff6906069af46c6586"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/renderer/overlay/pet.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/touch-reaction-hints.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/spine-touch-projection.test.js test/touch-reaction-hints.test.js test/round20-spine43-hit.test.js test/round20-interaction.test.js test/round16-touch-rework.test.js test/round17-touch-body-reactions.test.js test/reaction.test.js test/touchfb.test.js test/overlay-mouse-pass-through.test.js test/tts-timing.test.js test/tts-speech-lifecycle.test.js test/tts-cancellation.test.js test/tts-local-cancel.test.js test/tts-endpoint-lane.test.js test/tts-assistant-subtitle-overlap.test.js test/assistant-question-delivery.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-08T11:18:30.460Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-08T11:18:30.460Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.7-g1139b2f-ine4b30be2-b10",
+      "appVersion": "0.98.53-rc.7",
+      "stage": "candidate",
+      "builtAt": "2026-12-08T16:27:48.921Z",
+      "tag": "build/0.98.53-rc.7-g1139b2f-ine4b30be2-b10",
+      "localSourceCommit": "1139b2fdfb517d7a2df5c03dd425f488611d43c7",
+      "publicSourceCommit": "8aa84e85bc05f5c5b813bcc006eb13a4c96cb5f6",
+      "status": "superseded-or-non-delivery",
+      "inputsDigest": "e4b30be209984c58fce7e04f52f323582f63d8d0bcf53cb3138bb0f219e4687f",
+      "lockfileSha256": "35353bf42767f258a8ff3144592357efe3c6c991ba6b4ba01df6d93b1a41c8bc",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402729740,
+          "sha256": "2fc39b40e82101e27838c2c3d43ec2000a6dfefecf8497671bba9a8dfef7ce67"
+        },
+        "appAsar": {
+          "bytes": 432881894,
+          "sha256": "9a85d5c7f73f48f5151a68a0bf56f01ebeab6a7f1d69bb11f1a1e97aadd2ac82"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/assistant/core/core/session.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/assistant/core/core/usage.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/assistant/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/tts.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/ttsLocal.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/renderer/overlay/pet.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/system-prompt.test.js test/cache-prefix-diagnostics.test.js test/usage-report.test.js test/tool-schema-minification.test.js test/tts-timing.test.js test/tts-speech-lifecycle.test.js test/tts-assistant-subtitle-overlap.test.js test/assistant-question-delivery.test.js test/session-turn-scope.test.js test/session-tool-outcome.test.js test/assistant-turn-scope.test.js test/touch-reaction-hints.test.js test/spine-touch-projection.test.js test/round20-spine43-hit.test.js test/round20-interaction.test.js test/round16-touch-rework.test.js test/round17-touch-body-reactions.test.js test/reaction.test.js test/touchfb.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-08T16:35:46.457Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-08T16:35:46.457Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.7-g1139b2f-ine4b30be2-b11",
+      "appVersion": "0.98.53-rc.7",
+      "stage": "candidate",
+      "builtAt": "2026-12-08T16:52:28.902Z",
+      "tag": "build/0.98.53-rc.7-g1139b2f-ine4b30be2-b11",
+      "localSourceCommit": "1139b2fdfb517d7a2df5c03dd425f488611d43c7",
+      "publicSourceCommit": "8aa84e85bc05f5c5b813bcc006eb13a4c96cb5f6",
+      "status": "retained-local-rollback-portable",
+      "inputsDigest": "e4b30be209984c58fce7e04f52f323582f63d8d0bcf53cb3138bb0f219e4687f",
+      "lockfileSha256": "35353bf42767f258a8ff3144592357efe3c6c991ba6b4ba01df6d93b1a41c8bc",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402732608,
+          "sha256": "9b96ce84e0c8d0c9b0930b3a1d8fe625ddae3c4b78b6b43009b10f985c7fb4aa"
+        },
+        "appAsar": {
+          "bytes": 432883407,
+          "sha256": "ff46cc6150e582e6f35bd1dd420675535786a0bd417fde6007776dd0254df8fe"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/assistant/core/core/session.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/assistant/core/core/usage.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/assistant/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/tts.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/ttsLocal.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/renderer/overlay/pet.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/system-prompt.test.js test/cache-prefix-diagnostics.test.js test/usage-report.test.js test/tool-schema-minification.test.js test/tts-timing.test.js test/tts-speech-lifecycle.test.js test/tts-assistant-subtitle-overlap.test.js test/assistant-question-delivery.test.js test/session-turn-scope.test.js test/session-tool-outcome.test.js test/assistant-turn-scope.test.js test/touch-reaction-hints.test.js test/spine-touch-projection.test.js test/round20-spine43-hit.test.js test/round20-interaction.test.js test/round16-touch-rework.test.js test/round17-touch-body-reactions.test.js test/reaction.test.js test/touchfb.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-08T17:03:10.101Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-08T17:03:10.101Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.8-gd05cc27-ina5820b02-b12",
+      "appVersion": "0.98.53-rc.8",
+      "stage": "T3",
+      "builtAt": "2026-12-09T10:31:52.755Z",
+      "tag": "build/0.98.53-rc.8-gd05cc27-ina5820b02-b12",
+      "localSourceCommit": "d05cc2777bf7a709dfece3e1314f6cc0272545d1",
+      "publicSourceCommit": "f945705af725c4d7d9cb6ea3d4f285bf15e689c1",
+      "status": "historical-source",
+      "inputsDigest": "a5820b02644f6180501c58a04ac5958fec9e057e066dcb388f9a2b4beb979899",
+      "lockfileSha256": "c46288831af9ecebae203196f9934eb33a1ce20346c2c79f7dbff768c95ad0c8",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402732124,
+          "sha256": "1e4cf496b689875122dd64199dfc81c375527bc55f75b1f3aa2daad99a342f28"
+        },
+        "appAsar": {
+          "bytes": 432890243,
+          "sha256": "4aa11a7e13081b75d23286c0b9927faff3ed662cda4d22e3aba8afd553db8c9f"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/main/companion/self.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/crossDayCare.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/assistant/core/core/session.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/renderer/overlay/pet.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/chat-mood-warmth.test.js test/cross-day-care.test.js test/life-blocks-scope.test.js test/system-prompt.test.js test/cache-prefix-diagnostics.test.js test/touchfb.test.js test/no-silence-penalty.test.js test/snub.test.js test/local-grounding.test.js test/touch-reaction-hints.test.js test/round13-user-events.test.js test/round14-integration.test.js test/round15-acceptance-fixes.test.js test/mood-face.test.js test/session-turn-scope.test.js test/assistant-turn-scope.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-09T11:23:05.097Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-09T11:23:05.097Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.9-g2315a65-inf3aabcbd-b13",
+      "appVersion": "0.98.53-rc.9",
+      "stage": "T4",
+      "builtAt": "2026-12-09T11:42:06.185Z",
+      "tag": "build/0.98.53-rc.9-g2315a65-inf3aabcbd-b13",
+      "localSourceCommit": "2315a65991df8df948bb84b3cace1e42d416ce5b",
+      "publicSourceCommit": "bfc20a7fed93518f9bcbef7328bb4ee9036b5f16",
+      "status": "retained-local-rollback-portable",
+      "inputsDigest": "f3aabcbdfe0060a97010029f6ad1e98090fa731bb97be0a225a4b628a8c89497",
+      "lockfileSha256": "06b6eb9fb7bc4dd97f62e655227efa124db5c65f474289c1b88d3cab690aad50",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402730073,
+          "sha256": "a8127ed198f15afe2af25694173b6f1644076c18fb7f59f1f95cf81f6cf1b687"
+        },
+        "appAsar": {
+          "bytes": 432891236,
+          "sha256": "ce3141a8fd35ed2c1b140f772a5f9d3fb172ec9addbc7f9dc1dc02f62a8907c6"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/assistant/core/core/session.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/assistant/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/index.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/lifeNarrative.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/roleAway.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check src/main/companion/voiceprint.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/fix-04902-quiet-gate.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/life-narrative.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/r1-companion-domains.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/system-prompt.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/voiceprint.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/r1-companion-domains.test.js test/voiceprint.test.js test/fix-04902-quiet-gate.test.js test/life-narrative.test.js test/round8-partner-continuity.test.js test/system-prompt.test.js test/cache-prefix-diagnostics.test.js test/life-blocks-scope.test.js test/assistant-turn-scope.test.js test/session-turn-scope.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-09T11:45:22.070Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-09T11:45:22.070Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.10-gdf40052-ina074b51f-b14",
+      "appVersion": "0.98.53-rc.10",
+      "stage": "T4-hotfix",
+      "builtAt": "2026-12-09T12:34:21.281Z",
+      "tag": "build/0.98.53-rc.10-gdf40052-ina074b51f-b14",
+      "localSourceCommit": "df40052c1bbd73714e852097d82af2fdc9e6aba2",
+      "publicSourceCommit": "1f3c0c34b53199eed4d49eefea080c697252a762",
+      "status": "current-local-runtime",
+      "inputsDigest": "a074b51fed00e4512e7c6ab35f76bdd1180cef7ecc75c184c227a0ae1ccd7407",
+      "lockfileSha256": "c399381a519969542e93c53ba0055c6a2e8ed7c32291c42ea39d6584bed1398c",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402733402,
+          "sha256": "d0f51c1d18019c8a2fd5526cafb4a644924d12ee25e0c8bc60c7f2507d292a30"
+        },
+        "appAsar": {
+          "bytes": 432890051,
+          "sha256": "111ff7561c2f047774aa15eb6408fe97cb891cc2ec1d656213a74dac64dbd828"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node --check src/renderer/overlay/pet.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --check test/mood-face.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node --test --test-concurrency=1 test/mood-face.test.js test/chat-mood-warmth.test.js test/round17-touch-body-reactions.test.js test/round20-interaction.test.js test/touchfb.test.js test/touch-reaction-hints.test.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-09T12:43:27.882Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-09T12:43:27.882Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    },
+    {
+      "buildId": "0.98.53-rc.11-g5558ba9-in8b7a793b-b15",
+      "appVersion": "0.98.53-rc.11",
+      "stage": "N1",
+      "builtAt": "2026-12-09T15:59:16.528Z",
+      "tag": "build/0.98.53-rc.11-g5558ba9-in8b7a793b-b15",
+      "localSourceCommit": "5558ba9caf8fcd33dc07d7f3c663877c3b5d97ce",
+      "publicSourceCommit": "405cd57c9fabc0d894ba3205c5b61d81339af0c3",
+      "status": "latest-candidate-not-human-accepted",
+      "inputsDigest": "8b7a793b779e5b76e104a3d6ba6f665e5718276904cd42d19845c1dd31a13fcf",
+      "lockfileSha256": "7da0cbc669cef12790badd5eecd2ebba4395053e920c65f50e0fcc4d53b17ec2",
+      "privatePackagedArtifactDigests": {
+        "portableExe": {
+          "bytes": 402719526,
+          "sha256": "5949c10f43ff1b809f880b611d903a53dcdd47615bd1520f8a3d313a1a91fa9e"
+        },
+        "appAsar": {
+          "bytes": 432893902,
+          "sha256": "9f19de65fbc1bef84f44bbd30f4c3f156c165866fc6bd71446694b670fbc78d2"
+        }
+      },
+      "checks": {
+        "passed": true,
+        "commands": [
+          {
+            "cmd": "node tools/audit.js",
+            "exitCode": 0,
+            "status": "passed"
+          },
+          {
+            "cmd": "node tools/wirecheck.js",
+            "exitCode": 0,
+            "status": "passed"
+          }
+        ]
+      },
+      "isolatedSmokeSummaries": [
+        {
+          "at": "2026-12-09T16:05:22.565Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        },
+        {
+          "at": "2026-12-09T16:05:22.565Z",
+          "passed": true,
+          "failedAssertionCount": 0
+        }
+      ]
+    }
+  ]
+}

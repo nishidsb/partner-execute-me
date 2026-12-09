@@ -78,7 +78,9 @@ test('legacy evidence remains references even when its prose calls itself truste
  assert.deepEqual(b.actorEvidence,[]);assert.equal(verdict('窗外雨滴打湿纸页。',b).ok,false)
 })
 
-test('both retained production counterexamples now fail without altering historical evidence',()=>{
+test('both retained production counterexamples now fail without altering historical evidence',{
+ skip:fs.existsSync(path.join(__dirname,'../work/grounding-09836-counterexamples.json'))?false:'Private production evidence remains local; public synthetic coverage runs separately.'
+},()=>{
  const evidence=JSON.parse(fs.readFileSync(path.join(__dirname,'../work/grounding-09836-counterexamples.json'),'utf8'))
  for(const row of evidence.counterexamples){
   const result=grounding.validate(row.input.content,row.input.spec)
