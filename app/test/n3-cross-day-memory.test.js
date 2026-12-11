@@ -147,6 +147,74 @@ test('Session.send rejects unbound, fictional, character-utterance, corrected, c
   assert.doesNotMatch(JSON.stringify(f.captures.at(-1).context.memoryCandidates), /资格考试|故事里|在家休息/)
 })
 
+test('mixed or ambiguous subjects stay ordinary through extractTurn, Session.send and both CJS care sources', async t => {
+  const f = await fixture(t)
+  const now = Date.now(), previousAt = now - 9 * HOUR
+  const reports = [
+    '我今天有点担心小明，他明天准备参加考试。',
+    '我非常担心小明明天去参加考试。',
+    '我知道小明明天准备参加考试。',
+    '小明明天准备参加考试，我很担心。',
+    '我很担心小明，明天要去考试。',
+    '我明天准备陪小明参加考试。',
+    '我很开心，明天小明要参加考试。',
+    "I'm worried about Ming; he is taking an exam tomorrow.",
+    'I know Ming is going to take an exam tomorrow.',
+    'My friend is taking an exam tomorrow and I feel very worried.',
+    "Tomorrow Ming is taking an exam; I'm worried.",
+    '我弟弟明天准备参加考试。', '我家小明明天准备参加考试。', '我妻子明天准备参加考试。',
+    '我喜欢的小明明天准备参加考试。', 'I am worried Ming has an exam tomorrow.',
+    'I worry that Ming is taking an exam tomorrow.', 'I am sad because Ming is taking an exam tomorrow.',
+    '我准备的学生明天要去参加考试。', '我计划小明明天去参加考试。',
+    'I have a brother taking an exam tomorrow.', 'I am with Ming who is taking an exam tomorrow.',
+    'I am planning for Ming to take an exam tomorrow.',
+    'I am taking Ming to an exam tomorrow.', 'I will make Ming attend an exam tomorrow.',
+    'I am planning to send Ming to an exam tomorrow.', '私が心配している明さんは明日試験を受けます。'
+  ]
+  for (const [i, text] of reports.entries()) {
+    const roleId = 'mixed-subject-' + i, workspace = f.workspaceDir(roleId)
+    const added = f.memory.extractTurn(roleId, text, '', previousAt)
+    assert.ok(added.length, 'ordinary source recall remains available: ' + text)
+    assert.ok(added.every(row => row.importance <= 2), text)
+    const session = f.session(roleId, previousAt)
+    await session.value.send('早上好。', { vision: false })
+    assert.deepEqual(f.captures.at(-1).context.memoryCandidates, [], text)
+    assert.doesNotMatch(session.requests.at(-1).messages[0].content, /跨天轻惦记/, text)
+
+    // Old or externally produced high-importance rows must be rechecked by
+    // Session, independently of the corrected extraction weight.
+    const effective = f.memory.effective
+    try {
+      f.memory.effective = id => id === roleId ? added.map(row => ({ ...row, importance: 5 })) : effective(id)
+      const inflated = f.session(roleId, previousAt)
+      await inflated.value.send('早上好。', { vision: false })
+      assert.deepEqual(f.captures.at(-1).context.memoryCandidates, [], text)
+      assert.doesNotMatch(inflated.requests.at(-1).messages[0].content, /跨天轻惦记/, text)
+    } finally { f.memory.effective = effective }
+
+    const envelope = userReport(roleId, workspace, text, previousAt, 'mixed-' + i)
+    const sourceRow = envelope.sources[0]
+    const candidate = { id: 'mixed', roleId, workspace, cat: 'task', importance: 5,
+      world: 'user-report', subject: 'user', at: previousAt, recordedAt: previousAt,
+      raw: text.slice(0, 80), memorySourceRequired: 1, memorySource: envelope,
+      sourceRefs: [{ source: sourceRow.id, quote: text }] }
+    const options = { roleId, workspace, now, prevUserAt: previousAt }
+    assert.equal(care.block({ ...options, memoryCandidates: [candidate] }), '', text)
+    assert.equal(care.block({ ...options, events: [{ id: 'mixed-native', kind: 'work', stage: 'doing',
+      raw: text, channel: 'desktop', startedAt: previousAt,
+      evidence: [{ text, channel: 'desktop', at: previousAt }] }] }), '', text)
+  }
+  for (const [i, text] of ['I am taking an exam tomorrow, and I feel very worried.', '私は明日試験を受けます。'].entries()) {
+    const roleId = 'direct-subject-positive-' + i
+    assert.ok(f.memory.extractTurn(roleId, text, '', previousAt).some(row => row.importance >= 3))
+    const session = f.session(roleId, previousAt)
+    await session.value.send('早上好。', { vision: false })
+    assert.ok(f.captures.at(-1).context.memoryCandidates.length >= 1, text)
+    assert.ok(f.captures.at(-1).context.memoryCandidates.every(row => row.raw === text.slice(0, 80)), text)
+    assert.equal(session.requests.at(-1).messages[0].content.match(/跨天轻惦记/g)?.length, 1, text)
+  }
+})
+
 test('CJS fallback rejects stale, fictional, assistant, unbound and cross-scope candidates', () => {
   const now = Date.now(), previousAt = now - 9 * HOUR
   const workspace = path.join(os.tmpdir(), 'n3-care-role-a')
@@ -184,6 +252,6 @@ test('CJS fallback rejects stale, fictional, assistant, unbound and cross-scope 
     memorySource: assistant, sourceRefs: [{ source: 'assistant-source', quote: assistant.sources[0].text }], raw: assistant.sources[0].text }
   assert.equal(care.block({ ...options, memoryCandidates: [characterReport] }), '')
   assert.match(care.block({ ...options, events: [{ id: 'native', kind: 'work', stage: 'doing', channel: 'desktop',
-    raw: '原生用户事件', startedAt: previousAt, evidence: [{ text: '原生用户事件', at: previousAt, channel: 'desktop' }] }] }), /原生用户事件/,
+    raw: '我去上合成课了', startedAt: previousAt, evidence: [{ text: '我去上合成课了', at: previousAt, channel: 'desktop' }] }] }), /我去上合成课了/,
   'a valid native userEvent takes precedence over a memory fallback')
 })
