@@ -24,6 +24,8 @@
  *   - 可基于真实材料自然开启一个话题；不连续催问、不提醒、不说教
  */
 const llm = require('./llm')
+const cadenceMod = require('./personaCadence')
+const { sampleFreeGap } = require('./rhythm')
 const voicesim = require('./voicesim')
 const dayflow = require('./dayflow')   // 0.46.59 时间单源：nowBlockOf 与回复/自主活动共用一块
 const senses = require('./senses')     // 0.60.1 感知边界：没摄像头=看不见他的脸/动作，别编造
@@ -207,6 +209,13 @@ function createChatter (deps) {
   // A durable proactive preference should shape the choice to share when this
   // pass already has grounded material; it must not invent a topic or bypass gates.
   const proactivePreference = deps.proactivePreference || (() => ({ level: 'normal' }))
+  const cadence = () => cadenceMod.resolve(deps.getCadence?.())
+  function turningPoint () {
+    try {
+      const point = deps.turningPoint?.()
+      return point?.id && point.at <= now() && point.expiresAt > now() ? point : null
+    } catch { return null }
+  }
   function proactiveFactor () {
     try {
       const pref = proactivePreference() || {}
@@ -358,8 +367,13 @@ function createChatter (deps) {
     try { free = !!freeMode() } catch { }
     let pref = 1
     try { pref = Number(prefMult()) || 1 } catch { }
-    const factor = moodFactor * pref * (free ? proactiveFactor() : 1)
+    const factor = moodFactor * pref * (free && !deps.getCadence ? proactiveFactor() : 1)
+    // The existing scheduler keeps spontaneous sharing, with more space when
+    // there is no fresh real transition. A transition is never a gate bypass.
+    const transitionScale = deps.turningPoint && !turningPoint() ? 1.35 : 1
     if (free) {
+      if (deps.getCadence) return Math.min(MAX_GAP, Math.max(30_000,
+        Math.round(sampleFreeGap(cfgGet(), rand, cadence()) * factor * transitionScale)))
       /* 0.58.2 免预算：没有预算可等，节奏按「人什么时候会再冒一句」来掷——
          多数 2.5~6.5 分钟一次，偶尔 45~90 秒接一句（像话赶话）。
          不设每小时次数，但也不均匀：均匀就是节拍器。 */
@@ -373,7 +387,7 @@ function createChatter (deps) {
         ms = st.nextInMs > 0 ? st.nextInMs + 15_000 : 2 * 60 * 1000
       } catch { }
     }
-    return Math.min(MAX_GAP, Math.max(MIN_GAP, Math.round(ms * factor)))
+    return Math.min(MAX_GAP, Math.max(MIN_GAP, Math.round(ms * factor * transitionScale)))
   }
 
   function schedule (ms) {
@@ -880,7 +894,11 @@ function createChatter (deps) {
     poke (eventId) {
       if(stopped||!eventId||eventId===lastPoke)return false
       lastPoke=String(eventId)
-      const delay=(45+rand()*45)*1000
+      // A quiet preference keeps priority over an exciting event or card.
+      const scale = deps.getCadence ? cadence().freeGapScale : 1
+      const point = turningPoint()
+      const floor = deps.getCadence ? Math.max(30_000, 30_000 * cadence().quietFloorScale) : 30_000
+      const delay=Math.max(floor, (point ? 20+rand()*20 : 45+rand()*45)*1000*scale)
       if(deciding){
         const at=now()+delay
         queuedPoke=queuedPoke?{id:lastPoke,at:Math.min(queuedPoke.at,at)}:{id:lastPoke,at}

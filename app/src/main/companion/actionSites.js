@@ -29,6 +29,14 @@ const RENDERER_PATTERN = { id: 'play-actions', re: /playActions\(/g }
  */
 const SITES = [
   {
+    file: 'src/main/companion/index.js',
+    scanner: 'main',
+    pattern: "bcastCmd({ kind: 'act', actions: command.actions",
+    count: 1,
+    outlet: 'quiet-presence',
+    note: '既有心跳内的静默陪伴动作，quietPresence 先经 actionGate 和全局冷却，宿主同步复验角色范围'
+  },
+  {
     file: 'src/main/companion/attentionRuntime.js',
     scanner: 'main',
     pattern: "bcastCmd({ kind: 'act', actions: r.acts",

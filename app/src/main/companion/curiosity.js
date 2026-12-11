@@ -187,6 +187,7 @@ function createCuriosity (deps) {
   const say = d.say || (async () => { })
   const proactivePreference = d.proactivePreference || (() => ({ level: 'normal', mult: 1 }))
   const rand = d.rand || Math.random
+  const now = typeof d.now === 'function' ? d.now : Date.now
   const askOverride = typeof d.ask === 'function' ? d.ask : null // 测试注入用
   // 0.42.0：她「做事」的节拍是这条通道自己的（20~60 分钟一件），
   // 但「说出来」要经过全局节奏器——不然三路各自开口，听起来还是各说各的
@@ -197,17 +198,29 @@ function createCuriosity (deps) {
   const contextKey=typeof d.contextKey==='function'?d.contextKey:()=>''
 
   function expressionChance () {
+    // Reading/thinking retains its own schedule. Only the chance to interrupt
+    // is weighted toward a fresh, host-verified transition.
+    let transitionWeight = 1
+    if (typeof d.turningPoint === 'function') {
+      try {
+        const point = d.turningPoint(), at = now()
+        transitionWeight = point?.id && Number.isFinite(point.at) && at - point.at >= 0 && at - point.at <= 90000 && point.expiresAt > at ? 1.15 : 0.5
+      } catch { transitionWeight = 0.5 }
+    }
+    let chance = SAY_CHANCE
     try {
       const pref = proactivePreference() || {}
       const level = String(pref.level || 'normal')
-      if (level !== 'more' && level !== 'less') return SAY_CHANCE
-      const fallback = level === 'more' ? 0.6 : 2.5
-      const value = Number(pref.mult)
-      const mult = Number.isFinite(value) && value > 0 ? value : fallback
-      return level === 'more'
-        ? Math.min(0.7, SAY_CHANCE / Math.max(0.4, mult))
-        : Math.max(0.05, SAY_CHANCE / Math.min(2.5, Math.max(1.1, mult)))
-    } catch { return SAY_CHANCE }
+      if (level === 'more' || level === 'less') {
+        const fallback = level === 'more' ? 0.6 : 2.5
+        const value = Number(pref.mult)
+        const mult = Number.isFinite(value) && value > 0 ? value : fallback
+        chance = level === 'more'
+          ? Math.min(0.7, SAY_CHANCE / Math.max(0.4, mult))
+          : Math.max(0.05, SAY_CHANCE / Math.min(2.5, Math.max(1.1, mult)))
+      }
+    } catch { }
+    return Math.min(0.7, chance * transitionWeight)
   }
 
   let timer = null

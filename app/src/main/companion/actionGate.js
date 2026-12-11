@@ -65,6 +65,16 @@ const OUTLETS = {
     /* 听/说/想：身体归语音与表情，不许随机叠姿态（任务书 B3/R5） */
     blockStates: ['listening', 'speaking', 'thinking']
   },
+  'quiet-presence': {
+    label: '转折时刻静默微动作',
+    kind: 'ambient',
+    stateSource: 'attentionState',
+    seq: 'input-edge',
+    atMeaning: '本拍已核验的输入或桌面转折',
+    ttlMs: 2500,
+    dedupeMs: 120000,
+    blockStates: ['listening', 'speaking', 'thinking', 'resting']
+  },
   restore: {
     label: '恢复补演（让位后补回被打断的动作）',
     kind: 'restore',
