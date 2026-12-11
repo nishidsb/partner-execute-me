@@ -260,8 +260,8 @@ test('T3 production life → Session: 8h first turn uses one role-scoped event, 
       f.activate(role)
       // Existing ledger contains a literal user report from the prior visit.
       userEvents.save(f.workspaces[role], { events: [{ id: role, kind: 'work', stage: 'doing',
-        channel: 'desktop', raw: role + '-USER-REPORT', startedAt: f.now - 9 * 3600e3, stageAt: f.now - 9 * 3600e3,
-        evidence: [{ text: role + '-USER-REPORT', at: f.now - 9 * 3600e3, channel: 'desktop' }] }] })
+        channel: 'desktop', raw: '我去参加考试了 ' + role + '-USER-REPORT', startedAt: f.now - 9 * 3600e3, stageAt: f.now - 9 * 3600e3,
+        evidence: [{ text: '我去参加考试了 ' + role + '-USER-REPORT', at: f.now - 9 * 3600e3, channel: 'desktop' }] }] })
       sessions[role].history = [{ role: 'user', content: 'old real user message', at: f.now - 8 * 3600e3 }]
       await sessions[role].send('今天过得怎么样？')
       const system = h.captured.at(-1).messages[0].content
@@ -279,8 +279,8 @@ test('T3 production life → Session: 8h first turn uses one role-scoped event, 
 test('T3 cross-day care cold start, user sleep, role away, missing role and inactive gates fail closed', () => {
   const f = fixture()
   try {
-    userEvents.save(f.workspaces['role-a'], { events: [{ kind: 'work', stage: 'doing', channel: 'desktop', raw: 'SOURCE-A', startedAt: f.now - 9 * 3600e3,
-      evidence: [{ text: 'SOURCE-A', at: f.now - 9 * 3600e3, channel: 'desktop' }] }] })
+    userEvents.save(f.workspaces['role-a'], { events: [{ kind: 'work', stage: 'doing', channel: 'desktop', raw: '我去参加考试了 SOURCE-A', startedAt: f.now - 9 * 3600e3,
+      evidence: [{ text: '我去参加考试了 SOURCE-A', at: f.now - 9 * 3600e3, channel: 'desktop' }] }] })
     const ctx = { prevUserAt: f.now - 8 * 3600e3 }
     assert.match(f.life('role-a', '', ctx).crossDayCare, /SOURCE-A/)
     assert.equal(f.life('role-a', '', { prevUserAt: 0 }).crossDayCare, undefined)

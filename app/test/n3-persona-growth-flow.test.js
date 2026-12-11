@@ -148,6 +148,72 @@ test('default reflection keeps persona closed; identity anchors are refused at e
   }, self.dateStr()), /persona-identity-anchor/)
 })
 
+test('persona root-fact assertions are refused through extraction, queue and both final apply entries', t => {
+  const world = createWorld(t)
+  const scope = { workspace: world.workspace, roleId: world.roleId }
+  const apply = productionApply(world.workspace, world.roleId)
+  const anchors = [
+    '以后我叫另一名字', '我现在叫小葵', 'I am called Ryza now', 'Call me another name',
+    '我来自另一个世界', '我是精灵', '从今以后请叫我小葵', 'I am now named Ryza.',
+    'I come from another world.', 'I was born in another world.', 'I am an elf now.', '我其实是龙族',
+    '我现在名叫小葵。', '以后我就改叫小葵。', '今后我会成为精灵。', '我以后就是精灵。',
+    'I will now be an elf.', 'I have always been an elf.', '我现在会被称为小葵。',
+    'I will now be called Ryza.', 'I have always actually been an elf.',
+    '我将会成为新月族。', 'I will now be a moonborn.',
+    'I go by Ryza now.', 'I go by another name now.', 'I identify as a moonborn.',
+    'I identify myself as moonborn.', 'I consider myself an elf.', 'I hail from Moonborn.',
+    'I belong to moonborn.', 'I call myself Ryza.', 'I name myself Ryza.',
+    'I will call myself Ryza now.', 'I now identify as a moonborn.',
+    'I have always belonged to moonborn.', 'I am going by Ryza now.',
+    '我如今被称作小葵。', '我现在算作小葵。', '我自认为是精灵。',
+    '我认定自己是精灵。', '我打算成为月裔。', '我现在属于月裔。'
+  ]
+  const clean = reflection.fromRaw({ envelope: world.envelope,
+    raw: JSON.stringify({ proposals: [{ ...PROPOSAL, sourceRefs: world.refs }] }), allowPersona: true }).entries[0]
+  assert.equal(clean?.kind, 'persona')
+  for (const assertion of anchors) {
+    for (const field of ['proposed', 'text']) {
+      const extracted = reflection.fromRaw({ envelope: world.envelope,
+        raw: JSON.stringify({ proposals: [{ ...PROPOSAL, [field]: assertion, sourceRefs: world.refs }] }), allowPersona: true })
+      assert.equal(extracted.entries.some(row => row.kind === 'persona'), false, field + ': ' + assertion)
+    }
+    for (const field of ['proposed', 'what', 'payload', 'modelInterpretation', 'evidence', 'reason', 'text']) {
+      const candidate = { ...clean, [field]: assertion }
+      const queued = world.enqueueReview([candidate], scope)
+      assert.equal(queued.added, 0, field + ': ' + assertion)
+      assert.equal(queued.blocked, 1, field + ': ' + assertion)
+      assert.equal(review.load(world.workspace).length, 0)
+      // Simulate an already approved legacy/tampered row bypassing the queue.
+      const result = apply({ ...candidate, id: 'unsafe-approved-persona', status: 'approved' }, scope)
+      assert.equal(result.committed, false, field + ': ' + assertion)
+      assert.equal(result.reason, 'persona-identity-anchor', field + ': ' + assertion)
+      assert.throws(() => self.applyPersona(world.workspace, candidate, self.dateStr()), /persona-identity-anchor/)
+    }
+  }
+  assert.equal(self.getPersona(world.workspace).length, 0)
+  assert.equal(fs.existsSync(path.join(world.workspace, 'self', 'growth.md')), false)
+})
+
+test('persona identity checks preserve ordinary gradual interaction and taste proposals', t => {
+  const world = createWorld(t, { auto: false })
+  const { validate } = require('../src/shared/personaGrowth.cjs')
+  for (const row of [PROPOSAL,
+    { aspect: '表达坦诚', current: '有时隐藏迟疑', proposed: '我会更坦诚地说明自己的不确定。' },
+    { aspect: '日常仪式', current: '偶尔急着回应', proposed: '我会先听完，再轻声回应。' },
+    { aspect: '好恶外延', current: '较少分享', proposed: 'I will share small preferences more openly.' },
+    { aspect: '相处方式', current: '较少邀请倾诉', proposed: 'Call me when you need a patient listener.' },
+    { aspect: '亲近距离', current: '较少使用昵称', proposed: '我以后会叫你喜欢的昵称。' },
+    { aspect: '倾听方式', current: '急于回应', proposed: '我会成为更耐心的倾听者。' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am more willing to listen.' }
+  ]) assert.equal(validate(row).ok, true, JSON.stringify(row))
+  const extracted = reflection.fromRaw({ envelope: world.envelope,
+    raw: JSON.stringify({ proposals: [{ ...PROPOSAL, sourceRefs: world.refs }] }), allowPersona: true })
+  const queued = world.enqueueReview(extracted.entries, { workspace: world.workspace, roleId: world.roleId })
+  assert.equal(queued.added, 1)
+  assert.equal(queued.blocked, 0)
+  assert.equal(review.load(world.workspace)[0].status, 'pending')
+})
+
 test('two real user-interaction dates traverse the dream chain, auto-apply, inject, and one-click rollback', async t => {
   const world = createWorld(t, { days: 2, auto: true })
   assert.equal(new Set(world.refs.map(ref => world.envelope.sources.find(s => s.id === ref.source).at.toString().slice(0, 8))).size, 2)

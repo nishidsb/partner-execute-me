@@ -16,6 +16,7 @@ import { dataPath } from '../config.js'
 import revision from '../../../shared/memoryRevision.cjs'
 import memorySource from '../../../shared/memorySource.cjs'
 import ledgerRead from '../../../shared/memoryLedgerRead.cjs'
+import personalUserReport from '../../../shared/personalUserReport.cjs'
 
 const MAX_FACTS = 1000
 const RECENT_BATCH_TURNS = 4     // 攒够 4 个用户轮次做一次最近记忆整理（参考 batches of 4 turns）
@@ -244,12 +245,6 @@ const LEDGER_RULES = [
 // Importance describes recall value, not truth. Only a direct personal user
 // report receives the new higher initial weight; quoted people, fiction,
 // questions and generated replies keep their full source with ordinary weight.
-function directPersonalReport (text, original = text) {
-  const t = String(text || '').trim()
-  if (!t || /[?？]|如果|假如|假设|要是|故事|小说|剧本|台词|虚构|梦里|听说|听闻|据说|传闻|网上(?:看到|说)|有人(?:说|告诉)|(?:他|她|朋友|同事|家人)(?:说|告诉)|我(?:的)?(?:朋友|同事|家人|同学)|\b(?:if|story|fiction|novel|i heard|apparently|someone said|he said|she said|my friend)\b|物語|小説|もし|聞いた|聞きました|友達が/i.test(String(original || ''))) return false
-  return /(?:^|[，,:：\s]|最近|今天|明天|后天|这周|下周)(?:我|我们|咱们)|\b(?:i|we)\b|(?:私|僕|俺|わたし)(?:は|が)|^(?:明天|后天|下周|这周|最近|今晚|明日|tomorrow|next week).{0,8}(?:要|想|准备|打算|会|つもり|予定|going to)|^(?:喜欢你|爱你|答应你|和你约好|love you)/i.test(t)
-}
-
 /** 她自己话里的问句/自问自答一律不算事实（「守れたのかどうかも」「かな」「吗」）。
  *  只在 assistant 侧生效：主人问「你还记得约定吗」仍然是有用信息。 */
 const SELF_ASK_RE = /[?？]|かどうか|のかな|かなあ|[吗呢][。！!？?]?$|ましょうか|でしょう[か。]?$/
@@ -306,7 +301,7 @@ export function extractTurn (roleId, userText, assistantText, now) {
       if (!kws.length) continue
       const checked = projectedSource(roleId, envelope, [{ source: envelope.sources[0].id, quote: envelope.sources[0].text }], t)
       if (!checked.ok) continue
-      const personal = role === 'user' && directPersonalReport(t, envelope.sources[0].text)
+      const personal = role === 'user' && personalUserReport.isDirect(envelope.sources[0].text) && personalUserReport.isDirect(t)
       const cat = role === 'assistant' || (!personal && PROTECTED_CATS.includes(rule.cat)) ? 'source-memory' : rule.cat
       const key = cat + '|' + checked.key
       if (seen.has(key)) continue

@@ -12,9 +12,7 @@ const ACTIVE_STAGES = new Set(['prepare', 'doing', 'wait', 'consume', 'unknown']
 const USER_CHANNELS = new Set(['desktop', 'im', 'voice'])
 const EVENT_KINDS = new Set(['cook', 'meal', 'errand', 'shower', 'walk', 'work'])
 const memorySource = require('../../shared/memorySource.cjs')
-const REPORTED_USER_TEXT = /(?:故事|小说|剧本|虚构|假设|假如|假定|如果|要是|例如|比如|转述|引用|听说|据说|转告|他说|她说|朋友说|角色(?:说|的台词)|\b(?:if|suppose|imagine|fiction|story|novel|he said|she said|heard that)\b|もし|仮に|小説|物語|台詞)/i
-const OTHER_USER_SUBJECT = /^(?:[「“"『>`]|他|她|他们|她们|别人|有人|朋友|同事|(?:我(?:的)?)(?:朋友|同事|妈妈|爸爸|父母|家人)|(?:he|she|they|my (?:friend|mother|father|colleague))\b|彼[はが女]|友達[はが])/i
-const PERSONAL_USER_REPORT = /(?:我|\bI\b|\bmy\b|私|僕|俺|^最近|^这几天|^今天|^明天|^后天)/i
+const personalUserReport = require('../../shared/personalUserReport.cjs')
 
 /** Native userEvents rows are user utterances by owner contract. Explicit
  * source metadata, when present, must agree; memory/goals rows are not inputs. */
@@ -23,6 +21,7 @@ function candidateOf (event, now, prevUserAt) {
   if (event.world != null && event.world !== 'user-report') return null
   if (event.subject != null && event.subject !== 'user') return null
   if (event.origin != null && event.origin !== 'user-utterance') return null
+  if (!personalUserReport.isDirect(event.raw)) return null
   const startedAt = Number(event.startedAt)
   if (!Number.isFinite(startedAt) || startedAt <= 0 || startedAt > prevUserAt || now - startedAt > EVENT_MAX_AGE_MS) return null
   // noteUserWords may already have processed the current message. Only an
@@ -51,7 +50,7 @@ function memoryCandidateOf (candidate, now, prevUserAt, roleId, workspace) {
   const source = checked.projection.memorySource.sources.find(s => s.id === checked.projection.sourceRefs[0].source)
   if (!source || source.origin !== 'user-utterance' || source.at !== at || source.subject !== 'user' || source.world !== 'user-report') return null
   const original = source.text.trim()
-  if (!PERSONAL_USER_REPORT.test(original) || REPORTED_USER_TEXT.test(original) || OTHER_USER_SUBJECT.test(original)) return null
+  if (!personalUserReport.isDirect(original)) return null
   const raw = original.replace(/[\r\n\t]+/g, ' ').slice(0, 80)
   if (!raw || candidate.raw !== raw) return null
   return { id: String(candidate.id || ''), raw, startedAt: at }

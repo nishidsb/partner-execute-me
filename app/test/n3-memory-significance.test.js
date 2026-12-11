@@ -35,7 +35,10 @@ test('N3 personal recent plans, major appointments and strong emotions receive d
     { text: '我非常难过，整夜都没有缓过来。', cat: 'fact', min: 3, max: 3 },
     { text: '我最近压力大得睡不着。', cat: 'fact', min: 3, max: 3 },
     { text: '我们约好周六一起去看海。', cat: 'promise', min: 5, max: 5 },
-    { text: '我已经原谅你，我们和好了。', cat: 'relation', min: 4, max: 5 }
+    { text: '我已经原谅你，我们和好了。', cat: 'relation', min: 4, max: 5 },
+    { text: 'I am taking an exam tomorrow, and I feel very worried.', cat: 'task', min: 4, max: 4 },
+    { text: 'Tomorrow I am going to an interview.', cat: 'task', min: 4, max: 4 },
+    { text: '私は明日試験を受けます。', cat: 'task', min: 4, max: 4 }
   ]
   for (const [i, entry] of cases.entries()) {
     const role = 'n3-personal-' + i

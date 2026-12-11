@@ -9,6 +9,7 @@ import { getConfig, dataPath } from '../config.js'
 import { createProvider } from '../models/index.js'
 import { memory } from '../memory/memoryStore.js'
 import memorySource from '../../../shared/memorySource.cjs'
+import personalUserReport from '../../../shared/personalUserReport.cjs'
 // S4：PARTNER.md 单文件长期记忆（整份注入 + git 快照）
 import { partner } from '../memory/partner.js'
 import * as tools from '../tools/registry.js'
@@ -164,9 +165,6 @@ function careMemoryCandidates (roleId, prevUserAt, now) {
   if (!(prevUserAt > 0) || now - prevUserAt < gap) return []
   const workspace = partner.workspaceDir(roleId)
   const categories = new Set(['promise', 'task', 'relation'])
-  const reported = /(?:故事|小说|剧本|虚构|假设|假如|假定|如果|要是|例如|比如|转述|引用|听说|据说|转告|他说|她说|朋友说|角色(?:说|的台词)|\b(?:if|suppose|imagine|fiction|story|novel|he said|she said|heard that)\b|もし|仮に|小説|物語|台詞)/i
-  const otherSubject = /^(?:[「“"『>`]|他|她|他们|她们|别人|有人|朋友|同事|(?:我(?:的)?)(?:朋友|同事|妈妈|爸爸|父母|家人)|(?:he|she|they|my (?:friend|mother|father|colleague))\b|彼[はが女]|友達[はが])/i
-  const personal = /(?:我|\bI\b|\bmy\b|私|僕|俺|^最近|^这几天|^今天|^明天|^后天)/i
   const recentState = /(?:准备|打算|计划|安排|考试|面试|复查|就诊|手术|搬家|加班|压力|焦虑|担心|紧张|难过|伤心|难受|害怕|生气|失落|开心|高兴|兴奋|心情|疲惫|很累|不舒服|失眠|\b(?:feel|feeling|worried|anxious|sad|upset|scared|angry|excited|stressed|tired|interview|exam|appointment|planning|plan to)\b|心配|不安|悲しい|嬉しい|つらい|疲れ|試験|面接|予定)/i
   const candidates = []
   for (const fact of memory.effective(roleId)) {
@@ -186,7 +184,7 @@ function careMemoryCandidates (roleId, prevUserAt, now) {
     for (const source of checked.projection.memorySource.sources) {
       if (!selected.has(source.id) || source.origin !== 'user-utterance' || source.world !== 'user-report' || source.subject !== 'user') continue
       const at = Number(source.at), text = source.text.trim()
-      if (!Number.isFinite(at) || at <= 0 || at > prevUserAt || now - at > maxAge || !personal.test(text) || reported.test(text) || otherSubject.test(text)) continue
+      if (!Number.isFinite(at) || at <= 0 || at > prevUserAt || now - at > maxAge || !personalUserReport.isDirect(text)) continue
       if (!categories.has(cat) && !categories.has(proposedCategory) && !recentState.test(text)) continue
       const raw = text.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80)
       if (raw) candidates.push({ id: String(fact.id || ''), roleId: String(roleId), workspace, cat, proposedCategory,
