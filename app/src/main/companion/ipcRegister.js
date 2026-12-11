@@ -124,7 +124,7 @@ function registerMindHandlers (ipcMain, p) {
       const loaded = p.review.loadReceipt(scope.workspace)
       if (!loaded.ok) return { ok: false, error: loaded.reason || 'review-read-failed' }
       let items = loaded.items
-      const retry = action === 'approve' ? items.find(row => row.id === String(id || '') && row.status === 'approved' && row.kind === 'memory' && row.memorySourceRequired === 1) : null
+      const retry = action === 'approve' ? items.find(row => row.id === String(id || '') && row.status === 'approved' && ['memory', 'persona'].includes(row.kind) && row.memorySourceRequired === 1) : null
       const d = retry ? { items, item: retry } : p.review.decide(items, String(id || ''), action === 'approve' ? 'approve' : 'reject')
       items = d.items
       let applied = false
@@ -153,7 +153,7 @@ function registerMindHandlers (ipcMain, p) {
       const ws = p.getCurWsDir()
       if (!ws) return { ok: false, error: 'no-ws' }
       const items = p.review.load(ws)
-      const r = p.review.rollback(items, String(id || ''))
+      const r = p.review.rollback(items, String(id || ''), Date.now(), { workspace: ws, roleId: p.curRoleId() })
       if (r.item) p.review.save(ws, r.items)
       p.log('[review] 回滚 #' + String(id || '') + (r.error ? ' 失败: ' + r.error : ' 成功'))
       return { ok: !r.error, error: r.error }

@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import { getConfig, dataPath } from '../config.js'
 import { createProvider } from '../models/index.js'
 import { memory } from '../memory/memoryStore.js'
+import memorySource from '../../../shared/memorySource.cjs'
 // S4：PARTNER.md 单文件长期记忆（整份注入 + git 快照）
 import { partner } from '../memory/partner.js'
 import * as tools from '../tools/registry.js'
@@ -153,6 +154,47 @@ function takeSelfLedger (roleId) {
 function takeLifeBlocks (roleId, userText, context) {
   if (!lifeBlocksFn) return null
   try { return lifeBlocksFn(roleId, userText, context) || null } catch { return null }
+}
+
+// A care cue is a projection of a current, source-bound user report, not a
+// second memory store or a model summary. Optional cues stay conservative when
+// the original utterance is framed as fiction, a quote or somebody else's life.
+function careMemoryCandidates (roleId, prevUserAt, now) {
+  const gap = 8 * 3600 * 1000, maxAge = 72 * 3600 * 1000
+  if (!(prevUserAt > 0) || now - prevUserAt < gap) return []
+  const workspace = partner.workspaceDir(roleId)
+  const categories = new Set(['promise', 'task', 'relation'])
+  const reported = /(?:故事|小说|剧本|虚构|假设|假如|假定|如果|要是|例如|比如|转述|引用|听说|据说|转告|他说|她说|朋友说|角色(?:说|的台词)|\b(?:if|suppose|imagine|fiction|story|novel|he said|she said|heard that)\b|もし|仮に|小説|物語|台詞)/i
+  const otherSubject = /^(?:[「“"『>`]|他|她|他们|她们|别人|有人|朋友|同事|(?:我(?:的)?)(?:朋友|同事|妈妈|爸爸|父母|家人)|(?:he|she|they|my (?:friend|mother|father|colleague))\b|彼[はが女]|友達[はが])/i
+  const personal = /(?:我|\bI\b|\bmy\b|私|僕|俺|^最近|^这几天|^今天|^明天|^后天)/i
+  const recentState = /(?:准备|打算|计划|安排|考试|面试|复查|就诊|手术|搬家|加班|压力|焦虑|担心|紧张|难过|伤心|难受|害怕|生气|失落|开心|高兴|兴奋|心情|疲惫|很累|不舒服|失眠|\b(?:feel|feeling|worried|anxious|sad|upset|scared|angry|excited|stressed|tired|interview|exam|appointment|planning|plan to)\b|心配|不安|悲しい|嬉しい|つらい|疲れ|試験|面接|予定)/i
+  const candidates = []
+  for (const fact of memory.effective(roleId)) {
+    if (!(Number(fact.importance) >= 3) || /unverified/.test(String(fact.source || '') + String(fact.sourceStatus || ''))) continue
+    const recordedAt = Number(fact.at)
+    if (!Number.isFinite(recordedAt) || recordedAt <= 0 || recordedAt > prevUserAt || now - recordedAt > maxAge) continue
+    const cat = String(fact.cat || ''), proposedCategory = String(fact.proposedCategory || '')
+    if (!['promise', 'task', 'relation', 'fact', 'source-memory'].includes(cat)) continue
+    if ((fact.world != null && fact.world !== 'user-report') || (fact.subject != null && fact.subject !== 'user')) continue
+    if (!categories.has(cat) && !categories.has(proposedCategory) && !['fact', 'source-memory'].includes(cat)) continue
+    const projection = fact.sourceProjection
+    const entry = projection?.memorySource ? { kind: projection.proposedKind, payload: projection.modelInterpretation,
+      memorySourceRequired: fact.memorySourceRequired, memorySource: projection.memorySource, sourceRefs: projection.sourceRefs } : fact
+    const checked = memorySource.projectProposal(entry, { roleId: String(roleId), workspace })
+    if (!checked.ok || checked.projection.world !== 'user-report' || checked.projection.subject !== 'user') continue
+    const selected = new Set(checked.projection.sourceRefs.map(ref => ref.source))
+    for (const source of checked.projection.memorySource.sources) {
+      if (!selected.has(source.id) || source.origin !== 'user-utterance' || source.world !== 'user-report' || source.subject !== 'user') continue
+      const at = Number(source.at), text = source.text.trim()
+      if (!Number.isFinite(at) || at <= 0 || at > prevUserAt || now - at > maxAge || !personal.test(text) || reported.test(text) || otherSubject.test(text)) continue
+      if (!categories.has(cat) && !categories.has(proposedCategory) && !recentState.test(text)) continue
+      const raw = text.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80)
+      if (raw) candidates.push({ id: String(fact.id || ''), roleId: String(roleId), workspace, cat, proposedCategory,
+        importance: Number(fact.importance), world: 'user-report', subject: 'user', at, recordedAt, raw,
+        memorySourceRequired: 1, memorySource: checked.projection.memorySource, sourceRefs: [{ source: source.id, quote: source.text }] })
+    }
+  }
+  return candidates.sort((a, b) => b.at - a.at).slice(0, 8)
 }
 
 /**
@@ -800,7 +842,8 @@ export class Session {
     // One immutable fact snapshot for this turn's tool loop, overflow/language
     // retries and safe empty-response completion. The next send reads anew.
     const prevUserAt = Number(this.history.filter(m => m.role === 'user' && !m.internal).at(-1)?.at) || 0
-    const lifeSnapshot = structuredClone(takeLifeBlocks(this.role.id, userText, { prevUserAt }))
+    const memoryCandidates = careMemoryCandidates(this.role.id, prevUserAt, started)
+    const lifeSnapshot = structuredClone(takeLifeBlocks(this.role.id, userText, { prevUserAt, memoryCandidates }))
     const turnId=randomUUID(),responses=[],requestFacts=[]
     const touchFactsSnapshot=String(lifeSnapshot?.touchFacts||'').slice(0,6000)
     let completionUsed=false,initialReason=null

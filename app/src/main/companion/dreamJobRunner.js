@@ -35,10 +35,10 @@ async function runDreamJob (options = {}) {
 
   let prepared, terminalCached = reserved.status === 'ready'
   if (reserved.status === 'ready') {
-    prepared = reflection.fromRaw({ envelope, raw: reserved.raw, context: '回看最近两天的发言、作品和想法' })
+    prepared = reflection.fromRaw({ envelope, raw: reserved.raw, context: '回看最近两天的发言、作品和想法', allowPersona: true })
   } else {
     try {
-      const generated = await generate(() => reflection.prepare({ envelope, writer,
+      const generated = await generate(() => reflection.prepare({ envelope, writer, allowPersona: true,
         context: '回看最近两天的发言、作品和想法',
         onTerminal: ({ raw, terminal }) => {
           const saved = jobs.markReady({ ...scope, jobId, envelope, raw, terminal })

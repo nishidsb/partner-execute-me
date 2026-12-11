@@ -18,6 +18,7 @@ const memorySourceHost = require('../src/main/companion/memorySourceHost')
 const memorySourceSink = require('../src/main/companion/memorySourceSink')
 const { createReviewEnqueuer } = require('../src/main/companion/reviewEnqueuer')
 const { createDreamRunScope } = require('../src/main/companion/dreamRunScope')
+const { createIpcRegistrar } = require('../src/main/companion/ipcRegister')
 const indexFile = path.resolve(__dirname, '../src/main/companion/index.js')
 let seq = 0
 const STORY = '故事里，修鞋匠把蓝鞋留在门边；这不是我的现实经历。'
@@ -49,6 +50,12 @@ function replyFor (request, selectors, text = FALSE_FACT) {
     }) }),
     localTask: { stopConfirmed: true, finishReason: 'stop', discarded: false }
   }
+}
+function reviewHandlers (deps) {
+  const handlers = new Map()
+  const registrar = createIpcRegistrar({ ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, mind: deps })
+  assert.equal(registrar.register(), true)
+  return { decide: handlers.get('mind:review-decide'), rollback: handlers.get('mind:review-rollback') }
 }
 function fixture (t, { auto = true, seed = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-source-host-flow-'))
@@ -92,9 +99,10 @@ function fixture (t, { auto = true, seed = true } = {}) {
     region(code, 'const enqueueReviewScoped = createReviewEnqueuer({', '\n/** 做梦一次') +
     region(code, 'async function dreamRun (reason) {', '\n/** 做梦调度') +
     '\nthis.runDream = dreamRun; this.enqueue = reviewEnqueue; this.apply = applyReviewItem;', context)
-  let manual
-  context.ipcMain = { handle: (name, fn) => { assert.equal(name, 'mind:review-decide'); manual = fn } }
-  vm.runInContext(region(code, "ipcMain.handle('mind:review-decide'", "  ipcMain.handle('mind:review-rollback'"), context)
+  const handlers = reviewHandlers({
+    getCurWsDir: () => workspace, curRoleId: () => state.roleId, review,
+    applyReviewItem: context.apply, cfg: () => state.config, log: text => logs.push(text)
+  })
   t.after(() => {
     inner.setContext({ wsDir: '', roleId: '', memoryWriter: null, enqueueReview: undefined, llmCfg: null })
     character.base = previousBase
@@ -105,7 +113,7 @@ function fixture (t, { auto = true, seed = true } = {}) {
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).events : []
   }
   return { root, roleId, workspace, otherRoleId, otherWorkspace, base, date, state, context,
-    requests, notifications, logs, manual: (...args) => manual(...args), diskEvents,
+    requests, notifications, logs, manual: (...args) => handlers.decide(...args), diskEvents,
     unchangedPartner: () => assert.equal(fs.readFileSync(partner, 'utf8'), partnerText) }
 }
 function actualConsumption (w, query = '蓝鞋 故事 空白 犹豫') {

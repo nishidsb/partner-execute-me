@@ -568,22 +568,56 @@ function savePersona (wsDir, arr) {
   return writeJsonAtomic(path.join(selfDir(wsDir), 'persona.json'), rows)
 }
 
-/** 批准一个提案：同方面的旧条目退位（active=false），新条目置顶生效。返回最新数组 */
-function applyPersona (wsDir, entry, today) {
-  const e = entry || {}
-  const list = getPersona(wsDir)
+/** Prepare the exact persona.json postimage without writing it. Review sinks
+ * persist this plan before touching either file, so process restarts can
+ * resume from the same immutable pre/post pair. */
+function preparePersona (wsDir, entry, today) {
+  const e = { ...entry, current: String(entry?.current || '') }
+  const growth = require('../../shared/personaGrowth.cjs')
+  const safe = growth.validate(e)
+  if (!safe.ok) throw Object.assign(new Error(safe.reason), { code: safe.reason })
+  const sourceMarked = ['memorySource', 'memorySourceRequired', 'sourceRefs', 'sourceBinding'].some(key => Object.hasOwn(e, key))
+  if (sourceMarked) {
+    if (!e.roleId || !e.sourceJobId) throw Object.assign(new Error('memory-source-scope'), { code: 'memory-source-scope' })
+    const checked = growth.evidence(e, { workspace: wsDir, roleId: e.roleId, jobId: e.sourceJobId })
+    if (!checked.ok) throw Object.assign(new Error(checked.reason), { code: checked.reason })
+  }
+  let list = []
+  try {
+    list = JSON.parse(fs.readFileSync(path.join(selfDir(wsDir), 'persona.json'), 'utf8'))
+    if (!Array.isArray(list)) throw Error('invalid persona baseline')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw Object.assign(new Error('persona-baseline-unreadable'), { code: 'persona-baseline-unreadable' })
+  }
+  const reviewId = String(e.reviewId || '')
+  if (reviewId) {
+    const prior = list.find(row => row?.reviewId === reviewId)
+    if (prior) {
+      if (prior.aspect !== e.aspect || prior.current !== e.current || prior.proposed !== e.proposed) throw Object.assign(new Error('persona-review-conflict'), { code: 'persona-review-conflict' })
+      return { rows: list, idempotent: true } // A late retry cannot revive a later disabled/replaced proposal.
+    }
+  }
   for (const x of list) { if (x.aspect === e.aspect) x.active = false }
-  list.push({
-    proposalId: require('node:crypto').randomUUID(),
+  const row = {
+    proposalId: reviewId || require('node:crypto').randomUUID(),
     aspect: String(e.aspect || '').slice(0, 12),
     current: String(e.current || '').slice(0, 60),
     proposed: String(e.proposed || '').slice(0, 60),
     since: today || dateStr(),
     active: true
-  })
+  }
+  if (reviewId) row.reviewId = reviewId
+  list.push(row)
   const kept = list.slice(-30)
-  savePersona(wsDir, kept)
-  return kept
+  return { rows: kept, idempotent: false }
+}
+
+/** Approve a proposal directly. The review sink uses preparePersona and its
+ * durable receipt to coordinate persona.json with growth.md. */
+function applyPersona (wsDir, entry, today) {
+  const prepared = preparePersona(wsDir, entry, today)
+  if (!prepared.idempotent && !savePersona(wsDir, prepared.rows)) throw Object.assign(new Error('persona-save-failed'), { code: 'persona-save-failed' })
+  return prepared.rows
 }
 
 /* ---------------------------------------- 0.78.2 A 招：提案升格为行为准则段 */
@@ -1403,6 +1437,7 @@ module.exports = {
   saveHabits,
   getPersona,
   savePersona,
+  preparePersona,
   applyPersona,
   proposalDirective,
   chatSelfCoreBlock,

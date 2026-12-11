@@ -230,13 +230,25 @@ function cleanForLedger (text) {
  *  「一点までに寝る約束、守れたのかどうかも」，命中 /約束/ 就被写成 importance 5 的约定，
  *  从此她把自己的疑问当成双方约定；下一轮又读到这条，越滚越歪。 */
 const LEDGER_RULES = [
-  { cat: 'promise', imp: 5, only: 'user', re: /约定|答应|承诺|约好|计划|明天|下次|之后一起|一定会|promise|agree|tomorrow|next time|約束|明日|次は/i },
+  { cat: 'promise', imp: 5, only: 'user', re: /约定|答应|承诺|约好|之后一起|一定会|promise|agree|約束/i },
   { cat: 'relation', imp: 5, re: /成为朋友|喜欢你|爱你|和好|原谅|告白|背叛|分手|结婚|朋友了|love you|confess|marry|友達|仲直り|告白/i },
+  { cat: 'task', imp: 4, only: 'user', re: /(?=[\s\S]*(?:明天|后天|这周|下周|最近|准备|打算|计划|将要|要去|tomorrow|next (?:week|month)|going to|予定|明日))[\s\S]*(?:面试|考试|手术|毕业|入职|离职|搬家|婚礼|interview|exam|surgery|graduat|new job|引っ越|面接|試験|手術|卒業)/i },
+  { cat: 'task', imp: 3, only: 'user', re: /计划|打算|准备|明天|后天|这(?:周|个星期)|下(?:周|个星期)|最近.{0,8}(?:想|要|会)|i(?:'m| am)? (?:planning|going to|intend)|tomorrow|next (?:week|time)|予定|つもり|明日|次は/i },
   { cat: 'preference', imp: 4, re: /我(?:很|超|特|最)?喜欢|我讨厌|我不喜欢|我希望|请不要|不要叫我|叫我|我的名字(?:是|叫)|我叫|i like|i hate|please don|call me|私の名前は|大好き/i },
   { cat: 'fact', imp: 3, re: /送给|给你|收到|获得|拿到|找到|买到|丢失|扔掉|用掉|带来|gift|received|found|lost|プレゼント|見つけ/i },
+  { cat: 'fact', imp: 3, only: 'user', re: /(?:很|非常|特别|极其|真的|一直|太|好|崩溃|恐慌|绝望).{0,6}(?:难过|伤心|害怕|焦虑|担心|失落|开心|高兴|兴奋|压力大)|(?:崩溃|恐慌|绝望|焦虑到|害怕得|难受得|压力(?:很大|巨大|大得))|(?:really|very|extremely|so) (?:sad|upset|afraid|anxious|worried|happy|excited|overwhelmed|terrified|depressed)|(?:panicking|panic attack|depressed)|とても.{0,5}(?:悲し|不安|嬉し|怖)|すごく.{0,5}(?:悲し|不安|嬉し|怖)|(?:恐怖|不安)で(?:眠れない|いっぱい)/i },
   { cat: 'fact', imp: 2, re: /到达|去了|前往|来到|回到|离开|抵达|arrive|went to|leave|到着|向かう/i },
   { cat: 'fact', imp: 2, re: /开心|高兴|难过|伤心|生气|害怕|兴奋|担心|失落|happy|sad|angry|afraid|excited|worried|嬉しい|悲しい|怒って|心配/i }
 ]
+
+// Importance describes recall value, not truth. Only a direct personal user
+// report receives the new higher initial weight; quoted people, fiction,
+// questions and generated replies keep their full source with ordinary weight.
+function directPersonalReport (text, original = text) {
+  const t = String(text || '').trim()
+  if (!t || /[?？]|如果|假如|假设|要是|故事|小说|剧本|台词|虚构|梦里|听说|听闻|据说|传闻|网上(?:看到|说)|有人(?:说|告诉)|(?:他|她|朋友|同事|家人)(?:说|告诉)|我(?:的)?(?:朋友|同事|家人|同学)|\b(?:if|story|fiction|novel|i heard|apparently|someone said|he said|she said|my friend)\b|物語|小説|もし|聞いた|聞きました|友達が/i.test(String(original || ''))) return false
+  return /(?:^|[，,:：\s]|最近|今天|明天|后天|这周|下周)(?:我|我们|咱们)|\b(?:i|we)\b|(?:私|僕|俺|わたし)(?:は|が)|^(?:明天|后天|下周|这周|最近|今晚|明日|tomorrow|next week).{0,8}(?:要|想|准备|打算|会|つもり|予定|going to)|^(?:喜欢你|爱你|答应你|和你约好|love you)/i.test(t)
+}
 
 /** 她自己话里的问句/自问自答一律不算事实（「守れたのかどうかも」「かな」「吗」）。
  *  只在 assistant 侧生效：主人问「你还记得约定吗」仍然是有用信息。 */
@@ -294,7 +306,8 @@ export function extractTurn (roleId, userText, assistantText, now) {
       if (!kws.length) continue
       const checked = projectedSource(roleId, envelope, [{ source: envelope.sources[0].id, quote: envelope.sources[0].text }], t)
       if (!checked.ok) continue
-      const cat = role === 'assistant' ? 'source-memory' : rule.cat
+      const personal = role === 'user' && directPersonalReport(t, envelope.sources[0].text)
+      const cat = role === 'assistant' || (!personal && PROTECTED_CATS.includes(rule.cat)) ? 'source-memory' : rule.cat
       const key = cat + '|' + checked.key
       if (seen.has(key)) continue
       seen.add(key)
@@ -311,7 +324,8 @@ export function extractTurn (roleId, userText, assistantText, now) {
       const fact = {
         id: 'm' + at.toString(36) + seq.toString(36) + Math.random().toString(36).slice(2, 5),
         seq, date: dateOnly(at), cat,
-        text: checked.projection.text, claimText: t, keywords: kws, importance: rule.imp,
+        text: checked.projection.text, claimText: t, keywords: kws,
+        importance: personal ? rule.imp : Math.min(2, rule.imp),
         source: 'ledger:' + role, roleId, at, ...sourceFields(checked)
       }
       doc.facts.push(fact)
@@ -351,7 +365,7 @@ export function addFact (roleId, text, { cat = 'fact', importance = 3, source = 
   return fact
 }
 
-/** 关键词检索（参考 selectRelevantEntries 评分）：命中×3 + 重要度×0.55 + 强度微量 + 序号微量 + 受保护类别加成 */
+/** Lexical evidence leads; bounded significance only breaks eligible ties. */
 export function searchFacts (facts, query, k = 5) {
   if (!Array.isArray(facts) || !facts.length) return []
   const terms = new Set(tokenize(query))
@@ -364,10 +378,13 @@ export function searchFacts (facts, query, k = 5) {
     const searchable = new Set(tokenize([f.text, ...(f.keywords || []), f.cat || ''].join(' ')))
     let overlap = 0
     for (const t of terms) if (searchable.has(t)) overlap++
+    const hits = Math.max(0, Math.min(63, Number(f.hits) || 0))
+    const familiarity = Math.log2(1 + hits) * 0.05
     let score
     if (terms.size === 0) {
       // 无有效查询词 → 稳定的重要度+新近切片（不假装算过语义相似度）
       score = (f.revision ? 1000 : 0) + (f.importance || 1) * 1.1 + (f.seq || 0) / 100000
+      score += effectiveStrength(f, now) * 0.4 + familiarity
       score += Math.max(0, 0.6 - (now - (f.at || 0)) / (1000 * 60 * 60 * 24 * 14))
     } else {
       // Salience and recall accessibility cannot supply missing query evidence.
@@ -389,13 +406,13 @@ export function searchFacts (facts, query, k = 5) {
         const body = String(content || '').toLowerCase()
         if (![...evidenceKeywords].some(term => body.includes(term))) continue
       }
-      score = (f.revision ? 1000 : 0) + overlap * 3 + (f.importance || 1) * 0.55 + effectiveStrength(f, now) + (f.seq || 0) / 100000
+      score = (f.revision ? 1000 : 0) + overlap * 3 + (f.importance || 1) * 0.6 + effectiveStrength(f, now) * 0.8 + familiarity + (f.seq || 0) / 100000
       if (PROTECTED_CATS.includes(f.cat)) score += 4
       if (score <= 1) continue
     }
-    scored.push({ f, score })
+    scored.push({ f, score, direct: overlap > 0 })
   }
-  scored.sort((a, b) => b.score - a.score || (b.f.seq || 0) - (a.f.seq || 0))
+  scored.sort((a, b) => Number(!!b.f.revision) - Number(!!a.f.revision) || Number(b.direct) - Number(a.direct) || b.score - a.score || (b.f.seq || 0) - (a.f.seq || 0))
   return scored.slice(0, k).map((s) => s.f)
     .sort((a, b) => (a.seq || 0) - (b.seq || 0)) // 保持时间序给模型
 }

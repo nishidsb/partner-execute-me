@@ -3,6 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const self=require('../src/main/companion/self'),memory=require('../src/main/companion/memory'),character=require('../src/main/companion/character')
 const contract=require('../src/shared/memorySource.cjs'),host=require('../src/main/companion/memorySourceHost'),sink=require('../src/main/companion/memorySourceSink'),review=require('../src/main/companion/review')
 const {createReviewEnqueuer}=require('../src/main/companion/reviewEnqueuer'),reflection=require('../src/main/companion/memoryReflection')
+const {createIpcRegistrar}=require('../src/main/companion/ipcRegister')
 function world(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ryza-final-source-')),workspace=path.join(root,'workspace'),roleId='source-final-role',base=path.join(root,'characters'),old=character.base;character.base=()=>base
  t.after(()=>{character.base=old;fs.rmSync(root,{recursive:true,force:true})})
@@ -40,10 +41,9 @@ test('unbound or stale proposals never reach memory or PARTNER and cannot use ma
  assert.equal(memory.get(w.roleId).events.length,0)
  // Execute the real manual approval callback with the actual final applier.
  const pending=review.enqueue([],diaryEntry);review.save(w.workspace,pending.items)
- const a=w.code.indexOf("ipcMain.handle('mind:review-decide'"),b=w.code.indexOf("  ipcMain.handle('mind:review-rollback'",a)
- let handler;const context={ipcMain:{handle:(_name,fn)=>{handler=fn}},curWsDir:w.workspace,curRoleId:()=>w.roleId,review,applyReviewItem:w.apply,log:()=>{}}
- vm.createContext(context);vm.runInContext(w.code.slice(a,b),context)
- const result=handler(null,pending.item.id,'approve');assert.equal(result.applied,false);assert.equal(result.error,'memory-source-stale')
+ const handlers=new Map(),registrar=createIpcRegistrar({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},mind:{getCurWsDir:()=>w.workspace,curRoleId:()=>w.roleId,review,applyReviewItem:w.apply,log:()=>{}}})
+ assert.equal(registrar.register(),true)
+ const result=handlers.get('mind:review-decide')(null,pending.item.id,'approve');assert.equal(result.applied,false);assert.equal(result.error,'memory-source-stale')
  assert.notEqual(review.load(w.workspace)[0].status,'applied');assert.equal(memory.get(w.roleId).events.length,0)
 })
 test('commit followed by unreadable receipt recovers idempotently without duplicate memory or false applied status',t=>{

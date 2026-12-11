@@ -2,15 +2,15 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),vm=require('node:vm'),{spawnSync}=require('node:child_process')
 const self=require('../src/main/companion/self'),memory=require('../src/main/companion/memory'),character=require('../src/main/companion/character'),host=require('../src/main/companion/memorySourceHost'),sink=require('../src/main/companion/memorySourceSink'),review=require('../src/main/companion/review')
 const {createReviewEnqueuer}=require('../src/main/companion/reviewEnqueuer')
+const {createIpcRegistrar}=require('../src/main/companion/ipcRegister')
 const app=path.resolve(__dirname,'..'),code=fs.readFileSync(path.join(app,'src/main/companion/index.js'),'utf8')
 function applier(w){
  const begin=code.indexOf('function applyReviewItem (item, scope) {'),end=code.indexOf('\n/** 入队',begin)
  const context={memorySourceSink:sink,memorySourceHost:host,memory,character,self,cfg:()=>({}),curWsDir:w.workspace,curRoleId:()=>w.roleId,fs,path}
  vm.createContext(context);vm.runInContext(code.slice(begin,end)+'\nthis.apply=applyReviewItem',context);return context.apply
 }
-function manual(w){let handler;const begin=code.indexOf("ipcMain.handle('mind:review-decide'"),end=code.indexOf("  ipcMain.handle('mind:review-rollback'",begin)
- const context={ipcMain:{handle:(_name,fn)=>{handler=fn}},curWsDir:w.workspace,curRoleId:()=>w.roleId,review,applyReviewItem:applier(w),log:()=>{}}
- vm.createContext(context);vm.runInContext(code.slice(begin,end),context);return handler
+function manual(w){const handlers=new Map(),registrar=createIpcRegistrar({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},mind:{getCurWsDir:()=>w.workspace,curRoleId:()=>w.roleId,review,applyReviewItem:applier(w),log:()=>{}}})
+ assert.equal(registrar.register(),true);return handlers.get('mind:review-decide')
 }
 function world(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ryza-source-rollback-')),w={root,workspace:path.join(root,'workspace'),roleId:'rollback-role',base:path.join(root,'characters')},old=character.base;character.base=()=>w.base
