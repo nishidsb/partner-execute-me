@@ -687,10 +687,16 @@ async function runDeferredReturn (p) {
       '真查不到就老实说没查到，顺带说一句你打算怎么办。'
     )
     const seq = Date.now()
+    let canThink = true
+    try {
+      const life = require('../companion').lifeNarrativeNow(p.turnUserText || '')
+      canThink = !life || (life.stage !== 'away' && life.subjects?.user !== 'sleeping' && life.dailyPhase !== 'asleep')
+    } catch { }
+    const speechScope = { seq, roleId: turnScope.roleId, workspace: turnScope.workspace, generation: turnScope.generation, canThink }
     if (!turnIsCurrent()) return
-    bcastAll('assistant:delta', { seq, text: '', reset: true })
+    bcastAll('assistant:delta', { ...speechScope, text: '', reset: true })
     const safeStream = require('../companion/presenceClaims').stream(chunk => {
-      if (turnIsCurrent()) bcastAll('assistant:delta', { seq, text: chunk })
+      if (turnIsCurrent()) bcastAll('assistant:delta', { ...speechScope, text: chunk })
     })
     const toolEvent = require('./turnScope').createTurnSink(
       turnScope,
@@ -712,8 +718,8 @@ async function runDeferredReturn (p) {
     if (r.stale || !turnIsCurrent()) return
     safeStream.flush()
     if(r.delivery?.status==='failed'){
-      bcastAll('assistant:delta',{seq,text:'',reset:true})
-      bcastAll('assistant:error',{seq,message:'这次没有收到完整回复，请重试。',turnId:r.turnId,reason:r.delivery.reason})
+      bcastAll('assistant:delta',{...speechScope,text:'',reset:true})
+      bcastAll('assistant:error',{...speechScope,message:'这次没有收到完整回复，请重试。',turnId:r.turnId,reason:r.delivery.reason})
       return
     }
     r.content = require('../companion/presenceClaims').clean(r.content)
@@ -738,7 +744,7 @@ async function runDeferredReturn (p) {
     } catch { }
     if (!turnIsCurrent()) return
     display = require('../../shared/reply-delivery').subtitle(r.content,require('../companion/presenceClaims').clean(display))
-    bcastAll('assistant:done', { seq, content: r.content, display, toolResults: (r.toolResults || []), ms: r.ms })
+    bcastAll('assistant:done', { ...speechScope, turnId: r.turnId, content: r.content, display, toolResults: (r.toolResults || []), ms: r.ms })
     log('[defer] 续跑完成：' + String(r.content || '').slice(0, 40))
   } catch (e) {
     if (p && typeof p.isCurrent === 'function' && !p.isCurrent()) return
@@ -1076,7 +1082,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     if(r.delivery?.status==='failed'){
       chatResult='failed'
       log('[assistant] no deliverable reply turn='+r.turnId+' reason='+r.delivery.reason)
-      bcastAll('assistant:delta',{seq,text:'',reset:true})
+      bcastAll('assistant:delta',{...speechScope,text:'',reset:true})
       bcastAll('assistant:error',{seq,message:'这次没有收到完整回复，请重试。',reason:r.delivery.reason,turnId:r.turnId})
       return {ok:false,error:'这次没有收到完整回复，请重试。',delivery:r.delivery,turnId:r.turnId}
     }

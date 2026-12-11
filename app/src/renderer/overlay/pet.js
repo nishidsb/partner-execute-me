@@ -50,6 +50,7 @@ function isCanvasFlippedX (el) {
 // ---- 伙伴增强状态 ----
 let petScale = 0 // 0 = 尚未从设置读取
 let wishDriveStart = null // spine 加载后注入：官方姿态驱动许愿（gesture.json DriverDefs）
+let wishDriveStop = null // 仅由创建者 owner 取消其尚未自然结束的许愿姿态
 let onTapHook = null // spine 加载后注入：轻点角色触发触摸反应
 /* 0.94.0（B 任务书）：触摸命中调试与骨架代次 */
 let hitDebug = false            // 开发者叠层开关（config.global.companion.debugHitOverlay）
@@ -2750,7 +2751,7 @@ async function showSpine (v) {
       w.pitch = rndRange(s.pitchMin, s.pitchMax)
       w.rollT = rndRange(s.rollMin, s.rollMax)
     }
-    function wishBegin (id) {
+    function wishBegin (id, owner = null) {
       const spec = resolveDriverSpec(id)
       if (!spec) { console.warn('[pet-ov] 许愿驱动未命中 spec:', id, '（specs=' + DRV_SPECS.length + '，SPINE_DRIVERS=' + (window.SPINE_DRIVERS ? '已加载' : '未加载') + '）'); return false }
       if (!aimHead) { console.warn('[pet-ov] 许愿驱动缺 control_aim_head 骨（当前骨架无注视控制骨）'); return false }
@@ -2765,6 +2766,7 @@ async function showSpine (v) {
       }
       wishDrive = {
         spec,
+        owner,
         phase: 'trans',
         t: 0,
         reps: 2 + Math.floor(Math.random() * 2),
@@ -2786,6 +2788,14 @@ async function showSpine (v) {
       gazeDbg = 'wish=' + spec.id
       console.warn('[pet-ov] 许愿驱动', spec.id, spec.description)
       try { window.aura.reportError && window.aura.reportError('pet-act', '许愿驱动: ' + spec.id + ' ' + (spec.description || '')) } catch { }
+      return true
+    }
+    wishDriveStop = owner => {
+      if (!wishDrive || wishDrive.owner !== owner) return false
+      wishDrive = null
+      resetGaze()
+      gaze.h.x = gaze.h.y = gaze.b.x = gaze.b.y = 0
+      gazeDbg = 'wish-stop'
       return true
     }
     function wishStep (dt) {
@@ -3632,6 +3642,13 @@ function setupChat () {
       if (thinkTimer && typeof clearTimeout === 'function') clearTimeout(thinkTimer)
       thinkTimer = null
     }
+    const stopThinkingPose = owner => {
+      const active = owner || asstScope
+      if (!active || !active.thinkingPose) return
+      if (typeof wishDriveStop === 'function') wishDriveStop(active)
+      active.thinkingPose = false
+      if (typeof resetGaze === 'function') resetGaze()
+    }
     const canThink = () => petHosted && !isQuiet() &&
       (typeof napShow === 'undefined' || !napShow.on) &&
       (typeof petPaused === 'undefined' || !petPaused) &&
@@ -3671,7 +3688,7 @@ function setupChat () {
           speechPlan: true, singleParagraph: true, noTextFallback: true, isCurrentSpeechPlan,
           captionText: text => active.display || text,
           onCaptionControl: refresh => { active.refresh = refresh },
-          onPlayingUnit: text => { active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
+          onPlayingUnit: text => { active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(asstScope); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
           onDisplayed: text => { if (String(text) === String(active.display || content)) reportQuestion(plan?.questionReceipt, 'displayed', text) }
         })).finally(() => {
           active.live = false
@@ -3682,7 +3699,7 @@ function setupChat () {
       cancel: () => cancelSpeechPlayback(),
       conflict: reason => { console.warn('[assistant-speech]', reason); statusSet('work', '台词已变化，本轮语音已停止') }
     })
-    assistantSpeechCancel = () => { speechPlanController?.revoke(); if (pendingSpeechSubtitle) pendingSpeechSubtitle.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle); pendingSpeechSubtitle = null; clearThinkTimer(); if (typeof resetGaze === 'function') resetGaze(); statusClear() }
+    assistantSpeechCancel = () => { speechPlanController?.revoke(); if (pendingSpeechSubtitle) pendingSpeechSubtitle.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle); pendingSpeechSubtitle = null; clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(asstScope); if (typeof resetGaze === 'function') resetGaze(); statusClear() }
     if (window.aura.onAssistantSpeechPlan) window.aura.onAssistantSpeechPlan(plan => speechPlanController?.offer(plan))
     window.aura.onAssistantDelta(({ seq, text, reset, turnId, roleId, workspace, generation, canThink: allowThinking }) => {
       if (reset || seq !== asstSeq) {
@@ -3702,7 +3719,7 @@ function setupChat () {
           const owner = asstScope
           thinkTimer = setTimeout(() => {
             thinkTimer = null
-            if (asstScope === owner && owner.allowThinking !== false && generating && asstBuf.trim() !== '<listen>' && canThink()) wishDriveStart('neutral_l_1')
+            if (asstScope === owner && owner.allowThinking !== false && generating && asstBuf.trim() !== '<listen>' && canThink() && typeof wishDriveStart === 'function') owner.thinkingPose = wishDriveStart('neutral_l_1', owner) === true
           }, 300)
         }
         // 0.49.0 等待期不显示「…」；<listen>（她决定不接话）也不显示
@@ -3756,7 +3773,7 @@ function setupChat () {
         if (typeof pendingSpeechSubtitle !== 'undefined' && pendingSpeechSubtitle && !pendingSpeechSubtitle.plan && pendingSpeechSubtitle.turnId === turnId) return
         const active = { seq, turnId, roleId, workspace, generation, display: txt, started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan: () => active.live && (typeof matchesAssistantScope === 'function' ? matchesAssistantScope(active) : seq === asstSeq) }
         if (typeof pendingSpeechSubtitle !== 'undefined') pendingSpeechSubtitle = active
-        const voice = bubbleHoldVoice(line, { display: txt, captionText: text => active.display || text, singleParagraph: true, isCurrentSpeechPlan: active.isCurrentSpeechPlan, onCaptionControl: refresh => { active.refresh = refresh }, onPlayingUnit: text => { if (!active.isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
+        const voice = bubbleHoldVoice(line, { display: txt, captionText: text => active.display || text, singleParagraph: true, isCurrentSpeechPlan: active.isCurrentSpeechPlan, onCaptionControl: refresh => { active.refresh = refresh }, onPlayingUnit: text => { if (!active.isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(asstScope); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
         if (typeof armSlowCaption === 'function') armSlowCaption(active, txt, questionReceipt)
         Promise.resolve(voice).finally(() => { active.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (seq === asstSeq) statusClear() })
       } else statusClear()
