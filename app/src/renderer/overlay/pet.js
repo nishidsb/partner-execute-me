@@ -3683,16 +3683,17 @@ function setupChat () {
       enabled: () => petHosted && readReply && !isQuiet(),
       visible: () => petHosted,
       play: (content, isCurrentSpeechPlan, plan) => {
-        const active = pendingSpeechSubtitle = { plan, display: '', started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan }
+        const active = pendingSpeechSubtitle = { plan, poseOwner: typeof asstScope !== 'undefined' ? asstScope : null, display: '', started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan }
         return Promise.resolve(bubbleHoldVoice(content, {
           speechPlan: true, singleParagraph: true, noTextFallback: true, isCurrentSpeechPlan,
           captionText: text => active.display || text,
           onCaptionControl: refresh => { active.refresh = refresh },
-          onPlayingUnit: text => { active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(asstScope); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
+          onPlayingUnit: text => { active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
           onDisplayed: text => { if (String(text) === String(active.display || content)) reportQuestion(plan?.questionReceipt, 'displayed', text) }
         })).finally(() => {
           active.live = false
           if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active)
+          if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner)
           if (pendingSpeechSubtitle === active && isCurrentSpeechPlan()) statusClear()
         })
       },
@@ -3771,11 +3772,11 @@ function setupChat () {
       }
       if (petHosted) {
         if (typeof pendingSpeechSubtitle !== 'undefined' && pendingSpeechSubtitle && !pendingSpeechSubtitle.plan && pendingSpeechSubtitle.turnId === turnId) return
-        const active = { seq, turnId, roleId, workspace, generation, display: txt, started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan: () => active.live && (typeof matchesAssistantScope === 'function' ? matchesAssistantScope(active) : seq === asstSeq) }
+        const active = { seq, turnId, roleId, workspace, generation, poseOwner: typeof asstScope !== 'undefined' ? asstScope : null, display: txt, started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan: () => active.live && (typeof matchesAssistantScope === 'function' ? matchesAssistantScope(active) : seq === asstSeq) }
         if (typeof pendingSpeechSubtitle !== 'undefined') pendingSpeechSubtitle = active
-        const voice = bubbleHoldVoice(line, { display: txt, captionText: text => active.display || text, singleParagraph: true, isCurrentSpeechPlan: active.isCurrentSpeechPlan, onCaptionControl: refresh => { active.refresh = refresh }, onPlayingUnit: text => { if (!active.isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(asstScope); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
+        const voice = bubbleHoldVoice(line, { display: txt, captionText: text => active.display || text, singleParagraph: true, isCurrentSpeechPlan: active.isCurrentSpeechPlan, onCaptionControl: refresh => { active.refresh = refresh }, onPlayingUnit: text => { if (!active.isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
         if (typeof armSlowCaption === 'function') armSlowCaption(active, txt, questionReceipt)
-        Promise.resolve(voice).finally(() => { active.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (seq === asstSeq) statusClear() })
+        Promise.resolve(voice).finally(() => { active.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); if (seq === asstSeq) statusClear() })
       } else statusClear()
     })
     window.aura.onAssistantError(({ seq, message }) => {
@@ -3784,6 +3785,7 @@ function setupChat () {
       if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle)
       generating = false
       statusClear()
+      if (typeof stopThinkingPose === 'function') stopThinkingPose(typeof asstScope !== 'undefined' ? asstScope : null)
       if (typeof resetGaze === 'function') resetGaze()
       // 0.49.0 错误也从说话气泡退场：状态气泡短显 + 主进程日志已有 [assistant] send 失败留痕
       statusSet('work', '出错了')
