@@ -1,6 +1,6 @@
 {
   "name": "partner-execute-me",
-  "version": "0.98.53-rc.11",
+  "version": "0.98.53-rc.14",
   "private": true,
   "description": "Public source entry point for Partner.execute(me);. The maintained Electron application is in app/.",
   "license": "MIT",
