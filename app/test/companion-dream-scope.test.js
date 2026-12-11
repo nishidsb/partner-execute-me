@@ -70,6 +70,16 @@ test('dream host freezes scope and uses it for all post-generation writes', () =
   assert.match(runner, /habitAging\(workspace\)/)
   assert.match(runner, /self\.patchStateReceipt\(currentScope\?\.workspace \|\| workspace,/)
   assert.match(runner, /dream-state-save-failed/, 'only a confirmed source-scoped state save may finish the dream')
-  assert.match(host, /function syncInner \(char\) \{\s*if \(!char\) return\s*try \{ dreamRunScope\.invalidate\(\) \} catch \{ \}/)
-  assert.match(host, /function stop \(\) \{\s*try \{ dreamRunScope\.invalidate\(\) \} catch \{ \}/)
+  const syncStart = host.indexOf('function syncInner (char) {')
+  const syncEnd = host.indexOf('\n}', syncStart)
+  assert.ok(syncStart >= 0 && syncEnd > syncStart, 'role synchronization remains in its production owner')
+  const syncBody = host.slice(syncStart, syncEnd)
+  assert.match(syncBody, /if \(!char\) return/)
+  assert.ok(syncBody.indexOf('if (!char) return') < syncBody.indexOf('dreamRunScope.invalidate()'),
+    'role switch invalidates late dream work only after confirming a real next role')
+  const stopStart = host.indexOf('function stop () {')
+  const stopEnd = host.indexOf('\n}', stopStart)
+  assert.ok(stopStart >= 0 && stopEnd > stopStart, 'companion stop remains in its production owner')
+  assert.match(host.slice(stopStart, stopEnd), /dreamRunScope\.invalidate\(\)/,
+    'shutdown invalidates any pending dream generation')
 })

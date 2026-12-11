@@ -48,8 +48,14 @@ function save (wsDir, items) {
 function dedupeKey (entry) {
   if (sourceMarked(entry)) {
     const projected = memorySource.projectProposal(entry)
-    if (projected.ok) return 'source-memory|' + projected.key
-    return 'unverified-source|' + createHash('sha256').update(JSON.stringify({ source: entry.memorySource, refs: entry.sourceRefs, payload: entry.payload, marker: entry.memorySourceRequired, policy: entry.sourcePolicy })).digest('hex')
+    const namespace = entry.kind === 'persona' ? 'source-persona|' : 'source-memory|'
+    if (projected.ok) {
+      const proposal = entry.kind === 'persona'
+        ? '|' + sha({ aspect: String(entry.aspect || '').trim(), current: String(entry.current || '').trim(), proposed: String(entry.proposed || '').trim() })
+        : ''
+      return namespace + projected.key + proposal
+    }
+    return 'unverified-' + namespace + createHash('sha256').update(JSON.stringify({ kind: entry.kind, source: entry.memorySource, refs: entry.sourceRefs, payload: entry.payload, marker: entry.memorySourceRequired, policy: entry.sourcePolicy })).digest('hex')
   }
   // 0.45.17：喜恶极性参与判重——「喜欢 X」和「不喜欢 X」是两条记忆，不能互相吞
   return (entry.kind || '?') + '|' + (entry.polarity ? entry.polarity + '|' : '') +
@@ -63,7 +69,7 @@ function dedupeKey (entry) {
 function enqueue (items, entry, now) {
   const list = (items || []).slice()
   const key = dedupeKey(entry)
-  if (key.startsWith('source-memory|')) {
+  if (key.startsWith('source-memory|') || key.startsWith('source-persona|')) {
     const priorSource = list.find(row => row.key === key)
     if (priorSource) return { items: list, item: priorSource, dup: true }
   }
@@ -161,11 +167,78 @@ function rollbackSource (item) {
   return{removed:1}
 }
 
+function samePath (a, b) {
+  const left = path.resolve(String(a || ''))
+  const right = path.resolve(String(b || ''))
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
+function rollbackPersona (items, item, scope = {}) {
+  const tx = item.personaCommit
+  try {
+    const growth = require('../../shared/personaGrowth.cjs')
+    const callerWorkspace = String(scope.workspace || '')
+    const callerRoleId = String(scope.roleId || '')
+    const checked = item.sourceJobId && callerWorkspace && callerRoleId
+      ? growth.evidence(item, { workspace: callerWorkspace, roleId: callerRoleId, jobId: item.sourceJobId })
+      : { ok: false }
+    if (!checked.ok || !tx || tx.schema !== 'ryza-persona-commit-v1' || tx.reviewId !== item.id || tx.sourceKey !== checked.key ||
+      !tx.workspace || path.resolve(tx.workspace) !== tx.workspace || !Array.isArray(tx.before) || tx.before.length !== 2 ||
+      !Array.isArray(tx.after) || tx.after.length !== 2) return { error: 'persona-rollback-preparation-invalid' }
+    if (!samePath(callerWorkspace, checked.projection.sourceBinding.workspace) || !samePath(callerWorkspace, tx.workspace) ||
+      item.sourceJobId !== checked.projection.sourceBinding.jobId || callerRoleId !== checked.projection.sourceBinding.roleId || tx.roleId !== callerRoleId) return { error: 'persona-rollback-preparation-invalid' }
+    const expectedPaths = ['persona.json', 'growth.md'].map(name => path.join(tx.workspace, 'self', name))
+    if (tx.before.some((row, i) => row.path !== expectedPaths[i] || ![true, false].includes(row.exists) || typeof row.content !== 'string' || row.sha256 !== sha(row.content)) ||
+      tx.after.some((row, i) => row.path !== expectedPaths[i] || ![true, false].includes(row.exists) || typeof row.content !== 'string' || row.sha256 !== sha(row.content))) return { error: 'persona-rollback-preparation-invalid' }
+    const read = file => { try { return { path: file, exists: true, content: fs.readFileSync(file, 'utf8') } } catch (error) { if (error.code === 'ENOENT') return { path: file, exists: false, content: '' }; throw error } }
+    const same = (row, current) => row.path === current.path && row.exists === current.exists && row.sha256 === sha(current.content) && (!row.exists || row.content === current.content)
+    const current = expectedPaths.map(read)
+    const states = current.map((row, i) => same(tx.before[i], row) ? 'before' : same(tx.after[i], row) ? 'after' : 'conflict')
+    if (states.includes('conflict')) return { error: 'persona-rollback-conflict' }
+    // Persist the rollback intent in the same review.jsonl receipt before
+    // mutating either file. A later call can finish a partially completed
+    // rollback after a process exit without inventing another ledger.
+    item.personaRollback = { status: 'started', at: Number(item.personaRollback?.at) || Date.now(), after: tx.after.map(row => row.sha256) }
+    try { save(tx.workspace, items) } catch { return { error: 'persona-rollback-receipt-failed' } }
+    const restore = (row, text) => {
+      if (!row.exists) { try { fs.unlinkSync(row.path); return true } catch (error) { return error.code === 'ENOENT' } }
+      const temp = row.path + '.rollback-' + process.pid + '-' + Date.now() + '.tmp'
+      try { fs.writeFileSync(temp, text, 'utf8'); fs.renameSync(temp, row.path); return fs.readFileSync(row.path, 'utf8') === text }
+      catch { try { fs.unlinkSync(temp) } catch {}; return false }
+    }
+    const restored = []
+    const compensate = () => {
+      for (const j of restored.slice().reverse()) {
+        try { if (same(tx.before[j], read(tx.before[j].path))) restore(tx.after[j], tx.after[j].content) } catch { }
+      }
+    }
+    for (let i = 0; i < tx.before.length; i++) {
+      if (states[i] === 'before') continue
+      // Recheck immediately before each replacement and never overwrite a
+      // post-approval edit that appeared during rollback.
+      if (!same(tx.after[i], read(tx.after[i].path))) { compensate(); return { error: 'persona-rollback-conflict' } }
+      if (!restore(tx.before[i], tx.before[i].content)) { compensate(); return { error: 'persona-rollback-write-failed' } }
+      restored.push(i)
+    }
+    for (let i = 0; i < tx.before.length; i++) {
+      if (!same(tx.before[i], read(tx.before[i].path))) { compensate(); return { error: 'persona-rollback-readback-failed' } }
+    }
+    item.personaRollback.status = 'complete'
+    return { removed: states.filter(state => state === 'after').length }
+  } catch { return { error: 'persona-rollback-conflict' } }
+}
+
 /** 按条回滚：把快照原样写回去。没快照的旧条目拒绝（宁可不回也不猜） */
-function rollback (items, id, now) {
+function rollback (items, id, now, scope = {}) {
   const list = (items || []).slice()
   const item = list.find((x) => x.id === id && x.status === 'applied')
   if (!item) return { items: list, item: null, error: 'not-applied' }
+  if (item.kind === 'persona' || item.personaCommit) {
+    const result = rollbackPersona(list, item, scope)
+    if (result.error) return { items: list, item, error: result.error }
+    item.status = 'rolled'; item.rolledAt = Number(now) || Date.now()
+    return { items: list, item, removed: result.removed || 0 }
+  }
   if(item.sourceCommit||item.projectionKind==='source-memory'||item.memorySourceRequired===1){
     const result=rollbackSource(item)
     if(result.error)return{items:list,item,error:result.error}

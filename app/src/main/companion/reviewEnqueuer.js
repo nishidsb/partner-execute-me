@@ -1,5 +1,6 @@
 'use strict'
 const memorySource = require('../../shared/memorySource.cjs')
+const personaGrowth = require('../../shared/personaGrowth.cjs')
 
 /** Candidate and approval persist before target writes. They are not a
  * cross-file transaction; a receipt failure explicitly reports partial commit. */
@@ -15,20 +16,31 @@ function createReviewEnqueuer ({ review, cfgGet = () => ({}), applyReviewItem = 
     try { auto = cfgGet().dreamAutoApprove === true } catch { }
     const persist = () => review.save(workspace, items)
     for (const entry of entries || []) {
+      if (entry.kind === 'persona' && !personaGrowth.validate(entry).ok) { blocked++; continue }
       if (Object.hasOwn(entry, 'memorySource')) {
         const owned = memorySource.validate(entry.memorySource, { workspace, roleId, ...(entry.sourceJobId ? { jobId: entry.sourceJobId } : {}) })
         if (!owned.ok) return { ok: false, added, dup, committed, error: owned.reason }
       }
       const result = review.enqueue(items, entry); items = result.items
       const prior = result.item
-      const retry = result.dup && prior?.kind === 'memory' && prior.memorySourceRequired === 1 && prior.status === 'approved' && ['started', 'not-committed'].includes(prior.applyAttempt?.status)
+      const retry = result.dup && ['memory', 'persona'].includes(prior?.kind) && prior.memorySourceRequired === 1 && prior.status === 'approved' && ['started', 'not-committed'].includes(prior.applyAttempt?.status)
       if (result.dup) { dup++; if (!retry) continue }
       try { if (!result.dup) { persist(); added++ } } catch (error) {
         log('[review] 候选保存失败: ' + error.message)
         return { ok: false, added, dup, committed, error: 'save-failed', partial: committed > 0 }
       }
-      if (!auto || entry.kind === 'persona') continue
+      if (!auto) continue
       const item = result.item
+      if (item.kind === 'persona') {
+        const checked = item.sourceJobId
+          ? personaGrowth.evidence(item, { workspace, roleId, jobId: item.sourceJobId })
+          : { ok: false, reason: 'memory-source-scope' }
+        if (!checked.ok || !checked.crossDay) {
+          item.sourceReason = checked.reason || 'persona-cross-day-required'; blocked++
+          try { persist() } catch { return { ok: false, added, dup, committed, error: 'save-failed' } }
+          continue
+        }
+      }
       if (['memory', 'fact', 'habit', 'taste'].includes(item.kind)) {
         const checked = item.memorySourceRequired === 1 ? memorySource.projectProposal(item, { workspace, roleId }) : { ok: false, reason: 'memory-source-missing' }
         if (!checked.ok) {
@@ -43,7 +55,7 @@ function createReviewEnqueuer ({ review, cfgGet = () => ({}), applyReviewItem = 
       try { persist() } catch { return { ok: false, added, dup, committed, error: 'approval-save-failed' } }
       let receipt
       try { receipt = applyReviewItem(decision.item, { workspace, roleId }) } catch (error) { receipt = { ok: false, committed: false, reason: error.message } }
-      if (Array.isArray(receipt) && !['memory', 'fact', 'habit', 'taste'].includes(item.kind)) receipt = { ok: true, committed: true, before: receipt }
+      if (Array.isArray(receipt) && !['memory', 'fact', 'habit', 'taste', 'persona'].includes(item.kind)) receipt = { ok: true, committed: true, before: receipt }
       if (!receipt || receipt.ok !== true || receipt.committed !== true) {
         decision.item.applyAttempt = { ...decision.item.applyAttempt, status: 'not-committed', reason: receipt?.reason || receipt?.error || 'commit-unconfirmed' }
         decision.item.sourceStatus = 'unverified-source'; blocked++

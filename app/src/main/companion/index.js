@@ -417,7 +417,8 @@ function lifeBlocksNow (roleId, userText, context = {}) {
   // records are the source of truth; this projection never writes a ledger.
   if (careAllowed && Number(context.prevUserAt) > 0 && now - Number(context.prevUserAt) >= 8 * 3600 * 1000) {
     try {
-      const care = require('./crossDayCare').block({ events: userEvents.load(ws).events, prevUserAt: context.prevUserAt, now })
+      const care = require('./crossDayCare').block({ events: userEvents.load(ws).events,
+        memoryCandidates: context.memoryCandidates, roleId: id, workspace: ws, prevUserAt: context.prevUserAt, now })
       if (care) blocks.crossDayCare = care
     } catch { }
   }
@@ -4651,12 +4652,83 @@ function applyReviewItem (item, scope) {
     revalidate:(source,envelope)=>memorySourceHost.current(source,envelope,{self,readProfile:()=>cfg().pcProfileOn===true?require('../profile').dreamMaterial(ws,{limit:1200}):''})})
   const before=[]
   if(item.kind==='persona'){
-    const file=path.join(ws,'self','persona.json');let content=''
-    try{content=fs.readFileSync(file,'utf8')}catch(e){if(e.code!=='ENOENT')return{ok:false,committed:false,before:[],reason:'persona-baseline-unreadable'}}
-    before.push({path:file,content})
-    try{self.applyPersona(ws,{aspect:item.aspect,current:item.current,proposed:item.proposed},self.dateStr());self.appendGrowth(ws,'提案生效：'+String(item.proposed||item.what||'').slice(0,40))}
-    catch(e){return{ok:false,committed:false,before,reason:e.code||'persona-save-failed'}}
-    return{ok:true,committed:true,before}
+    const growth=require('../../shared/personaGrowth.cjs'),reviewStore=require('./review'),crypto=require('node:crypto')
+    if(!item.sourceJobId)return{ok:false,committed:false,before,reason:'memory-source-scope'}
+    const checked=growth.evidence(item,{workspace:ws,roleId,jobId:item.sourceJobId},{
+      revalidate:(source,envelope)=>memorySourceHost.current(source,envelope,{self})})
+    if(!checked.ok)return{ok:false,committed:false,before,reason:checked.reason}
+    if(!item.id||item.status!=='approved')return{ok:false,committed:false,before,reason:'persona-approval-required'}
+    const targets=['persona.json','growth.md'].map(name=>path.resolve(ws,'self',name))
+    const sha=value=>crypto.createHash('sha256').update(value).digest('hex')
+    const read=file=>{try{return{path:file,exists:true,content:fs.readFileSync(file,'utf8')}}catch(error){if(error.code==='ENOENT')return{path:file,exists:false,content:''};throw error}}
+    const snap=(row)=>({...row,sha256:sha(row.content)})
+    const same=(row,current)=>row.path===current.path&&row.exists===current.exists&&row.sha256===sha(current.content)&&(!row.exists||row.content===current.content)
+    const write=(row)=>{
+      if(!row.exists){try{fs.unlinkSync(row.path);return true}catch(error){return error.code==='ENOENT'}}
+      const tmp=row.path+'.persona-'+process.pid+'-'+crypto.randomUUID()+'.tmp'
+      try{fs.mkdirSync(path.dirname(row.path),{recursive:true});fs.writeFileSync(tmp,row.content,'utf8');fs.renameSync(tmp,row.path);return fs.readFileSync(row.path,'utf8')===row.content}
+      catch(error){try{fs.unlinkSync(tmp)}catch{};return false}
+    }
+    let tx=item.personaCommit
+    const persist=()=>{
+      const loaded=reviewStore.loadReceipt(ws)
+      if(!loaded.ok)throw Error(loaded.reason)
+      const row=loaded.items.find(row=>row.id===item.id&&row.status==='approved'&&row.key===item.key)
+      if(!row)throw Error('persona-review-missing')
+      row.personaCommit=JSON.parse(JSON.stringify(tx));reviewStore.save(ws,loaded.items)
+      item.personaCommit=JSON.parse(JSON.stringify(tx))
+    }
+    try{
+      if(tx){
+        const expectedWorkspace=path.resolve(ws),receiptWorkspace=path.resolve(String(tx.workspace||''))
+        if(process.platform==='win32'?expectedWorkspace.toLowerCase()!==receiptWorkspace.toLowerCase():expectedWorkspace!==receiptWorkspace)throw Error('persona-commit-scope-invalid')
+        if(tx.schema!=='ryza-persona-commit-v1'||tx.reviewId!==item.id||tx.sourceKey!==checked.key||tx.roleId!==roleId||
+          !Array.isArray(tx.before)||tx.before.length!==2||!Array.isArray(tx.after)||tx.after.length!==2||
+          tx.before.some((row,i)=>row.path!==targets[i]||typeof row.exists!=='boolean'||typeof row.content!=='string'||row.sha256!==sha(row.content))||
+          tx.after.some((row,i)=>row.path!==targets[i]||typeof row.exists!=='boolean'||typeof row.content!=='string'||row.sha256!==sha(row.content)))throw Error('persona-commit-invalid')
+      }else{
+        const snapshots=targets.map(read)
+        if(snapshots[0].exists&&!Array.isArray(JSON.parse(snapshots[0].content)))throw Error('persona-baseline-unreadable')
+        const prepared=self.preparePersona(ws,{...item,roleId,reviewId:item.id},self.dateStr())
+        const personaAfter={path:targets[0],exists:true,content:JSON.stringify(prepared.rows,null,2)}
+        const growthMarker='<!-- persona:'+item.id+' -->'
+        const growthAfter=snapshots[1].content.includes(growthMarker)
+          ? snapshots[1]
+          : {path:targets[1],exists:true,content:snapshots[1].content+'- 提案生效：'+String(item.proposed).slice(0,60)+' '+growthMarker+'\n'}
+        tx={schema:'ryza-persona-commit-v1',reviewId:item.id,sourceKey:checked.key,workspace:path.resolve(ws),roleId,
+          before:snapshots.map(snap),after:[snap(personaAfter),snap(growthAfter)]}
+        persist() // Persist the original preimage before the first target write.
+      }
+      before.push(...tx.before.map(({path,content})=>({path,content})))
+      // Resume only from one of the two durable states. An unrelated edit is
+      // a conflict: never fold it into a new rollback snapshot.
+      const current=targets.map(read)
+      const states=tx.after.map((row,i)=>same(row,current[i])?'after':same(tx.before[i],current[i])?'before':'conflict')
+      if(states.includes('conflict'))throw Error('persona-postimage-conflict')
+      for(let i=0;i<tx.after.length;i++){
+        if(states[i]==='before'&&i===0){
+          self.applyPersona(ws,{...item,roleId,reviewId:item.id},self.dateStr())
+          if(!same(tx.after[i],read(targets[i])))throw Error('persona-readback-failed')
+        }else if(states[i]==='before'&&!write(tx.after[i])){
+          // Compensate a prior target write only when it is still our known postimage.
+          for(let j=0;j<i;j++){const now=read(tx.after[j].path);if(same(tx.after[j],now))write(tx.before[j])}
+          throw Error('persona-save-failed')
+        }
+      }
+      const final=targets.map(read)
+      if(!final.every((row,i)=>same(tx.after[i],row)))throw Error('persona-readback-failed')
+      persist()
+      return{ok:true,committed:true,before,projectionKind:'persona'}
+    }catch(error){
+      let recoveryFailed=false
+      if(tx?.before&&tx?.after){
+        for(let i=0;i<targets.length;i++){
+          try{const current=read(targets[i]);if(same(tx.after[i],current)&&!write(tx.before[i]))recoveryFailed=true}
+          catch{recoveryFailed=true}
+        }
+      }
+      return{ok:false,committed:false,before,reason:recoveryFailed?'persona-recovery-failed':(error.code||error.message||'persona-save-failed')}
+    }
   }
   return{ok:false,committed:false,before,reason:'proposal-kind-not-committed'}
 }
