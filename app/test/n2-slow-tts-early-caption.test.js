@@ -33,8 +33,11 @@ function makePlan () {
 }
 
 function renderer (extra = {}) {
+  const { useProductionSpeech = false, speakReplyStub, ...contextExtra } = extra
   const callbacks = {}, voices = [], shown = [], receipts = [], kept = [], cleared = [], gestures = []
   const timers = []
+  let activePoseOwner = null
+  const stoppedPoseOwners = []
   const aura = {
     onAssistantDelta: cb => { callbacks.delta = cb },
     onAssistantTool: cb => { callbacks.tool = cb },
@@ -44,6 +47,7 @@ function renderer (extra = {}) {
     cancelSpeech: () => {},
     replyDelivery: data => { receipts.push(data); return Promise.resolve({ accepted: true }) }
   }
+  if (typeof speakReplyStub === 'function') aura.speakReply = speakReplyStub
   const context = vm.createContext({
     window: { aura, replyDelivery: reply, assistantSpeechPlan: helper },
     petHosted: true,
@@ -62,7 +66,15 @@ function renderer (extra = {}) {
     syncRoamHold () {},
     reportPetDelivery () {},
     stopVoice () {},
-    wishDriveStart: name => gestures.push(name),
+    cleanForSpeech: text => String(text || ''),
+    splitSpeechScript: text => [{ say: String(text || ''), acts: [] }],
+    wishDriveStart: (name, owner) => { gestures.push(name); activePoseOwner = owner; return true },
+    wishDriveStop: owner => {
+      stoppedPoseOwners.push(owner)
+      if (activePoseOwner !== owner) return false
+      activePoseOwner = null
+      return true
+    },
     spineAnimCtx: { video: { owns: () => false } },
     napShow: { on: false },
     petPaused: false,
@@ -72,7 +84,7 @@ function renderer (extra = {}) {
     voices,
     receipts,
     kept,
-    ...extra
+    ...contextExtra
   })
 
   const bubbleStart = pet.indexOf('  async function bubbleHoldVoice (')
@@ -80,8 +92,12 @@ function renderer (extra = {}) {
   const chatStart = pet.indexOf('  if (window.aura.onAssistantDelta) {')
   const chatEnd = pet.indexOf('  /* ---------------- S3：', chatStart)
   const chatBlock = pet.slice(chatStart, chatEnd).replace('const SLOW_CAPTION_MS = 4500', `const SLOW_CAPTION_MS = ${TEST_SLOW_CAPTION_MS}`)
+  const speechStart = pet.indexOf('async function speakReplyText (')
+  const speechEnd = pet.indexOf('\nfunction gazeInfluence', speechStart)
+  const productionSpeech = pet.slice(speechStart, speechEnd)
   assert.ok(bubbleStart >= 0 && bubbleEnd > bubbleStart, 'bubbleHoldVoice cut anchor stays intact')
   assert.ok(chatStart >= 0 && chatEnd > chatStart, 'assistant chat callback block stays intact')
+  if (useProductionSpeech) assert.ok(speechStart >= 0 && speechEnd > speechStart, 'the production speech function is available')
 
   const configLine = pet.split('\n').find(line => line.includes('if (c && c.readReply != null)'))
   vm.runInContext(`
@@ -96,12 +112,12 @@ function renderer (extra = {}) {
     }
     function bubbleKeep (ms) { kept.push(ms) }
     ${pet.slice(pet.indexOf('function cancelSpeechPlayback ('), pet.indexOf('\n}', pet.indexOf('function cancelSpeechPlayback (')) + 2)}
-    function speakReplyText (content, opts) {
+    ${useProductionSpeech ? productionSpeech : `function speakReplyText (content, opts) {
       let resolveVoice
       const promise = new Promise(resolve => { resolveVoice = resolve })
       voices.push({ content, opts, finish: () => resolveVoice({ completed: true }) })
       return promise
-    }
+    }`}
     ${pet.slice(bubbleStart, bubbleEnd)}
     ${chatBlock}
     globalThis.n2State = () => ({ bubbleSeq, voiceBubbleOwner })
@@ -110,7 +126,8 @@ function renderer (extra = {}) {
   `, context)
 
   return {
-    context, callbacks, voices, shown, receipts, kept, cleared, timers, aura, gestures,
+    context, callbacks, voices, shown, receipts, kept, cleared, timers, aura, gestures, stoppedPoseOwners,
+    poseOwner: () => activePoseOwner,
     reset: (extraScope = {}) => callbacks.delta({ ...scope(), ...extraScope, text: '', reset: true }),
     fireSlow: () => {
       const timer = timers.find(t => !t.cleared && t.delay === TEST_SLOW_CAPTION_MS)
@@ -293,3 +310,77 @@ test('N2.1 fast playback cancels slow reveal and away/sleep gate suppresses thin
   gated.reset({ canThink: false })
   assert.equal(gated.timers.some(t => !t.cleared && t.delay === 300), false)
 })
+
+for (const planned of [false, true]) {
+  const pathName = planned ? 'speech-plan' : 'done-only'
+  test(`N2 TTS synthesis failure releases the thinking pose on the ${pathName} path`, async () => {
+    const synthesis = deferred()
+    let requests = 0
+    const view = renderer({ useProductionSpeech: true, speakReplyStub: () => { requests++; return synthesis.promise } })
+    view.reset()
+    const think = view.timers.find(t => !t.cleared && t.delay === 300)
+    assert.ok(think, 'thinking pose is scheduled for the current assistant turn')
+    think.fn()
+    const poseOwner = view.poseOwner()
+    assert.ok(poseOwner?.thinkingPose, 'the real assistant scope owns the started thinking pose')
+
+    if (planned) {
+      const plan = makePlan()
+      view.callbacks.plan(plan)
+      view.callbacks.done({ ...scope(), content: plan.content, display: '合成失败时的最终字幕', speechPlan: plan })
+    } else {
+      view.callbacks.done({ ...scope(), content: 'A complete answer.', display: '合成失败时的最终字幕' })
+    }
+    assert.equal(requests, 1, 'the production speech function starts a single synthetic TTS request')
+
+    synthesis.resolve({ ok: false, fallback: false })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+
+    assert.equal(view.receipts.some(r => r.phase === 'playback-started'), false, 'failed synthesis never reports playback')
+    assert.equal(poseOwner.thinkingPose, false, 'the captured scope releases its own thinking pose on failure')
+    assert.ok(view.stoppedPoseOwners.includes(poseOwner))
+    assert.equal(view.poseOwner(), null, 'the failed turn no longer owns the active pose')
+  })
+
+  test(`N2 a late ${pathName} synthesis completion cannot stop the next turn's pose`, async () => {
+    let now = 10000
+    const synthesis = deferred()
+    let requests = 0
+    const view = renderer({ useProductionSpeech: true, speakReplyStub: () => { requests++; return synthesis.promise } })
+    view.context.Date = { now: () => now }
+    view.reset()
+    const firstThink = view.timers.find(t => !t.cleared && t.delay === 300)
+    assert.ok(firstThink)
+    firstThink.fn()
+    const oldOwner = view.poseOwner()
+    assert.ok(oldOwner?.thinkingPose)
+
+    if (planned) {
+      const plan = makePlan()
+      view.callbacks.plan(plan)
+      view.callbacks.done({ ...scope(), content: plan.content, display: '旧轮字幕', speechPlan: plan })
+    } else {
+      view.callbacks.done({ ...scope(), content: 'Old complete answer.', display: '旧轮字幕' })
+    }
+    assert.equal(requests, 1)
+
+    now += 7000
+    view.callbacks.delta({ ...scope({ seq: 72, turnId: 'next-turn' }), text: '', reset: true })
+    const nextThink = view.timers.filter(t => !t.cleared && t.delay === 300).at(-1)
+    assert.ok(nextThink, 'the new turn can schedule its own thinking pose')
+    nextThink.fn()
+    const newOwner = view.poseOwner()
+    assert.ok(newOwner?.thinkingPose)
+    assert.notEqual(newOwner, oldOwner)
+
+    synthesis.resolve({ ok: false, fallback: false })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+
+    assert.equal(oldOwner.thinkingPose, false)
+    assert.equal(view.poseOwner(), newOwner, 'the old promise cleanup is owner-scoped and leaves the new pose active')
+    assert.equal(newOwner.thinkingPose, true)
+    assert.equal(view.stoppedPoseOwners.includes(newOwner), false, 'the old cleanup never requests cancellation of the new owner')
+  })
+}
