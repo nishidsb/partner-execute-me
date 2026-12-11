@@ -138,6 +138,7 @@ test('N2.1 slice anchors and typeof guards remain compatible with the VM fixture
     "typeof setTimeout === 'function'",
     "typeof clearTimeout === 'function'",
     "typeof wishDriveStart === 'function'",
+    "typeof wishDriveStop === 'function'",
     "typeof spineAnimCtx !== 'undefined'",
     "typeof resetGaze === 'function'"
   ]) assert.ok(block.includes(guard), `VM-safe guard remains: ${guard}`)
@@ -145,6 +146,35 @@ test('N2.1 slice anchors and typeof guards remain compatible with the VM fixture
   const voiceEnd = pet.indexOf('\n  const show = () =>', voiceStart)
   const voice = pet.slice(voiceStart, voiceEnd)
   assert.ok(voice.indexOf('\n  }') > voice.indexOf('bubbleKeep(1800)'), 'no two-space nested close truncates the bubbleHoldVoice VM slice')
+})
+
+test('N2 thinking gesture releases only its owning wish when playback or cancellation takes control', () => {
+  const start = pet.indexOf('    wishDriveStop = owner =>')
+  const end = pet.indexOf('\n    function wishStep (dt)', start)
+  assert.ok(start >= 0 && end > start, 'owner-scoped wish stop remains available')
+  const context = vm.createContext({
+    wishDrive: { owner: 'turn-a' },
+    gaze: { h: { x: 4, y: -2 }, b: { x: 3, y: 1 } },
+    gazeDbg: '',
+    resetGazeCalls: 0
+  })
+  context.resetGaze = () => { context.resetGazeCalls++ }
+  vm.runInContext(`${pet.slice(start, end)}\nglobalThis.stopWish = wishDriveStop`, context)
+  assert.equal(context.stopWish('turn-b'), false, 'a stale owner cannot cancel a newer wish')
+  assert.ok(context.wishDrive)
+  assert.equal(context.stopWish('turn-a'), true)
+  assert.equal(context.wishDrive, null)
+  assert.equal(context.gaze.h.x, 0)
+  assert.equal(context.gaze.h.y, 0)
+  assert.equal(context.gaze.b.x, 0)
+  assert.equal(context.gaze.b.y, 0)
+  assert.equal(context.resetGazeCalls, 1)
+
+  const chatStart = pet.indexOf('  if (window.aura.onAssistantDelta) {')
+  const chatEnd = pet.indexOf('  /* ---------------- S3：', chatStart)
+  const block = pet.slice(chatStart, chatEnd)
+  assert.ok(block.includes('if (typeof stopThinkingPose === \'function\') stopThinkingPose(asstScope)'), 'playback and cancellation return control to the pose owner')
+  assert.ok(block.includes("if (typeof wishDriveStop === 'function') wishDriveStop(active)"), 'pose cancellation is optional in isolated VM fixtures')
 })
 
 test('N2.1 speechPlan: fast synthesis stays synchronized; slow finalized subtitle reveals only at threshold', async () => {
