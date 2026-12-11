@@ -280,6 +280,7 @@ async function speakFish (opts) {
     normalize_loudness: !!useAsmr,
     latency: latency === 'balanced' ? 'balanced' : 'normal'
   }
+  const synthStartedAt = Date.now()
   // 关键：Fish Audio 的模型选择是 HTTP 请求头（不是 body 字段）——放 body 会被忽略，
   // 请求按默认付费模型计费 → 402「Insufficient API credit」；
   // 放 header 才能让 s2.1-pro-free 免费模型生效（参考项目实测 $0.00 调用）
@@ -312,6 +313,7 @@ async function speakFish (opts) {
   const audio = Buffer.from(await res.arrayBuffer())
   throwIfAborted(signal)
   const r = await writeAudio(audio, body.format === 'mp3' ? '.mp3' : '.wav', text, signal)
+  if (cid) ttsTiming.noteSlow(cid, Date.now() - synthStartedAt, 'fish')
   if (cid) ttsTiming.mark(cid, 'audioReady')
   // 计费取证：Fish 若在响应头回传实际计费模型/余额，落盘备查（主人反馈「积分动了」时对照）
   try {

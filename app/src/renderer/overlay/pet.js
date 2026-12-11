@@ -2197,6 +2197,7 @@ async function showFigure (v) {
 async function showVisual (char) {
   const identity = String(char && char.id || '')
   if (postureCharacter !== identity) {
+    if (typeof cancelSpeechPlayback === 'function') cancelSpeechPlayback()
     if (postureCharacter) exitCrossedLegs('character-change')
     postureCharacter = identity
     touchBurst = { part: '', at: 0, count: 0 }
@@ -3513,17 +3514,22 @@ function setupChat () {
     let revealed = false
     const showCaption = text => {
       if (my !== bubbleSeq || !petHosted || (opts?.isCurrentSpeechPlan && !opts.isCurrentSpeechPlan())) return
+      // Once a caption was shown, a later translation must not resurrect a
+      // bubble the user/new turn has already hidden.  The pre-playback path
+      // still starts hidden with revealed=false and is therefore allowed.
+      if (revealed && bubble.hidden) return false
       const caption = opts?.captionText ? opts.captionText(text) : text
-      bubbleShow(caption)
+      const sameCaption = revealed && !bubble.hidden && String(bubble.textContent || '') === String(caption)
+      if (!sameCaption) bubbleShow(caption)
       revealed = true
       my = bubbleSeq
       voiceBubbleOwner = my
-      opts?.onDisplayed?.(caption)
+      if (!sameCaption) opts?.onDisplayed?.(caption)
+      return true
     }
     opts?.onCaptionControl?.(text => {
-      if (!revealed || bubble.hidden || my !== bubbleSeq || (opts?.isCurrentSpeechPlan && !opts.isCurrentSpeechPlan())) return false
-      showCaption(text)
-      return true
+      if (my !== bubbleSeq || !petHosted || (opts?.isCurrentSpeechPlan && !opts.isCurrentSpeechPlan())) return false
+      return showCaption(text) === true
     })
     clearTimeout(bubbleTimer)
     if (readReply && !isQuiet() && content) {
@@ -3617,45 +3623,95 @@ function setupChat () {
     }
     let asstSeq = null
     let asstBuf = ''
+    let asstScope = null
+    let asstDoneTurnId = ''
+    const SLOW_CAPTION_MS = 4500
+    let thinkTimer = null
+    let lastThinkAt = 0
+    const clearThinkTimer = () => {
+      if (thinkTimer && typeof clearTimeout === 'function') clearTimeout(thinkTimer)
+      thinkTimer = null
+    }
+    const canThink = () => petHosted && !isQuiet() &&
+      (typeof napShow === 'undefined' || !napShow.on) &&
+      (typeof petPaused === 'undefined' || !petPaused) &&
+      (typeof petSuspendHidden === 'undefined' || !petSuspendHidden) &&
+      typeof wishDriveStart === 'function' && typeof spineAnimCtx !== 'undefined' &&
+      spineAnimCtx && !spineAnimCtx.video?.owns()
+    const matchesAssistantScope = event => !!asstScope &&
+      event.seq === asstScope.seq && event.roleId === asstScope.roleId &&
+      event.workspace === asstScope.workspace && event.generation === asstScope.generation &&
+      (!asstScope.turnId || event.turnId === asstScope.turnId) &&
+      (!asstDoneTurnId || event.turnId === asstDoneTurnId)
     // One pending caption belongs to the exact active finalized plan; the
     // existing controller remains the authority for speech and cancellation.
     let pendingSpeechSubtitle = null
+    const clearSpeechSubtitleTimer = active => {
+      if (active && active.slowTimer && typeof clearTimeout === 'function') clearTimeout(active.slowTimer)
+      if (active) active.slowTimer = null
+    }
+    const armSlowCaption = (active, text, ticket) => {
+      if (!active || active.started || !active.live || typeof setTimeout !== 'function' || typeof active.refresh !== 'function') return
+      if (!active.plan && (!active.turnId || !active.roleId || !active.workspace || !Number.isSafeInteger(active.generation))) return
+      clearSpeechSubtitleTimer(active)
+      const expected = String(text || '')
+      active.slowTimer = setTimeout(() => {
+        active.slowTimer = null
+        if (!active.live || active.started || !active.isCurrentSpeechPlan() || !expected) return
+        statusClear()
+        active.refresh(expected)
+      }, SLOW_CAPTION_MS)
+    }
     const speechPlanController = window.assistantSpeechPlan?.createController({
       enabled: () => petHosted && readReply && !isQuiet(),
       visible: () => petHosted,
       play: (content, isCurrentSpeechPlan, plan) => {
-        const active = pendingSpeechSubtitle = { plan, display: '', started: false, live: true, refresh: null, isCurrentSpeechPlan }
+        const active = pendingSpeechSubtitle = { plan, display: '', started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan }
         return Promise.resolve(bubbleHoldVoice(content, {
           speechPlan: true, singleParagraph: true, noTextFallback: true, isCurrentSpeechPlan,
           captionText: text => active.display || text,
           onCaptionControl: refresh => { active.refresh = refresh },
-          onPlayingUnit: text => { active.started = true; statusClear(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
+          onPlayingUnit: text => { active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
           onDisplayed: text => { if (String(text) === String(active.display || content)) reportQuestion(plan?.questionReceipt, 'displayed', text) }
         })).finally(() => {
           active.live = false
+          if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active)
           if (pendingSpeechSubtitle === active && isCurrentSpeechPlan()) statusClear()
         })
       },
       cancel: () => cancelSpeechPlayback(),
       conflict: reason => { console.warn('[assistant-speech]', reason); statusSet('work', '台词已变化，本轮语音已停止') }
     })
-    assistantSpeechCancel = () => { speechPlanController?.revoke(); pendingSpeechSubtitle = null; statusClear() }
+    assistantSpeechCancel = () => { speechPlanController?.revoke(); if (pendingSpeechSubtitle) pendingSpeechSubtitle.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle); pendingSpeechSubtitle = null; clearThinkTimer(); if (typeof resetGaze === 'function') resetGaze(); statusClear() }
     if (window.aura.onAssistantSpeechPlan) window.aura.onAssistantSpeechPlan(plan => speechPlanController?.offer(plan))
-    window.aura.onAssistantDelta(({ seq, text, reset, roleId, workspace, generation }) => {
+    window.aura.onAssistantDelta(({ seq, text, reset, turnId, roleId, workspace, generation, canThink: allowThinking }) => {
       if (reset || seq !== asstSeq) {
         generating = true
+        if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle)
+        pendingSpeechSubtitle = null
         cancelSpeechPlayback()
         asstSeq = seq
+        asstScope = { seq, turnId, roleId, workspace, generation, allowThinking }
+        asstDoneTurnId = ''
         speechPlanController?.reset({ seq, roleId, workspace, generation })
         asstBuf = String(text || '')
         statusSet('think')
+        clearThinkTimer()
+        if (allowThinking !== false && asstBuf.trim() !== '<listen>' && typeof setTimeout === 'function' && canThink() && Date.now() - lastThinkAt >= 6000) {
+          lastThinkAt = Date.now()
+          const owner = asstScope
+          thinkTimer = setTimeout(() => {
+            thinkTimer = null
+            if (asstScope === owner && owner.allowThinking !== false && generating && asstBuf.trim() !== '<listen>' && canThink()) wishDriveStart('neutral_l_1')
+          }, 300)
+        }
         // 0.49.0 等待期不显示「…」；<listen>（她决定不接话）也不显示
         if (asstBuf.trim() === '<listen>') { bubbleKeep(1); return }
         if (asstBuf && (!readReply || isQuiet())) bubbleShow(asstBuf)
         return
       }
       asstBuf += String(text || '')
-      if (asstBuf.trim() === '<listen>') { bubbleKeep(1); return } // 0.49.0 她决定不接话
+      if (asstBuf.trim() === '<listen>') { clearThinkTimer(); bubbleKeep(1); return } // 0.49.0 她决定不接话
       if (!readReply || isQuiet()) bubbleShow(asstBuf)
     })
     // 工具调用 → 状态气泡按 kind 显示（不再直接贴工具名）
@@ -3667,9 +3723,13 @@ function setupChat () {
       // 这里再渲染一遍就是同一句话念两次（双声道）——只让聊天窗记账
       if (external) return
       if (seq != null && asstSeq != null && seq !== asstSeq) return
+      if (typeof asstScope !== 'undefined' && asstScope && typeof matchesAssistantScope === 'function' && !matchesAssistantScope({ seq, turnId, roleId, workspace, generation })) return
+      if (questionReceipt?.turnId && questionReceipt.turnId !== turnId) return
+      if (typeof asstDoneTurnId !== 'undefined' && turnId) asstDoneTurnId = turnId
+      if (typeof clearThinkTimer === 'function') clearThinkTimer()
       generating = false
       // 0.49.0 她决定不接话（模型回 <listen>）：不显示不朗读，安静地听着
-      if (silent) { statusClear(); return }
+      if (silent) { if (typeof assistantSpeechCancel === 'function') assistantSpeechCancel(); statusClear(); return }
       // 台词（content，日语等）用于朗读；字幕（display，如中文）用于气泡显示
       const line = String(content || '')
       const txt = display || line
@@ -3687,20 +3747,27 @@ function setupChat () {
           active.plan.turnId === turnId && active.plan.content === line) {
           active.display = txt
           if (active.started && active.refresh?.(txt) && !active.live) bubbleKeep(1800)
+          else if (active.live && !active.started && typeof armSlowCaption === 'function') armSlowCaption(active, txt, questionReceipt)
         }
         if (completed?.text && petHosted) { bubbleShow(txt); reportQuestion(questionReceipt, 'displayed', txt); bubbleKeep(1800) }
         return
       }
       if (petHosted) {
-        const voice = bubbleHoldVoice(line, { display: txt, singleParagraph: true, onPlayingUnit: text => { statusClear(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
-        Promise.resolve(voice).finally(() => { if (seq === asstSeq) statusClear() })
+        if (typeof pendingSpeechSubtitle !== 'undefined' && pendingSpeechSubtitle && !pendingSpeechSubtitle.plan && pendingSpeechSubtitle.turnId === turnId) return
+        const active = { seq, turnId, roleId, workspace, generation, display: txt, started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan: () => active.live && (typeof matchesAssistantScope === 'function' ? matchesAssistantScope(active) : seq === asstSeq) }
+        if (typeof pendingSpeechSubtitle !== 'undefined') pendingSpeechSubtitle = active
+        const voice = bubbleHoldVoice(line, { display: txt, captionText: text => active.display || text, singleParagraph: true, isCurrentSpeechPlan: active.isCurrentSpeechPlan, onCaptionControl: refresh => { active.refresh = refresh }, onPlayingUnit: text => { if (!active.isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
+        if (typeof armSlowCaption === 'function') armSlowCaption(active, txt, questionReceipt)
+        Promise.resolve(voice).finally(() => { active.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (seq === asstSeq) statusClear() })
       } else statusClear()
     })
     window.aura.onAssistantError(({ seq, message }) => {
       if (seq != null && asstSeq != null && seq !== asstSeq) return
       cancelSpeechPlayback()
+      if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle)
       generating = false
       statusClear()
+      if (typeof resetGaze === 'function') resetGaze()
       // 0.49.0 错误也从说话气泡退场：状态气泡短显 + 主进程日志已有 [assistant] send 失败留痕
       statusSet('work', '出错了')
       try { window.aura.reportError('voice', 'assistant 出错：' + String(message || '').slice(0, 140), '') } catch { }

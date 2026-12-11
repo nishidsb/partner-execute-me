@@ -10,6 +10,7 @@
  *  · 终态不可逆：一旦 cancel / finish 落定，迟到的 onplaying 等事件不得复活记录。
  */
 const { performance } = require('node:perf_hooks')
+const { log } = require('../logger')
 
 const MAX_COMPLETED = 200
 const MAX_ACTIVE = 64
@@ -108,6 +109,16 @@ function setMeta (correlationId, patch = {}) {
   return true
 }
 
+// Slow-channel observability is deliberately technical-only: no text,
+// reference audio, credentials, or provider payloads are included.
+function noteSlow (correlationId, elapsedMs, provider = '') {
+  const ms = Math.round(Number(elapsedMs) || 0)
+  if (ms > 8000 && String(provider || '').toLowerCase() === 'fish') {
+    log('[companion-tts] Fish 慢速响应 synth=' + ms + 'ms' + (correlationId ? ' id=' + String(correlationId) : ''))
+  }
+  return ms > 8000
+}
+
 function buildSnapshot (rec) {
   const m = rec.marks
   const prepMs = rec.playerPrepareMs != null
@@ -180,6 +191,7 @@ module.exports = {
   start,
   mark,
   setMeta,
+  noteSlow,
   finish,
   cancel,
   summary

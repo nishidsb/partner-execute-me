@@ -1019,7 +1019,10 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
   if (tools && typeof tools.setCuaVision === 'function') tools.setCuaVision(cuaSettings().vision)
   const seq = Date.now()
   const speechScope = { seq, roleId: turnScope.roleId, workspace: turnScope.workspace, generation: turnScope.generation }
-  bcastAll('assistant:delta', { ...speechScope, text: '', reset: true })
+  // Read the existing lifecycle projection; a direct reply while away/asleep
+  // must not start a contradictory desk-side thinking gesture.
+  const canThink = !lifeProj || (lifeProj.stage !== 'away' && lifeProj.subjects?.user !== 'sleeping' && lifeProj.dailyPhase !== 'asleep')
+  bcastAll('assistant:delta', { ...speechScope, text: '', reset: true, canThink })
   /* 0.92.0（PC07，任务书 C5）：她自己正在暂离时他来消息——先把真实状态注入（她不在这块
      屏幕前），回应在暂离情境里进行；要不要提前回桌前由她决定（⟦back⟧ 标记）。 */
   let activeResumeId = ''
