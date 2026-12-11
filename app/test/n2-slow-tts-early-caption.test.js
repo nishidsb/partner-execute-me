@@ -174,6 +174,9 @@ test('N2 thinking gesture releases only its owning wish when playback or cancell
   const chatEnd = pet.indexOf('  /* ---------------- S3：', chatStart)
   const block = pet.slice(chatStart, chatEnd)
   assert.ok(block.includes('if (typeof stopThinkingPose === \'function\') stopThinkingPose(asstScope)'), 'playback and cancellation return control to the pose owner')
+  assert.ok(block.includes('stopThinkingPose(active.poseOwner)'), 'both speech completion paths release the captured pose owner')
+  assert.ok(block.includes("onAssistantError(({ seq, message }) => {"), 'assistant error cleanup remains inside the guarded chat slice')
+  assert.ok(block.indexOf("if (typeof stopThinkingPose === 'function') stopThinkingPose(typeof asstScope !== 'undefined' ? asstScope : null)", block.indexOf('window.aura.onAssistantError')) >= 0, 'assistant errors release the thinking pose')
   assert.ok(block.includes("if (typeof wishDriveStop === 'function') wishDriveStop(active)"), 'pose cancellation is optional in isolated VM fixtures')
 })
 
