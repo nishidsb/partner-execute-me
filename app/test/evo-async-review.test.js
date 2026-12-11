@@ -30,27 +30,27 @@ const put = (dir, aspect = '说话风格', proposed = '多用短句') => self.ap
 
 test('asynchronous proposal verdicts await changed/unchanged while unclear and provider failure stay unreviewed', async t => {
   const dir = workspace(t)
-  put(dir, 'A', '确认改变')
-  put(dir, 'B', '确认不变')
-  put(dir, 'C', '证据不足')
-  put(dir, 'D', '请求失败')
+  put(dir, '说话风格', '多用短句')
+  put(dir, '日常习惯', '偶尔用颜文字收尾')
+  put(dir, '称呼方式', '叫主人全名')
+  put(dir, '表达方式', '说得短一点')
   const result = await self.checkProposals(dir, { today, history, judge: async prompt => {
     await Promise.resolve()
-    if (prompt.includes('确认改变')) return 'changed'
-    if (prompt.includes('确认不变')) return 'unchanged'
-    if (prompt.includes('请求失败')) throw Error('controlled-provider-failure')
+    if (prompt.includes('多用短句')) return 'changed'
+    if (prompt.includes('偶尔用颜文字收尾')) return 'unchanged'
+    if (prompt.includes('说得短一点')) throw Error('controlled-provider-failure')
     return 'unclear'
   } })
   assert.equal(result.handled, 2)
   const rows = self.getPersona(dir)
-  assert.equal(rows.find(p => p.aspect === 'A').reviewedAt, today)
-  assert.equal(rows.find(p => p.aspect === 'A').active, true)
-  assert.equal(rows.find(p => p.aspect === 'B').active, false)
-  assert.equal(rows.find(p => p.aspect === 'C').reviewedAt, undefined)
-  assert.equal(rows.find(p => p.aspect === 'D').reviewedAt, undefined)
+  assert.equal(rows.find(p => p.aspect === '说话风格').reviewedAt, today)
+  assert.equal(rows.find(p => p.aspect === '说话风格').active, true)
+  assert.equal(rows.find(p => p.aspect === '日常习惯').active, false)
+  assert.equal(rows.find(p => p.aspect === '称呼方式').reviewedAt, undefined)
+  assert.equal(rows.find(p => p.aspect === '表达方式').reviewedAt, undefined)
   const growth = fs.readFileSync(path.join(dir, 'self/growth.md'), 'utf8')
-  assert.match(growth, /提案转正：确认改变/)
-  assert.match(growth, /提案退位：确认不变/)
+  assert.match(growth, /提案转正：多用短句/)
+  assert.match(growth, /提案退位：偶尔用颜文字收尾/)
 })
 
 for (const mode of ['replace', 'revoke']) test('late verdict never overwrites a proposal ' + mode + ' or unrelated latest data', async t => {
@@ -61,13 +61,13 @@ for (const mode of ['replace', 'revoke']) test('late verdict never overwrites a 
   await entered.promise
   if (mode === 'replace') put(dir, '说话风格', '保留必要的细节')
   else self.savePersona(dir, self.getPersona(dir).map(p => ({ ...p, active: false })))
-  put(dir, '新方面', '先听完再接话')
+  put(dir, '倾听方式', '先听完再接话')
   verdict.resolve('unchanged')
   const result = await pending
   assert.equal(result.handled, 0)
   const rows = self.getPersona(dir)
-  assert.equal(rows.find(p => p.aspect === '新方面').active, true)
-  assert.equal(rows.find(p => p.aspect === '新方面').reviewedAt, undefined)
+  assert.equal(rows.find(p => p.aspect === '倾听方式').active, true)
+  assert.equal(rows.find(p => p.aspect === '倾听方式').reviewedAt, undefined)
   if (mode === 'replace') assert.equal(rows.find(p => p.proposed === '保留必要的细节').active, true)
   else assert.equal(rows.find(p => p.aspect === '说话风格').active, false)
   assert.equal(fs.existsSync(path.join(dir, 'self/growth.md')), false)
@@ -76,16 +76,16 @@ for (const mode of ['replace', 'revoke']) test('late verdict never overwrites a 
 test('proposal review remains in the original workspace and merges unrelated writes after await', async t => {
   const roleA = workspace(t), roleB = workspace(t)
   put(roleA)
-  put(roleB, 'B风格', '角色乙自己的修正')
+  put(roleB, '表达坦诚', '先直说自己的不确定')
   const beforeB = fs.readFileSync(path.join(roleB, 'self/persona.json'), 'utf8')
   const entered = deferred(), verdict = deferred()
   const pending = self.checkProposals(roleA, { today, history, judge: async () => { entered.resolve(); return verdict.promise } })
   await entered.promise
-  put(roleA, '同时新增', '保留另一个修正')
+  put(roleA, '倾听方式', '先听完再询问是否需要建议')
   verdict.resolve('changed')
   assert.equal((await pending).handled, 1)
   const rows = self.getPersona(roleA)
-  assert.equal(rows.find(p => p.aspect === '同时新增').active, true)
+  assert.equal(rows.find(p => p.aspect === '倾听方式').active, true)
   assert.equal(rows.find(p => p.aspect === '说话风格').reviewedAt, today)
   assert.equal(fs.readFileSync(path.join(roleB, 'self/persona.json'), 'utf8'), beforeB)
 })
@@ -207,7 +207,7 @@ test('production at timestamps enter the judge prompt; missing comparison sample
 test('the production evo host awaits the real review and keeps its captured role when the active role changes', async t => {
   const root = workspace(t), roleA = workspace(t), roleB = workspace(t)
   put(roleA)
-  put(roleB, '角色乙', '乙的既有修正')
+  put(roleB, '坦诚表达', '先直说自己的不确定')
   const beforeB = fs.readFileSync(path.join(roleB, 'self/persona.json'), 'utf8')
   fs.mkdirSync(path.join(root, 'role-a'), { recursive: true })
   fs.writeFileSync(path.join(root, 'role-a/history.json'), JSON.stringify(history.map(({ ts, ...row }) => ({ ...row, at: ts }))))
