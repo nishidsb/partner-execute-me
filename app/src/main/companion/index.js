@@ -351,7 +351,7 @@ function lifeBlocksNow (roleId, userText, context = {}) {
     if (c.styleOn !== false) {
       const pool = styleMod.load(ws)
       const lang = c.replyLang === 'auto' ? '' : (c.replyLang || '')
-      const sec = styleMod.buildSection(styleMod.pickStable(pool, lang, 4), evoCorrections(ws), 650)
+      const sec = styleMod.buildSection(styleMod.pickStable(pool, lang, 4, { scopeKey: ws }), evoCorrections(ws), 650)
       if (sec) blocks.styleFewShot = sec
     }
   } catch { }

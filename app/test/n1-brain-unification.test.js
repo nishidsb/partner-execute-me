@@ -156,3 +156,56 @@ test('N1: stable style selection is anchored within a time bucket for a full rin
     assert.deepEqual(style.pickStable(cold, 'zh', 4, { now, bucketMs }).map((sample) => sample.user + '=>' + sample.reply), coldPinned)
   }
 })
+
+test('N1 F1: a cold-start selection stays byte-stable when a second same-bucket sample arrives', () => {
+  const bucketMs = 60_000
+  const now = 1_000_000
+  let pool = [{ user: 'cold-user-1', reply: 'cold-reply-1', lang: 'zh', at: now + 1 }]
+  const before = style.buildSection(style.pickStable(pool, 'zh', 4, { now, bucketMs }), '', 650)
+  pool = style.addSample(pool, { user: 'cold-user-2', reply: 'cold-reply-2', lang: 'zh', at: now + 2 }).pool
+  const after = style.buildSection(style.pickStable(pool, 'zh', 4, { now: now + 3, bucketMs }), '', 650)
+  assert.equal(after, before, 'same-bucket cold-start few-shot bytes remain anchored')
+})
+
+test('N1 F1: a selected short row survives a full-ring eviction for the bucket', () => {
+  const bucketMs = 60_000
+  const now = 1_000_000
+  const cutoff = Math.floor(now / bucketMs) * bucketMs
+  let pool = [{ user: 'legacy-short', reply: 'legacy-short-reply', lang: 'zh', at: cutoff - 120_000 }]
+  for (let i = 1; i < 200; i++) {
+    pool.push({
+      user: 'legacy-long-' + i,
+      reply: 'x'.repeat(120) + i,
+      lang: 'zh',
+      at: cutoff - 120_000 + i
+    })
+  }
+  const before = style.buildSection(style.pickStable(pool, 'zh', 4, { now, bucketMs }), '', 650)
+  pool = style.addSample(pool, { user: 'new-short', reply: 'new-short-reply', lang: 'zh', at: now + 1 }).pool
+  const after = style.buildSection(style.pickStable(pool, 'zh', 4, { now: now + 2, bucketMs }), '', 650)
+  assert.equal(after, before, 'same-bucket full-ring eviction does not change the derived bytes')
+})
+
+test('N1 F1: load/save round-trip preserves ordinary append anchors but a full replacement re-anchors', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-n1-style-disk-'))
+  const bucketMs = 60_000
+  const now = 1_000_000
+  try {
+    let pool = [{ user: 'disk-cold-1', reply: 'disk-cold-reply-1', lang: 'zh', at: now + 1 }]
+    style.save(dir, pool)
+    const scopeKey = path.join(dir, 'role-a')
+    const before = style.buildSection(style.pickStable(style.load(dir), 'zh', 4, { now, bucketMs, scopeKey }), '', 650)
+
+    pool = style.addSample(pool, { user: 'disk-cold-2', reply: 'disk-cold-reply-2', lang: 'zh', at: now + 2 }).pool
+    style.save(dir, pool)
+    const afterAppend = style.buildSection(style.pickStable(style.load(dir), 'zh', 4, { now: now + 3, bucketMs, scopeKey }), '', 650)
+    assert.equal(afterAppend, before, 'ordinary addSample/save/load keeps the same bucket anchor')
+
+    const replacement = [{ user: 'disk-replaced', reply: 'disk-replaced-reply', lang: 'zh', at: now + 4 }]
+    fs.writeFileSync(style.fileFor(dir), replacement.map((x) => JSON.stringify(x)).join('\n') + '\n', 'utf8')
+    const afterReplace = style.buildSection(style.pickStable(style.load(dir), 'zh', 4, { now: now + 5, bucketMs, scopeKey }), '', 650)
+    assert.notEqual(afterReplace, before, 'a complete workspace file replacement re-anchors')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

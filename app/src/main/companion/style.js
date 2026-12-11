@@ -10,24 +10,49 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const crypto = require('node:crypto')
 
 /** 池文件 */
 function fileFor (wsDir) { return path.join(wsDir, 'style-samples.jsonl') }
 
+const stableWorkspaceFingerprints = new Map()
+
+function fingerprint (raw) {
+  return crypto.createHash('sha256').update(String(raw || ''), 'utf8').digest('hex')
+}
+
+function clearStableWorkspace (wsDir) {
+  const root = 'workspace:' + String(wsDir || '')
+  for (const key of stableSnapshots.keys()) {
+    if (key === root || key.startsWith(root + '\\') || key.startsWith(root + '/') || key.startsWith(root + '\u0000')) stableSnapshots.delete(key)
+  }
+}
+
 function load (wsDir) {
   try {
-    return fs.readFileSync(fileFor(wsDir), 'utf8').split('\n').filter(Boolean)
+    const raw = fs.readFileSync(fileFor(wsDir), 'utf8')
+    const nextFingerprint = fingerprint(raw)
+    const previousFingerprint = stableWorkspaceFingerprints.get(String(wsDir || ''))
+    if (previousFingerprint && previousFingerprint !== nextFingerprint) clearStableWorkspace(wsDir)
+    stableWorkspaceFingerprints.set(String(wsDir || ''), nextFingerprint)
+    return raw.split('\n').filter(Boolean)
       .map((l) => { try { return JSON.parse(l) } catch { return null } })
       .filter(Boolean)
-  } catch { return [] }
+  } catch {
+    if (stableWorkspaceFingerprints.has(String(wsDir || ''))) clearStableWorkspace(wsDir)
+    stableWorkspaceFingerprints.delete(String(wsDir || ''))
+    return []
+  }
 }
 
 function save (wsDir, pool) {
   const file = fileFor(wsDir)
   const tmp = file + '.tmp'
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(tmp, pool.map((x) => JSON.stringify(x)).join('\n') + '\n', 'utf8')
+  const raw = pool.map((x) => JSON.stringify(x)).join('\n') + '\n'
+  fs.writeFileSync(tmp, raw, 'utf8')
   fs.renameSync(tmp, file)
+  stableWorkspaceFingerprints.set(String(wsDir || ''), fingerprint(raw))
 }
 
 /**
@@ -60,6 +85,7 @@ function valid (userText, reply) {
  */
 function addSample (pool, s, cap) {
   const list = (pool || []).slice()
+  rememberStableScope(list, pool && pool[STABLE_POOL_SCOPE])
   const user = String(s.user || '').trim()
   const reply = String(s.reply || '').trim()
   const sig = user.slice(0, 60) + '=>' + reply.slice(0, 80)
@@ -72,6 +98,46 @@ function addSample (pool, s, cap) {
 
 /** 0.56.0 注入只认这么长的样本：超过就不是「聊天」的样子了 */
 const SHORT_MAX = SAMPLE_MAX
+
+// Keep the derived few-shot view stable for the lifetime of the companion
+// process, even if the cap-200 ring later evicts one of the selected rows.
+// Production callers provide a workspace key; the hidden pool token keeps
+// the pure helper isolated when callers only pass an array.  The anchor is
+// intentionally process-lifetime and bucket-scoped; restarting the app (or
+// crossing the time bucket) re-anchors from the persisted pool.
+const STABLE_POOL_SCOPE = Symbol('styleStablePoolScope')
+let stableScopeSeq = 0
+const stableSnapshots = new Map()
+
+function stableScopeOf (pool, scopeKey) {
+  const explicit = String(scopeKey || '').trim()
+  if (explicit) return 'workspace:' + explicit
+  if (pool && pool[STABLE_POOL_SCOPE]) return pool[STABLE_POOL_SCOPE]
+  const scope = 'pool:' + (++stableScopeSeq)
+  if (pool && typeof pool === 'object') {
+    try {
+      Object.defineProperty(pool, STABLE_POOL_SCOPE, {
+        value: scope,
+        enumerable: false,
+        configurable: false,
+        writable: false
+      })
+    } catch {}
+  }
+  return scope
+}
+
+function rememberStableScope (pool, scope) {
+  if (!pool || !scope || pool[STABLE_POOL_SCOPE]) return
+  try {
+    Object.defineProperty(pool, STABLE_POOL_SCOPE, {
+      value: scope,
+      enumerable: false,
+      configurable: false,
+      writable: false
+    })
+  } catch {}
+}
 
 /** 取最近 n 条（优先同语言，不够再拿别的语言凑） */
 function pick (pool, lang, n) {
@@ -93,19 +159,26 @@ function pick (pool, lang, n) {
 
 /** Stable time-bucket selection: adding newer samples cannot slide the chosen
  * settled window, and the cold-start fallback pins the earliest rows. */
-function pickStable (pool, lang, n = 4, { now = Date.now(), bucketMs = 2 * 3600 * 1000 } = {}) {
+function pickStable (pool, lang, n = 4, { now = Date.now(), bucketMs = 2 * 3600 * 1000, scopeKey = '' } = {}) {
   const all = (pool || []).slice()
   const want = Math.max(1, Number(n) || 4)
   const short = all.filter(x => String(x.reply || '').length <= SHORT_MAX)
   const base = (short.length ? short : all).filter(x => x && x.reply)
   const span = Math.max(1, Number(bucketMs) || 1)
   const cutoff = Math.floor((Number(now) || Date.now()) / span) * span
+  const scope = stableScopeOf(pool, scopeKey)
+  const cacheKey = [scope, String(lang || ''), span, cutoff, want].join('\u0000')
+  const cached = stableSnapshots.get(cacheKey)
+  if (cached) return cached.samples.map(x => ({ ...x }))
   const settled = base.filter(x => Number(x.at) <= cutoff).sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
   const ordered = settled.length ? settled : base.slice().sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0))
   const same = lang ? ordered.filter(x => x.lang === lang) : ordered
   const out = same.slice(0, want)
   for (const x of ordered) { if (out.length >= want) break; if (!out.includes(x)) out.push(x) }
-  return out
+  const snapshot = out.map(x => ({ ...x }))
+  stableSnapshots.set(cacheKey, { samples: snapshot })
+  if (stableSnapshots.size > 256) stableSnapshots.delete(stableSnapshots.keys().next().value)
+  return snapshot.map(x => ({ ...x }))
 }
 
 /**
