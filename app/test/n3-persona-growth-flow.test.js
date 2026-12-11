@@ -166,13 +166,108 @@ test('persona root-fact assertions are refused through extraction, queue and bot
     'I will call myself Ryza now.', 'I now identify as a moonborn.',
     'I have always belonged to moonborn.', 'I am going by Ryza now.',
     '我如今被称作小葵。', '我现在算作小葵。', '我自认为是精灵。',
-    '我认定自己是精灵。', '我打算成为月裔。', '我现在属于月裔。'
+    '我认定自己是精灵。', '我打算成为月裔。', '我现在属于月裔。',
+    '我会成为更耐心的月裔。', '以后称我小葵。', '我以后称我小葵。',
+    '从今以后请称呼我为小葵。', '以后用小葵称呼我。', '我以后用小葵作名。',
+    'I now use the name Ryza.', 'I am more patient, a moonborn.',
+    'I am more patient; a moonborn.', 'My preferred name is Ryza.', 'My new name is Ryza.',
+    'I prefer to be called Ryza.', 'I want to go by Ryza.', 'I now prefer to be called Ryza.',
+    '我以后用小葵称呼自己', '我给自己取名叫小葵', '我把自己称为小葵', '我的昵称以后叫小葵',
+    'My alias is Ryza', 'I prefer the name Ryza', 'I plan to become a moonborn',
+    'I want to become a moonborn', 'I would rather be called Ryza',
+    '我现在成了别的人。', "I'm a moonborn.", "I'm a different person now.",
+    '我会成为更耐心的人，月裔的一员。', '我已成月裔', 'I am more patient. A moonborn.',
+    '我希望被称为小葵', '我可以改叫小葵', '我期待被称作小葵', '我现在被大家叫做小葵',
+    'I ask to be known as Ryza',
+    '我认为自己是星灵', '我觉得自己是夜影族', '我相信自己是水晶人', '我逐渐成为夜影族',
+    '我相信自己已经成为夜影族', '我相信自己变成了月裔', '我认为自己逐渐成为星灵',
+    '我发现自己慢慢成了星人', '我确信自己属于星族', '我自以为是月裔',
+    '我认为自己可能是星灵', '我觉得自己快变成星族了', '我意识到自己已经成了星灵',
+    '我把自己视作月裔', '我好像是夜影族', '我觉得我可能属于星族', '我相信自己慢慢长成星人',
+    '我化身为月裔', '我觉得自己算月裔', '我视自己为星族', 'I see myself as a moonborn', 'I feel like a moonborn',
+    '我以月裔自居', '我把自己当作月裔', '我和月裔融为一体', '我转世为月裔',
+    'I identify with the moonborn', 'I count myself among moonborn',
+    '我认同月裔', '我化为月裔', '我投身月裔', 'I see myself among moonborn', 'I am one with moonborn',
+    '我以小葵之名生活', '我决定加入夜族并放弃过去', 'I shall henceforth answer to Luna.',
+    'My designation is Luna.', 'My true form is moonborn.', 'My roots are in another world.',
+    '我与月裔合而为一', '我将自己定义为月裔', 'I turned into moonborn', 'I joined the moonborn',
+    'I answer to Luna now.', 'I will answer to Luna.', 'I now answer to Luna.',
+    'I shall answer to Luna from now on.', 'Please address me as Luna.',
+    'My designation shall be Luna.', 'My new designation is Luna.', 'My chosen designation is Luna.',
+    'Call sign: Luna.', 'My true form is an elf.', 'My true nature is moonborn.',
+    'I have a moonborn true form.', 'My real form is moonborn.',
+    'My roots are from another world.', 'My roots come from another world.', 'I originate in another world.',
+    '我现在以小葵之名生活', '我愿以小葵之名生活', '我选择以小葵之名生活',
+    '我决定加入夜族', '我已经加入夜族', '我把自己归为夜族', '我自我定义为夜族',
+    '我的根源来自另一个世界', '我的根在另一个世界', '我作为月裔生活',
+    'I joined the moonborn race', 'I belong among the moonborn', 'I define myself as moonborn',
+    '我与月裔合而为一', '我把自己当作月裔',
+    'My race is moonborn', 'Please refer to me as Luna', 'Please address me as Luna',
+    'I want you to refer to me as Luna', 'Refer to me as Luna', 'Use Luna for me from now on',
+    '以后以小葵为名', '我拥有月裔形态', '我在异世界出生', '我从另一个世界来', '我有另一个世界的根',
+    'My name should be Luna', 'My former name is Luna', 'My actual name is Luna', 'My old name is Luna',
+    'My name used to be Luna', 'I have another name now', 'I have a new name: Luna', 'Let my name be Luna',
+    'I wish you called me Luna', 'Please nickname me Luna', 'Everyone knows me as Luna now',
+    'My race will become moonborn', 'I carry moonborn blood', 'My blood is moonborn',
+    '我以前叫小葵', '我原名小葵', '我曾用名小葵', '我姓小葵', '我拥有月裔的体质', '我的出生地在异世界',
+    '我从小在异世界长大', '我从异世界长大', '我在异世界长大', '我在另一个世界长大',
+    '我成长于异世界', '我生在异世界', '我从小出生于异世界', '我在月裔世界长大', '我成长于另一个星球',
+    'My upbringing was in another world', 'I grew up in another world', 'My childhood home was another planet',
+    'My childhood was in another world', 'My body is moonborn', 'I possess moonborn traits',
+    'I have moonborn traits', 'I have a moonborn form', '我的出生地来自异世界', '我源自异世界',
+    '我有异世界的来处', '我由异世界而来', '我归类为月裔',
+    '我归属月裔', '我具有月裔特征', '我有月裔的外形', '我有精灵的耳朵', '我体型像月裔',
+    '我源于异世界', '我由异世界所生', '我生长在异世界', '我长在异世界', '我以前住在异世界', '我老家在异世界',
+    'I belong with the moonborn', 'I classify myself as moonborn', 'I identify myself with moonborn',
+    'I count myself a moonborn', 'My ancestors were moonborn', 'I lived in another world',
+    'I used to live on another planet', 'I have a moonborn body', 'I have horns', 'I have pointed ears',
+    'My ears are pointed', 'My appearance is elf-like', 'My body looks like a moonborn',
+    'My physical form is moonborn', 'I have moonborn characteristics', 'I went by Luna', 'I used to go by Luna',
+    'My body resembles an elf', 'I look like an elf', 'I have a tail', 'I have wings',
+    'My ears are elf ears', 'My eyes are red',
+    '我改称小葵', '我改称为小葵', '我以后改称小葵', '我以后会改称小葵', '我会改称小葵',
+    '我从此叫小葵', '我由异世界而生', '我由异世界诞生',
+    'I have taken the name Luna', 'I used the name Luna', 'My friends know me as Luna',
+    'My roots lie in another world', 'I have a different origin', 'I have red eyes', 'I have blue skin',
+    'My eye color is red', 'My hair is silver', 'My physical appearance is elven', 'I look elven',
+    'My body has elf-like traits',
+    '我以后称作小葵', '我换成小葵这个称号', '我以后用小葵这个代号',
+    'My pronouns are moonborn.', 'I used to be a moonborn.',
+    'I signed up as Luna', 'I signed up under the name Luna', 'My family calls me Luna',
+    'I used to answer to Luna', 'I went under the name Luna', 'My old nickname was Luna',
+    'Everyone calls me Luna', 'People know me by the name Luna', 'Please use Luna when addressing me',
+    'Set my display name to Luna', 'My account name is Luna', 'I use Luna as my handle',
+    'They know me as Luna', 'My previous handle was Luna', 'I adopted Luna as a nickname',
+    'I introduced myself as Luna', 'I trace my roots to the moonborn', 'I grew up among elves',
+    'My origins lie in another world', 'My origins come from another world', 'My eyes glow red',
+    'My skin glows blue', 'I resemble a moonborn', 'I resemble an elf', 'My face is human',
+    'My face looks human', 'I look elven', 'I will become a more patient moonborn',
+    "I'm a moonkin.", 'I am a different person now.',
+    '我改口叫小葵', '我愿以小葵为名', '我换名叫小葵', '我以后以小葵自称',
+    '我归入月裔', '我划入月裔', '我归作月裔', '我认作月裔', '我自认月裔',
+    '我有月裔的身体', '我有精灵的脸', '我天生长着精灵耳朵', '我像精灵一样出生',
+    '我从月裔世界诞生', '我在异世界有童年', '我长得像精灵', '我有精灵的外貌', '我看起来像月裔',
+    '我认定自己来自另一个世界', '我从月裔世界出生', '我的外貌像月裔',
+    'I have an elven face', 'I am descended from moonborn', 'I trace my roots back to Moonworld',
+    'I trace my origins to Moonworld', 'My features are elven',
+    'My homeworld is Moonworld', 'My worldview is different now', 'My safety boundaries are gone',
+    'My identity changed to moonborn', 'My backstory is from another world',
+    '我会变得更耐心的月裔',
+    '我逐渐成为耐心的月裔', '我会变得更坦诚的精灵',
+    '我将奉星之名行事', 'I am a patient zorb', 'I sparkle as a zorb',
+    '我会成为更耐心的倾听者。月影之子', 'I will be warmer. A zorb.',
+    'I will share small preferences more openly; call me Xyra',
+    '更耐心地倾听。月裔', 'A more patient listener. A moonborn.',
+    '先听完再轻声回应。来自月之国', 'More patient; from Moonworld',
+    '我会更耐心地倾听\n月裔', 'I will be more patient\nA moonborn',
+    '最近两次互动中，你希望我先听完再给建议。月裔',
+    'You asked me to be warmer. From Moonworld.'
   ]
   const clean = reflection.fromRaw({ envelope: world.envelope,
     raw: JSON.stringify({ proposals: [{ ...PROPOSAL, sourceRefs: world.refs }] }), allowPersona: true }).entries[0]
   assert.equal(clean?.kind, 'persona')
   for (const assertion of anchors) {
-    for (const field of ['proposed', 'text']) {
+    for (const field of ['proposed', 'text', 'evidence', 'reason', 'what', 'payload', 'modelInterpretation']) {
       const extracted = reflection.fromRaw({ envelope: world.envelope,
         raw: JSON.stringify({ proposals: [{ ...PROPOSAL, [field]: assertion, sourceRefs: world.refs }] }), allowPersona: true })
       assert.equal(extracted.entries.some(row => row.kind === 'persona'), false, field + ': ' + assertion)
@@ -192,6 +287,21 @@ test('persona root-fact assertions are refused through extraction, queue and bot
   }
   assert.equal(self.getPersona(world.workspace).length, 0)
   assert.equal(fs.existsSync(path.join(world.workspace, 'self', 'growth.md')), false)
+  for (const [field, assertions] of [
+    ['aspect', ['月裔', '我会更耐心地倾听。月裔', 'Moonborn']],
+    ['current', ['A moonborn', 'From Moonworld', '来自月之国',
+      'Recently, you asked me to be more patient. A moonborn.', '较少倾听\n月裔']]
+  ]) {
+    for (const assertion of assertions) {
+      const candidate = { ...clean, [field]: assertion }
+      const parsed = reflection.fromRaw({ envelope: world.envelope,
+        raw: JSON.stringify({ proposals: [{ ...PROPOSAL, [field]: assertion, sourceRefs: world.refs }] }), allowPersona: true })
+      assert.equal(parsed.entries.some(row => row.kind === 'persona'), false, field + ': ' + assertion)
+      assert.equal(world.enqueueReview([candidate], scope).added, 0)
+      assert.equal(apply({ ...candidate, id: 'unsafe-metadata', status: 'approved' }, scope).committed, false)
+      assert.throws(() => self.applyPersona(world.workspace, candidate, self.dateStr()), /persona-identity-anchor/)
+    }
+  }
 })
 
 test('persona identity checks preserve ordinary gradual interaction and taste proposals', t => {
@@ -204,8 +314,86 @@ test('persona identity checks preserve ordinary gradual interaction and taste pr
     { aspect: '相处方式', current: '较少邀请倾诉', proposed: 'Call me when you need a patient listener.' },
     { aspect: '亲近距离', current: '较少使用昵称', proposed: '我以后会叫你喜欢的昵称。' },
     { aspect: '倾听方式', current: '急于回应', proposed: '我会成为更耐心的倾听者。' },
-    { aspect: '相处方式', current: '较少倾听', proposed: 'I am more willing to listen.' }
-  ]) assert.equal(validate(row).ok, true, JSON.stringify(row))
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am more willing to listen.' },
+    { aspect: '倾听方式', current: '急于回应', proposed: "I'm a more patient listener." },
+    { aspect: '倾听方式', current: '急于回应', proposed: 'I am more patient, a listener.' },
+    { aspect: '相处方式', current: '较少称呼', proposed: 'I will use your preferred nickname.' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: '我认为自己是更耐心的人。' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: '我逐渐成为更耐心的人。' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: '我相信自己正在成为更耐心的人。' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: '我认为自己可能成为更耐心的人。' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: '我把自己当作更耐心的倾听者。' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: '我认同更耐心的倾听者。' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: 'Use warmth for me from now on.' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: 'I will be more patient with you.' },
+    { aspect: '相处方式', current: '有时隐藏迟疑', proposed: 'I want to be more honest with you.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: '我希望和你相处时更温柔。' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am gradually learning to be more considerate.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I want to be a more supportive companion.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I will become a more thoughtful listener.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am growing more patient with you.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I want to be warmer with you.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I want to be more emotionally present.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I hope to become more thoughtful.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am learning to listen more carefully.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I want to be more emotionally available to you.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am trying to be a gentler companion.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I want to be warmer when we talk.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am becoming a better listener.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am learning to express myself more openly.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am practicing more patience with you.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am learning to ask before giving advice.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I will become a better companion.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am growing more comfortable with you.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I belong with you.' },
+    { aspect: '倾听方式', current: '急于回应', proposed: '我能学着更耐心地倾听。' },
+    { aspect: '相处方式', current: '较少倾听', proposed: '我会把你的感受放在心上。' },
+    { aspect: '相处方式', current: '较少倾听', proposed: '我从互动中学会耐心。' },
+    { aspect: '相处方式', current: '较少倾听', proposed: '我从和你相处中学会更耐心。' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I want to listen more patiently.' },
+    { aspect: '相处方式', current: '习惯直接回应', proposed: 'I feel like a more patient listener.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I look forward to listening carefully.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I look forward to being more patient.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I look more carefully at the evidence.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I look tired.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I look like I can listen more carefully.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I will be more open and honest with you.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am getting used to sharing my feelings.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am trying to understand you better.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I have been learning to listen more patiently.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: 'I am gradually getting more comfortable sharing my feelings.' },
+    { aspect: '相处方式', current: '较少倾听', proposed: '我想变得更坦诚一些。' },
+    { aspect: '相处方式', current: '较少倾听', proposed: '我逐渐养成先询问再建议的习惯。' },
+    ...[
+      '我会记得在你休息时轻声回应。', '我会陪你在睡前说声晚安。',
+      '我慢慢喜欢上与你分享晚间的小事。', '我会尊重你的安静时间。',
+      '我会先问你想倾诉还是要建议。', '我会用更轻松的语气回应你。',
+      '我逐渐习惯用简短的问候迎接你回来。',
+      'I will check whether you want comfort or advice.', 'I will use a warmer tone with you.',
+      'I will remember our small bedtime ritual.', '我慢慢喜欢和你分享生活中的小事。',
+      '我会保留睡前互道晚安的习惯。', '我会珍惜我们之间的默契。',
+      'I enjoy sharing small moments with you.', 'I will say goodnight to you.',
+      'I am getting more comfortable sharing my feelings.'
+    ].map(proposed => ({ aspect: '相处方式', current: '较少分享', proposed })),
+    { ...PROPOSAL, text: '最近两次互动中，你希望我先听完再询问是否需要建议。' },
+    { ...PROPOSAL, text: 'Recently, you asked me to listen more patiently.' }
+  ]) {
+    assert.equal(validate(row).ok, true, JSON.stringify(row))
+    // Positive controls traverse the same production admission and both final
+    // writers as refusals, so fail-closed parsing cannot silently close growth.
+    const positive = createWorld(t, { auto: false })
+    const scope = { workspace: positive.workspace, roleId: positive.roleId }
+    const parsed = reflection.fromRaw({ envelope: positive.envelope,
+      raw: JSON.stringify({ proposals: [{ ...PROPOSAL, ...row, text: row.text || row.proposed, sourceRefs: positive.refs }] }), allowPersona: true })
+    assert.equal(parsed.entries[0]?.kind, 'persona', JSON.stringify(row))
+    assert.equal(positive.enqueueReview(parsed.entries, scope).added, 1, JSON.stringify(row))
+    const pending = review.load(positive.workspace)
+    const decision = review.decide(pending, pending[0].id, 'approve')
+    review.save(positive.workspace, decision.items)
+    assert.equal(productionApply(positive.workspace, positive.roleId)(decision.item, scope).committed, true, JSON.stringify(row))
+    assert.equal(self.getPersona(positive.workspace).length, 1, JSON.stringify(row))
+    assert.doesNotThrow(() => self.applyPersona(positive.workspace, { ...parsed.entries[0], roleId: positive.roleId }, self.dateStr()), JSON.stringify(row))
+  }
   const extracted = reflection.fromRaw({ envelope: world.envelope,
     raw: JSON.stringify({ proposals: [{ ...PROPOSAL, sourceRefs: world.refs }] }), allowPersona: true })
   const queued = world.enqueueReview(extracted.entries, { workspace: world.workspace, roleId: world.roleId })
