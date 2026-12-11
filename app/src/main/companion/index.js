@@ -75,6 +75,7 @@ const chatter = require('./chatter')
 const soliloquy = require('./soliloquy')
 const curiosity = require('./curiosity')
 const rhythm = require('./rhythm')
+const personaCadence = require('./personaCadence')
 const presence = require('./presence')
 const inputSource = require('../inputSource')
 const sleepPolicy = require('./sleepPolicy')
@@ -502,6 +503,54 @@ const animCache = { charId: '', list: [], at: 0, requestedAt: 0 }
  * 以前每路一套自己的闸，结果同一分钟里三路撞车、然后整小时无声。
  * 现在只有一个旋钮：每小时大约主动开口几次。 */
 let rhythmInst = null
+function proactivePreferenceNow () {
+  try {
+    const pref = require('./interactionPref')
+    return pref.allows(curWsDir, 'proactive', Date.now(), { scene: pref.sceneNow({ gaming: isGameHeavyNow() }) })
+  } catch { return { level: 'normal' } }
+}
+function personaCadenceNow () {
+  const card = character.get() || {}
+  const scoped = curWsDir && String(card.id || '') === curRoleId()
+  return personaCadence.resolve(personaCadence.derive({ persona: String(card.persona || ''),
+    temperament: typeof card.temperament === 'string' ? card.temperament : '',
+    habits: scoped ? selfMod.getHabits(curWsDir) : [], tastes: scoped ? selfMod.getTastes(curWsDir) : [],
+    personaGrowth: scoped ? selfMod.getPersona(curWsDir) : [] }), proactivePreferenceNow())
+}
+let quietPresenceInst = null
+let quietTransition = null
+function turningPointNow () {
+  return expression.turningPoint({ roleId: curRoleId(), workspace: curWsDir, now: Date.now(),
+    transition: quietTransition, candidates: expression.due({ dir: curWsDir, kinds: ['back', 'activity-done'], limit: 8 }) })
+}
+function quietPresenceTick () {
+  if (!quietPresenceInst) quietPresenceInst = require('./quietPresence').create({
+    emitCommand: (command, scope) => {
+      if (scope.roleId !== curRoleId() || scope.workspace !== curWsDir || cfg().petOn === false || cfg().petPaused === true) return false
+      require('../petBridge').bcastCmd({ kind: 'act', actions: command.actions, priority: command.priority, source: command.source })
+      return true
+    }
+  })
+  const c = cfg()
+  let desktop = null
+  try {
+    const foreground = require('../fullscreen').foreground()
+    // Explorer also owns ordinary folder windows. Only the shell desktop
+    // classes establish this edge; a CabinetWClass window is not the desktop.
+    if (typeof foreground?.cls === 'string' && foreground.cls) desktop = { active: /^(?:Progman|WorkerW)$/i.test(foreground.cls) }
+  } catch { }
+  let locked = true
+  try { locked = require('electron').powerMonitor.getSystemIdleState(300) === 'locked' } catch { }
+  const result = quietPresenceInst.tick({ roleId: curRoleId(), workspace: curWsDir, config: c,
+    input: inputSource.singleton.snapshot(), presence: chatterPresenceState(), desktop,
+    gate: activeExpressionGate(), cadence: personaCadenceNow(), state: require('./attentionState').stateNow(),
+    sleeping: sleepQuietNow(), locked, focused: !!study.active(studySess) || Number(c.focusUntil) > Date.now(),
+    busy: chatBusy() || require('../petBridge').speaking(), game: isGameHeavyNow(),
+    petActive: c.petOn !== false && !getRoleAway().block() })
+  quietTransition = result.transition
+  if (result.transition) chatterInst?.poke(result.transition.id)
+  return result
+}
 function getRhythm () {
   if (rhythmInst) return rhythmInst
   // 0.45.14 当日开口状态跨重启：存 userData 下一个小 JSON，启动时恢复
@@ -510,6 +559,10 @@ function getRhythm () {
   const rhythmFile = pathMod.join(require('electron').app.getPath('userData'), 'rhythm-state.json')
   rhythmInst = rhythm.createRhythm({
     cfgGet: () => cfg(),
+    getCadence: personaCadenceNow,
+    // N4 proactive contact always yields to games, including the desktop
+    // awareness CPU trial which may admit independent observation work.
+    presenceGate: () => isGameHeavyNow() ? { ok: false, why: 'game' } : activeExpressionGate(),
     awake: () => userAwakeNow(),
     log: (m) => log(m),
     // 0.81.0：沉默不再记冷落 → snubStreak 恒为 0，这条「被晾→少主动凑」实际不再生效。
@@ -1151,6 +1204,8 @@ function migrateLegacyMemory (charId) {
  */
 function syncInner (char) {
   if (!char) return
+  quietTransition = null
+  try { quietPresenceInst?.reset() } catch { }
   try { autonomyInst?.invalidate() } catch { }
   try { stageInst?.invalidate('role-switch') } catch { }
   try { dreamRunScope.invalidate() } catch { }
@@ -2829,6 +2884,8 @@ function getChatter () {
        组成：她的暂离状态 + 自主活动最近一次开始时刻 + 小屏当前场景 + 游戏模式。 */
     sceneKey: () => { try { return chatterSceneKey() } catch { return '' } },
     cfgGet: () => cfg(),
+    getCadence: personaCadenceNow,
+    turningPoint: turningPointNow,
     log,
     eligibility: context => context?.preparationToken ? narrationPreparationAdmission(0,'commit') : talkFreeNow()?localTalkAdmission():activeExpressionGate(),
     topicMaterial: () => {
@@ -3020,6 +3077,7 @@ function curiosityMaterial ({selfOnly=false}={}) {
 function getCuriosity () {
   if (curioInst) return curioInst
   curioInst = curiosity.createCuriosity({
+    turningPoint: turningPointNow,
     localFree: talkFreeNow,
     eligibility: () => talkFreeNow()?localSelfWorkAdmission():activeExpressionGate(),
     expressionEligibility: activeExpressionGate,
@@ -3729,6 +3787,7 @@ function startNudge () {
   } catch { }
   nudgeTimer = setInterval(async () => {
     try {
+      try { quietPresenceTick() } catch { }
       sweepDuePlan()                                     // 0.47.1 约定窗口过期收账（咽回去进念头池）
       try { getRoleAway().status() } catch { }           // 0.98.5 暂离到点及时结算（原为读时惰性结算，没人读就迟迟不「回来」）
       const c = cfg()
@@ -6090,6 +6149,7 @@ function settingsView () {
     chatterDailyMax: Number(c.chatterDailyMax) || 5,
     // Local narration follows the voice switch/chance, without a daily cap.
     chatterVoiceOn: c.chatterVoiceOn !== false,
+    quietPresenceOn: c.quietPresenceOn !== false,
     chatterVoiceChance: Math.min(1, Math.max(0, c.chatterVoiceChance == null ? 1 : Number(c.chatterVoiceChance))),
     autonomySoliloquyMax: Math.max(0, Number(c.autonomySoliloquyMax == null ? 3 : Number(c.autonomySoliloquyMax))),
     petOn: c.petOn !== false,

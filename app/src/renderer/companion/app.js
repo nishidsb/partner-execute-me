@@ -1365,6 +1365,7 @@ async function renderCpSettings () {
   if ($('cpIdleNudge')) $('cpIdleNudge').checked = cs.idleNudgeOn !== false
   if ($('cpChatterBoost')) $('cpChatterBoost').checked = cs.chatterBoostOn === true
   if ($('cpChatterVoice')) $('cpChatterVoice').checked = cs.chatterVoiceOn !== false
+  if ($('cpQuietPresence')) $('cpQuietPresence').checked = cs.quietPresenceOn !== false
   interactRefresh().catch(() => { })
   syncReactionVisible()
   syncSpeechVisible()
@@ -1964,6 +1965,7 @@ const cpGather = () => ({
   idleNudgeOn: $('cpIdleNudge').checked,
   chatterBoostOn: $('cpChatterBoost') ? $('cpChatterBoost').checked : false,
   chatterVoiceOn: $('cpChatterVoice') ? $('cpChatterVoice').checked : true,
+  quietPresenceOn: $('cpQuietPresence') ? $('cpQuietPresence').checked : true,
   watchEnabled: $('cpWatch').checked,
   desktopAwarenessOn: $('cpDesktopAwareness')?.checked === true,
   desktopAwarenessPaused: $('cpDesktopPaused')?.checked === true,

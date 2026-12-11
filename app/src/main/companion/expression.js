@@ -297,6 +297,30 @@ function saidToday (q, kind, now) {
     (Number(i.saidAt) || 0) >= dayStart).length
 }
 
+// A short-lived scheduling hint, derived from the existing candidate owner or
+// this tick's verified input edge. It is never a new event ledger or evidence
+// that someone left/returned, and never grants expression permission.
+function turningPoint ({ candidates = [], transition = null, roleId, workspace, now = Date.now() } = {}) {
+  if (!roleId || !workspace) return null
+  const sameScope = row => row && row.roleId === roleId && samePath(row.workspace, workspace)
+  const edge = sameScope(transition) && transition.at > 0 && transition.at <= now && transition.expiresAt > now &&
+    now - transition.at <= 90000 && ['focus-pause', 'desktop-return', 'presence-return'].includes(transition.kind)
+    ? transition : null
+  const candidate = candidates.filter(row => sameScope(row) && row.status === 'pending' &&
+    ['activity-done', 'back'].includes(row.kind) && row.sourceAt > 0 && row.sourceAt <= now &&
+    now - row.sourceAt <= 90000 && row.expiresAt > now && candidateEvidence(row).length > 0)
+    .sort((a, b) => b.sourceAt - a.sourceAt)[0]
+  if (candidate) return { id: candidate.id, kind: candidate.kind, at: candidate.sourceAt,
+    expiresAt: Math.min(candidate.expiresAt, candidate.sourceAt + 90000), roleId, workspace }
+  return edge
+}
+
+function samePath (a, b) {
+  if (typeof a !== 'string' || !a || typeof b !== 'string' || !b) return false
+  const left = path.resolve(a), right = path.resolve(b)
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
 /** 当前可表达的候选（只读；不改状态）。
  *  0.89.0 C2：按价值层级排（priority 高的在前，同级按最新）；带 maxPerDay 的
  *  kind 超过当日已说条数的候选不返回（留在 pending，到点自然过期——不丢账）。 */
@@ -619,7 +643,7 @@ function list (o) {
 module.exports = {
   KINDS, GAP_MS, BACK_MIN_MS, MAX_ITEMS, KEEP_SETTLED, DEFAULT_PRIORITY,
   setWsDir, dirOf, queueFile, ledgerFile,
-  raise, refreshEvidence, due, claim, settle, markSeen, sweep, lastSaidAt,
+  raise, refreshEvidence, due, claim, settle, markSeen, sweep, lastSaidAt, turningPoint,
   stillValid, dropKind, countsAsSaid,
   decide, evidenceOf, pendingBlock, list,
   hhmm, durText

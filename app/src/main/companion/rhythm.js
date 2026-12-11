@@ -38,6 +38,7 @@
  */
 
 const dailyState = require('./daily-state') // 0.46.28 她自己的作息：睡眠时段主动开口全停
+const personaCadence = require('./personaCadence')
 
 const DEFAULTS = {
   proactivePerHour: 3,     // 每小时大约主动开口几次（唯一的旋钮）
@@ -59,8 +60,9 @@ function freeGapFloorMs (c) {
  * 分段加权：30% 快接（下限~2 分钟）、40% 常速（2~8 分钟）、
  * 20% 慢热（8~18 分钟）、10% 长静默（18 分钟~上限，默认 30 分钟）。
  */
-function sampleFreeGap (c, r) {
-  const f = freeGapFloorMs(c)
+function sampleFreeGap (c, r, cadence) {
+  const timing = personaCadence.resolve(cadence)
+  const f = Math.round(freeGapFloorMs(c) * timing.quietFloorScale)
   const maxMs = Math.max(f + 60_000, (Number(c && c.talkFreeMaxGapSec) || 1800) * 1000)
   const pick = (a, b) => a + Math.round(r() * (b - a))
   const u = r()
@@ -69,7 +71,7 @@ function sampleFreeGap (c, r) {
   else if (u < 0.70) ms = pick(2 * 60_000, Math.min(8 * 60_000, maxMs))         // 常速：大多数时候的呼吸感
   else if (u < 0.90) ms = pick(8 * 60_000, Math.min(18 * 60_000, maxMs))        // 慢热：忙自己的事去了
   else ms = pick(18 * 60_000, maxMs)                                            // 长静默：沉浸做事，忘了说话
-  return Math.max(f, Math.min(ms, maxMs))
+  return Math.max(f, Math.min(Math.round(ms * timing.freeGapScale), maxMs))
 }
 
 /** Box-Muller：均匀随机 → 标准正态。单独提出来是为了测试能钉住分布 */
@@ -132,6 +134,7 @@ function createRhythm (deps) {
   const rand = d.rand || Math.random
   const log = d.log || (() => {})
   const awake = d.awake || (() => false)
+  const getCadence = typeof d.getCadence === 'function' ? d.getCadence : null
   // 0.45.14 当日状态跨重启：dayCount/lastAt/nextAt/stamps 落盘（宿主给 persist 实现）
   const persist = d.persist || null
 
@@ -171,15 +174,29 @@ function createRhythm (deps) {
 
   function cfg () {
     const c = cfgGet() || {}
-    const perHour = Number(c.proactivePerHour) || DEFAULTS.proactivePerHour
+    const perHour = Math.min(12, Math.max(1, Number(c.proactivePerHour) || DEFAULTS.proactivePerHour))
+    const cadence = timing()
     return {
-      perHour: Math.min(12, Math.max(1, perHour)),
-      minGapMs: Math.max(30, Number(c.proactiveMinGapSec) || DEFAULTS.minGapSec) * 1000,
-      burstChance: c.proactiveBurst != null ? Number(c.proactiveBurst) : DEFAULTS.burstChance,
+      perHour: Math.min(12, Math.max(0.5, perHour * cadence.proactiveScale)),
+      minGapMs: Math.max(30, Number(c.proactiveMinGapSec) || DEFAULTS.minGapSec) * 1000 * cadence.quietFloorScale,
+      burstChance: Math.min(0.6, Math.max(0, (c.proactiveBurst != null ? Number(c.proactiveBurst) : DEFAULTS.burstChance) * cadence.burstScale)),
       sigma: DEFAULTS.sigma,
       maxGapMin: DEFAULTS.maxGapMin,
-      dailyMax: dailyMaxOf(perHour)
+      // Temperament never increases the established daily spending ceiling.
+      dailyMax: Math.min(dailyMaxOf(perHour), dailyMaxOf(perHour * Math.min(1, cadence.proactiveScale)))
     }
+  }
+
+  function timing () {
+    try { return personaCadence.resolve(getCadence ? getCadence() : null) } catch { return personaCadence.resolve(null) }
+  }
+
+  function presenceCheck () {
+    if (typeof d.presenceGate !== 'function') return null
+    try {
+      const gate = d.presenceGate()
+      return gate && gate.ok === true ? null : { ok: false, why: gate?.why || 'presence-unknown' }
+    } catch { return { ok: false, why: 'presence-unknown' } }
   }
 
   function rollDay () {
@@ -210,6 +227,8 @@ function createRhythm (deps) {
     rollDay()
     prune()
     if (paused) return { ok: false, why: 'paused' }
+    const presence = presenceCheck()
+    if (presence) return presence
     // 0.46.28 她自己的作息：睡眠时段（凌晨 1:30~早上，周末赖床）不主动开口——她在睡觉。
     // time 类放行：「夜深了该休息」这种时间事件本身就有信息量，且她睡前道晚安也靠它。
     if (kind !== 'time' && !awake() && dailyState.isAsleep(t)) return { ok: false, why: 'asleep', waitMs: 0 }
@@ -258,8 +277,18 @@ function createRhythm (deps) {
     rollDay()
     prune()
     if (paused) return { ok: false, why: 'paused' }
+    const presence = presenceCheck()
+    if (presence) return presence
     // 她睡着就不出声（与 ask 同一条作息闸）
     if (kind !== 'time' && !awake() && dailyState.isAsleep(t)) return { ok: false, why: 'asleep', waitMs: 0 }
+    if (getCadence) {
+      // N4 adds only a physical quiet floor to the production integration.
+      // Local eligibility still ignores cloud quotas and persisted schedules;
+      // the existing chatter scheduler remains the single owner of wakeups.
+      const floor = freeGapFloorMs(cfgGet()) * timing().quietFloorScale
+      const since = lastAt ? t - lastAt : Infinity
+      if (since < floor) return { ok: false, why: 'min-gap', waitMs: Math.ceil(floor - since) }
+    }
     // Free decisions already have one bounded scheduler. Legacy nextAt,
     // freeNextAt, counters and stacked cooldowns must not deny eligibility.
     // Busy/speech, reliable presence, resources and repeat checks live in the
@@ -286,6 +315,8 @@ function createRhythm (deps) {
   function poke (reason) {
     const t = now()
     if (paused) return { ok: false, why: 'paused' }
+    const presence = presenceCheck()
+    if (presence) return presence
     if (!awake() && dailyState.isAsleep(new Date(t))) return { ok: false, why: 'asleep' }
     if (t - lastPokeAt < POKE_COOLDOWN) return { ok: false, why: 'poke-cooldown' }
     const c = cfg()
@@ -317,7 +348,7 @@ function createRhythm (deps) {
     if (kind !== 'time') dayCount++
     nextAt = t + nextGapMs({ perHour: c.perHour, minGapMs: c.minGapMs, burstChance: c.burstChance, maxGapMin: c.maxGapMin, rand })
     // Retain the historical field for diagnostics only; askFree ignores it.
-    freeNextAt = t + sampleFreeGap(cfgGet(), rand)
+    freeNextAt = t + sampleFreeGap(cfgGet(), rand, timing())
     saveState()
   }
 
