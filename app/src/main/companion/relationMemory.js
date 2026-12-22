@@ -80,7 +80,8 @@ function validItems (ws, roleId, memory) {
     if (!state || state.ok !== true) return []
     const revoked = new Set()
     for (const op of state.operations || []) {
-      if (!op || !op.plan) continue
+      // Match memory.profileEvents: an aborted (rolled-back) operation has no revocation effect.
+      if (!op || op.state === 'aborted' || !op.plan) continue
       for (const s of op.plan.removedSources || []) {
         if (s && s.id) revoked.add(s.id)
       }

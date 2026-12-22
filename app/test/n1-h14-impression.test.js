@@ -103,6 +103,68 @@ test('H1.4 revocation: removing the source removes it from projection and hint i
   assert.ok(after.themes.every((x) => x.state !== 'formed' || x.count >= 2))
 })
 
+test('H1.4 rollback: failed remove commit rename aborts and keeps both valid profile impressions in projection', (t) => {
+  const w = world(t)
+  assert.equal(w.apply({ note: '他说过不喜欢被追问工作上的事' }).ok, true)
+  assert.equal(w.apply({ note: '下班后聊工作会烦，希望先别追问' }).ok, true)
+  const beforeBuf = fs.readFileSync(w.file)
+  const formed = relation.build({ wsDir: w.ws, roleId: w.role, userText: '今晚还要聊工作吗？', memory })
+  assert.equal(formed.count, 2)
+  assert.ok(formed.themes.some((x) => x.state === 'formed' && x.distinct >= 2))
+  assert.ok(formed.block.includes('[已形成·2次]'))
+  assert.ok(formed.hint.includes('已经形成'))
+  const originalRename = fs.renameSync
+  let injected = 0
+  fs.renameSync = function (src, dest) {
+    if (dest === w.file && String(src).endsWith('.tmp')) {
+      injected++
+      const err = new Error('injected-rename-failure')
+      err.code = 'EIO'
+      throw err
+    }
+    return originalRename.apply(fs, arguments)
+  }
+  let failed
+  try {
+    failed = w.apply({ remove: '工作' })
+  } finally {
+    fs.renameSync = originalRename
+  }
+  assert.equal(injected, 1, 'failure was injected at the removal commit rename')
+  assert.equal(failed.ok, false)
+  assert.equal(failed.committed, false)
+  assert.equal(failed.error, 'EIO')
+  assert.ok(fs.readFileSync(w.file).equals(beforeBuf), 'impression.md bytes unchanged after rollback')
+  const state = memory.profileState(w.role, w.ws)
+  assert.equal(state.ok, true)
+  const aborted = state.operations.filter((op) => op.state === 'aborted')
+  assert.equal(aborted.length, 1)
+  const binding = source.scope(w.role, w.ws)
+  const doc = source.document(beforeBuf.toString('utf8'), binding)
+  assert.equal(doc.items.length, 2)
+  assert.equal(aborted[0].plan.removedSources.length, 2)
+  assert.ok(doc.items.every((item) => aborted[0].plan.removedSources.some((s) => source.sameSource(s, item.source))))
+  const appliedAdded = state.operations.filter((op) => op.state === 'applied').flatMap((op) => op.plan.addedSources || [])
+  for (const item of doc.items) {
+    assert.ok(item.source && source.validSource(item.source, binding, item.text), 'profile source still valid')
+    assert.ok(appliedAdded.some((s) => source.sameSource(s, item.source)), 'profile source receipt still applied')
+  }
+  const after = relation.build({ wsDir: w.ws, roleId: w.role, userText: '今晚还要聊工作吗？', memory })
+  assert.equal(after.count, 2, 'aborted removal must not revoke valid impression projection')
+  const theme = after.themes.find((x) => x.count >= 2)
+  assert.ok(theme && theme.state === 'formed' && theme.distinct >= 2)
+  assert.ok(after.block.includes('[已形成·2次]'))
+  assert.ok(after.hint.includes('已经形成'))
+  // 随后的成功 remove 仍立即从投影与提醒中消失
+  const removed = w.apply({ remove: '工作' })
+  assert.equal(removed.ok, true)
+  assert.ok(removed.removed >= 1)
+  const gone = relation.build({ wsDir: w.ws, roleId: w.role, userText: '今晚还要聊工作吗？', memory })
+  assert.equal(gone.count, 0)
+  assert.equal(gone.block, '')
+  assert.equal(gone.hint, '')
+})
+
 test('H1.4 isolation and safety: legacy source-less lines ignored, corrupted metadata yields empty, cross-role isolated', (t) => {
   const w = world(t)
   fs.mkdirSync(path.dirname(w.file), { recursive: true })
