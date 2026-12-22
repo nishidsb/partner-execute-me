@@ -340,7 +340,16 @@ function preoccBlock (now, userText) {
         related = subjectMod.relates(userText, subjectMod.snapshot({ project: ap, now: t }))
       } catch { }
     }
-    if (related) actBlock = activity.blockOf(p, { now: t })
+    if (related) {
+      /* H1.6-share：话题确实相关时，若这份稿子正处在 H1.6 的失败等待里，把原 owner 的等待说法
+         一并交给 blockOf（如实说卡在哪、过会儿再试）；无关话题/放下/换台根本不走到这里。 */
+      let retryNote = ''
+      try {
+        const fb = require('./attemptFeedback').build({ wsDir: curWsDir, now: t })
+        if (fb.hold && p && fb.activityId === p.activityId) retryNote = fb.label
+      } catch { }
+      actBlock = activity.blockOf(p, { now: t, retryNote })
+    }
   } catch { }
   if (!actBlock) {
     try { const st = autonomyInst ? autonomyInst.status() : null; o.running = !!(st && st.running) } catch { }

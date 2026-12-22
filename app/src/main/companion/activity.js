@@ -939,6 +939,19 @@ const PAUSE_WHY_LABEL = {
   paused: '先停了一下'
 }
 
+/* H1.6-share：写作真实失败的收尾原因 → 能在相关话题里如实说出的「卡在哪」。
+   只描述本地可核对的事实（网络/模型没结果、空输出、没保存、重复、通道不可用），
+   不推测用户想法、不把失败包装成进展；成功、被打断或其它原因不在此表。 */
+const FAILURE_WHY_LABEL = {
+  'gen-failed': '模型没有给出可用的结果',
+  'empty-output': '写出来的内容是空的',
+  'save-failed': '这一次没能保存进文件',
+  'duplicate-output': '写出来的内容和之前重复了',
+  'phase-save-failed': '这一阶段的写作进展没保存成功',
+  'local-writing-paused': '写作没有完成，只保留到上次保存的进度',
+  'local-4b-writing-unavailable': '当时没有可用的写作通道'
+}
+
 /** Host work facts for a personal note; document prose is never actor evidence. */
 function workProjection(proj){
  if(proj?.goal?.type==='project')return require('./projectWork').projection(proj)
@@ -1002,8 +1015,14 @@ function blockOf (proj, o) {
   const t = Number((o && o.now) || Date.now())
   const upd = Number(proj.updatedAt) || 0
   if (!upd || t - upd > STALE_MS) return ''   // 过期不补演
+  const failReason = proj.status === 'paused' && proj.kind === 'write' ? (FAILURE_WHY_LABEL[String(proj.pauseWhy || '')] || '') : ''
+  const retryNote = (o && o.retryNote) ? String(o.retryNote).trim().slice(0, 160) : ''
+  /* 失败只如实说卡在哪；不把这一次算成新写下的内容，也不把上次保存的成果说没了。 */
+  const failureLine = failReason
+    ? '这次没写成：' + failReason + '。这不代表这次写出了新内容，别把这次说成做完了' + (retryNote ? '；' + retryNote : '')
+    : ''
   const work=workProjection(proj)
-  if(work){const discussion=require('./workDiscussion').render(workDiscussion(proj));return '【你的数字作品活动——完成回返通过统一表达候选确认】\n· '+work.text+(work.nextStep?'；下一步：'+work.nextStep:'')+'\n'+work.boundary+(discussion?'\n'+discussion:'')}
+  if(work){const discussion=require('./workDiscussion').render(workDiscussion(proj));return '【你的数字作品活动——完成回返通过统一表达候选确认】\n· '+work.text+(work.nextStep?'；下一步：'+work.nextStep:'')+'\n'+work.boundary+(failureLine?'\n· '+failureLine:'')+(discussion?'\n'+discussion:'')}
   const label = KIND_LABEL[proj.kind] || String(proj.kind || '忙自己的事')
   const prog = (proj.progress && String(proj.progress.text || '').trim()) || ''
   const next = String(proj.nextStep || '').trim()
@@ -1017,7 +1036,7 @@ function blockOf (proj, o) {
   if (proj.status === 'running') {
     parts.push('你手上正做着：' + label)
   } else if (proj.status === 'paused') {
-    const why = PAUSE_WHY_LABEL[proj.pauseWhy] || '先停了一下'
+    const why = PAUSE_WHY_LABEL[proj.pauseWhy] || (failReason ? '这一场没写成（' + failReason + '）' : '先停了一下')
     const restart = proj.pauseWhy === 'app-restart'
     parts.push('你刚才在做：' + label + '，' + why +
       (restart ? '（那段时间你没在做事，别把这段说成一直在做）' : ''))
@@ -1028,6 +1047,7 @@ function blockOf (proj, o) {
   }
   if (prog) parts.push(prog)
   if (next && proj.status !== 'done') parts.push('还没做完，下一步：' + next)
+  if (failureLine) parts.push(failureLine)
   if (art && !prog.includes(art)) parts.push('东西在「' + art + '」')
   if (depth) parts.push(depth.replace(/^（|）$/g, ''))
   return '【你自己的生活——可以从确实做过的事自然接话；完成回返通过统一表达候选一次性确认，' +
@@ -1035,6 +1055,6 @@ function blockOf (proj, o) {
 }
 
 module.exports = { generation, estimateWork, noteReturn, noteWritten, noteWork, checkpointWork, checkpointReview, prepareWork, artifactSnapshot, artifactValid, completeEvidence, notePhase, noteClaimReview, noteReviewCandidate, attachPendingClaimReview, noteCorrectionAttempt, claimReviewContract:claimContract, readyPhase, stageRevision, workProjection, workDiscussion, discussionForActivity, workProjectionForActivity,
-  STALE_MS, KIND_LABEL, setWsDir, setFinishSink, setReturnCancelSink, current, recent, currentFile, ledgerFile,
+  STALE_MS, KIND_LABEL, FAILURE_WHY_LABEL, setWsDir, setFinishSink, setReturnCancelSink, current, recent, currentFile, ledgerFile,
   begin, step, pause, resume, deferredWrite, finish, reconcile, rebuildFromLedger, blockOf, dirOf, noteMaterialResult, materialHistory
 }
