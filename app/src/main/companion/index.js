@@ -356,6 +356,7 @@ function preoccBlock (now, userText) {
       try {
         const fb = require('./attemptFeedback').build({ wsDir: curWsDir, now: t, current: anchor || undefined })
         if (fb.hold && anchor && fb.activityId === anchor.activityId) retryNote = fb.label
+        else if (fb.due && anchor && fb.activityId === anchor.activityId) retryNote = fb.dueNote
       } catch { }
       actBlock = activity.blockOf(anchor, { now: t, retryNote })
     }

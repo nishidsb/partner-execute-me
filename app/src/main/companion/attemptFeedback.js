@@ -45,7 +45,13 @@ const LABELS = {
 const WHY = { wait: 'write-retry-wait', light: 'write-backoff-light', shelve: 'write-shelved' }
 
 function neutral (extra) {
-  return Object.assign({ hold: false, streak: 0, mode: '', retryAt: 0, activityId: '', why: '', label: '' }, extra || {})
+  return Object.assign({ hold: false, streak: 0, mode: '', retryAt: 0, activityId: '', why: '', label: '', due: false, dueNote: '' }, extra || {})
+}
+
+const DUE_NOTES = {
+  wait: '刚才说好的那一小会儿已经过去了，现在可以再试一次；稿子还在原处',
+  light: '缓了这一阵，现在可以再回去试一次了；稿子还在原处',
+  shelve: '放了一天，现在可以再试一次；写下的还在原处'
 }
 
 /**
@@ -135,7 +141,7 @@ function build (opts = {}) {
   if (s.streak === 1) { mode = 'wait'; span = RETRY_WAIT_MS }
   else if (s.streak === 2) { mode = 'light'; span = LIGHT_BACKOFF_MS }
   const retryAt = s.lastFailAt + span
-  if (t >= retryAt) return neutral({ activityId: cur.activityId, streak: s.streak })
+  if (t >= retryAt) return neutral({ activityId: cur.activityId, streak: s.streak, retryAt, due: true, dueNote: DUE_NOTES[mode] })
   return {
     hold: true,
     streak: s.streak,
@@ -143,11 +149,13 @@ function build (opts = {}) {
     retryAt,
     activityId: cur.activityId,
     why: WHY[mode],
-    label: LABELS[mode]
+    label: LABELS[mode],
+    due: false,
+    dueNote: ''
   }
 }
 
 module.exports = {
   RETRY_WAIT_MS, LIGHT_BACKOFF_MS, SHELVE_MS, MAX_FILES, MAX_BYTES, MAX_ROWS, RETRYABLE_FAILURES,
-  finishRows, streakOf, build
+  DUE_NOTES, finishRows, streakOf, build
 }
