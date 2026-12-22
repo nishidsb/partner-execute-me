@@ -325,6 +325,15 @@ function preoccBlock (now, userText) {
   let actBlock = ''
   try {
     const p = activity.current(curWsDir)
+    /* H1.6-focus：轻歇（daze）只是借走了 current 投影；稿子仍由既有 deferredWriteId 指针挂住。
+       当 current 不是正在运行、也不是那份暂停稿本身时，经原 owner 的 deferredWrite 找回
+       同一份 paused 写作，作为「话题相关」判断与生活投影的锚点——否则问稿子时会因为
+       current.kind==='daze' 被写作门挡掉，像忘了自己刚才没写成；无关话题仍被原相关门挡住。 */
+    let behind = null
+    if (!p || p.status !== 'running') {
+      try { behind = activity.deferredWrite(curWsDir, curRoleId(), false, t) } catch { }
+    }
+    const anchor = (behind && behind.status === 'paused' && behind.kind === 'write' && (!p || p.status !== 'paused')) ? behind : p
     if (p && p.status === 'running') o.running = true
     // 投影里已经有「刚做完什么」的话，就不再喂同一件事的旁白（避免同一句心事说两遍）
     if (p && p.status === 'done' && t - (Number(p.updatedAt) || 0) < 2 * 3600 * 1000) o.skipNarration = true
@@ -332,8 +341,8 @@ function preoccBlock (now, userText) {
        4B 实锤「在场即使用」——「别硬提」的措辞护栏压不住小模型，聊午饭也硬塞《窗台上的灰》。
        不是封口：通用问法（稿子/写到哪/那篇…）或标题任一词出现，门都开（subject.relates）。 */
     let related = !direct
-    if (userText && topic.canDiscuss(mode, userText, p) &&
-        (!p || ((!p.workspace || p.workspace === curWsDir) && (!p.roleId || p.roleId === character.get()?.id) && p.updatedAt <= t))) {
+    if (userText && topic.canDiscuss(mode, userText, anchor) &&
+        (!anchor || ((!anchor.workspace || anchor.workspace === curWsDir) && (!anchor.roleId || anchor.roleId === character.get()?.id) && anchor.updatedAt <= t))) {
       try {
         const pj = getProjects()
         const ap = (pj && pj.active) ? pj.active() : null
@@ -345,10 +354,10 @@ function preoccBlock (now, userText) {
          一并交给 blockOf（如实说卡在哪、过会儿再试）；无关话题/放下/换台根本不走到这里。 */
       let retryNote = ''
       try {
-        const fb = require('./attemptFeedback').build({ wsDir: curWsDir, now: t })
-        if (fb.hold && p && fb.activityId === p.activityId) retryNote = fb.label
+        const fb = require('./attemptFeedback').build({ wsDir: curWsDir, now: t, current: anchor || undefined })
+        if (fb.hold && anchor && fb.activityId === anchor.activityId) retryNote = fb.label
       } catch { }
-      actBlock = activity.blockOf(p, { now: t, retryNote })
+      actBlock = activity.blockOf(anchor, { now: t, retryNote })
     }
   } catch { }
   if (!actBlock) {
