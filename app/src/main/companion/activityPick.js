@@ -308,9 +308,20 @@ function pick (o) {
   }
 
   /* H1.6 尝试反馈：这份稿子连着没写成 → 先按真实间隔等待/放缓，不在冷却一到就原样重发。
-     wait 计划由 stageRunner 的既有等待分支排期；期间不启动任何场景、不调用模型。 */
+     wait 计划由 stageRunner 的既有等待分支排期；期间不启动任何场景、不调用模型。
+     H1.6-light：连续两次失败（mode=light）不再干等——先去做一场轻的 daze 缓一缓（不调用模型，
+     稿子经既有 deferredWrite 指针原样保留）；到 retryAt 后主流程照常 resume 同一份稿子。 */
   const att = x.attempt && typeof x.attempt === 'object' ? x.attempt : null
   if (att && att.hold) {
+    if (att.mode === 'light') {
+      return {
+        kind: 'daze',
+        tier: 1,
+        why: String(att.why || 'write-backoff-light'),
+        resumeFrom: null,
+        label: String(att.label || '连着两场没写成，先放慢一点歇口气，过些时候再回来试；稿子还在原处')
+      }
+    }
     return {
       kind: 'write',
       tier: 0,
