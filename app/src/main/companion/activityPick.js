@@ -349,7 +349,7 @@ function pick (o) {
 
   /* ① 适合恢复的未完成活动：有真实进展就接，不再掷骰子。
      手头这件事阶段已经满足（收尾也做完了）→ 不再无限续同一件。 */
-  if (cur?.status === 'abandoned' && ['user-changed-mind','interest-changed','stale'].includes(cur.abandonWhy) && repeatCount(x.lastKinds, 'daze') === 0) {
+  if (cur?.status === 'abandoned' && ['user-changed-mind','interest-changed','stale','repeated-failures'].includes(cur.abandonWhy) && repeatCount(x.lastKinds, 'daze') === 0) {
     return { kind: 'daze', tier: 1, why: cur.abandonWhy, resumeFrom: null,
       label: '刚才明确放下了' + kindLabel(cur.kind) + '，先歇一会儿再决定下一件事' }
   }

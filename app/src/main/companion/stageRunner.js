@@ -1492,8 +1492,8 @@ function create (deps) {
     /* H1.6：这份暂停稿若刚连着没写成，按既有账本给出等待/放缓建议（只读，不落盘）。
        当前投影被轻场景（如余温短歇）暂时占着时，经原 deferredWrite 指针找回同一份稿子。 */
     let attempt = null
+    const ws0 = dir || actDir()
     try {
-      const ws0 = dir || actDir()
       let attCur = (cur && cur.status === 'paused') ? cur : null
       if (!attCur) {
         const rid = (() => { try { return String((deps.roleId && deps.roleId()) || '') } catch { return '' } })()
@@ -1501,6 +1501,18 @@ function create (deps) {
       }
       attempt = attemptFeedback.build({ wsDir: ws0, now: now(), current: attCur || undefined })
     } catch { }
+    /* H1.6-giveup：同一份普通手记连续 5 次真实失败 → 由既有 activity.finish 明确记为「先放下」
+       （abandoned/repeated-failures），保留已写下的进度与产物；随后这一场按 pick 的既有放下分支
+       先轻歇一场，再自然去做别的事。项目稿不在这里自动放弃。 */
+    if (attempt && attempt.abandon && cur && cur.status === 'paused' && cur.kind === 'write' && cur.activityId === attempt.activityId && cur.goal?.type !== 'project') {
+      try {
+        const left = actRaw.finish(cur.activityId, { dir: ws0, status: 'abandoned', why: 'repeated-failures', text: attempt.label, now: now() })
+        if (left) {
+          cur = actRaw.current(ws0) || left
+          attempt = attemptFeedback.build({ wsDir: ws0, now: now(), current: cur })
+        }
+      } catch { }
+    }
     return activityPick.pick({
       now: now(),
       isNight: !!isNight,

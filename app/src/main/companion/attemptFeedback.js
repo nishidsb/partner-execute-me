@@ -27,6 +27,8 @@ const activity = require('./activity')
 const RETRY_WAIT_MS = 30 * 60 * 1000          // streak 1：等 30 分钟
 const LIGHT_BACKOFF_MS = 2 * 60 * 60 * 1000   // streak 2：放 2 小时
 const SHELVE_MS = 24 * 60 * 60 * 1000         // streak ≥3：放 24 小时
+const ABANDON_STREAK = 5                      // 同一份普通手记连续失败第 5 次：明确先放下（项目稿不自动放弃）
+const ABANDON_LABEL = '连着几场都没写成，这份稿子先放下；写下的还在原处，今天不硬写了'
 const MAX_FILES = 4
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_ROWS = 400
@@ -45,7 +47,7 @@ const LABELS = {
 const WHY = { wait: 'write-retry-wait', light: 'write-backoff-light', shelve: 'write-shelved' }
 
 function neutral (extra) {
-  return Object.assign({ hold: false, streak: 0, mode: '', retryAt: 0, activityId: '', why: '', label: '', due: false, dueNote: '' }, extra || {})
+  return Object.assign({ hold: false, streak: 0, mode: '', retryAt: 0, activityId: '', why: '', label: '', due: false, dueNote: '', abandon: false }, extra || {})
 }
 
 const DUE_NOTES = {
@@ -141,6 +143,12 @@ function build (opts = {}) {
   if (s.streak === 1) { mode = 'wait'; span = RETRY_WAIT_MS }
   else if (s.streak === 2) { mode = 'light'; span = LIGHT_BACKOFF_MS }
   const retryAt = s.lastFailAt + span
+  /* H1.6-giveup：同一份普通手记连着碰到第 5 次真实失败，不再日复一日只给试笔；
+     明确记为「先放下」（由调用方按既有 activity.finish(abandoned) 落账），已写下的仍在原处。
+     项目稿不走自动放弃，继续按 24 小时暂放等待，交给项目自己的生命周期。 */
+  if (s.streak >= ABANDON_STREAK && cur.goal?.type !== 'project') {
+    return neutral({ activityId: cur.activityId, streak: s.streak, abandon: true, why: 'write-repeated-failures', label: ABANDON_LABEL })
+  }
   if (t >= retryAt) return neutral({ activityId: cur.activityId, streak: s.streak, retryAt, due: true, dueNote: DUE_NOTES[mode] })
   return {
     hold: true,
@@ -151,11 +159,12 @@ function build (opts = {}) {
     why: WHY[mode],
     label: LABELS[mode],
     due: false,
-    dueNote: ''
+    dueNote: '',
+    abandon: false
   }
 }
 
 module.exports = {
-  RETRY_WAIT_MS, LIGHT_BACKOFF_MS, SHELVE_MS, MAX_FILES, MAX_BYTES, MAX_ROWS, RETRYABLE_FAILURES,
+  RETRY_WAIT_MS, LIGHT_BACKOFF_MS, SHELVE_MS, ABANDON_STREAK, ABANDON_LABEL, MAX_FILES, MAX_BYTES, MAX_ROWS, RETRYABLE_FAILURES,
   DUE_NOTES, finishRows, streakOf, build
 }
