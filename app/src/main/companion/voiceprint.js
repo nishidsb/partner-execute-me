@@ -146,7 +146,7 @@ function deleteTemplate () {
 
 /* ---------------- 引擎（懒加载 + 模型按需下载） ---------------- */
 
-async function ensureModel (fetchFn, { allowDownload = true } = {}) {
+async function ensureModel (fetchFn, { allowDownload = true, signal } = {}) {
   try {
     if (fs.existsSync(modelPath) && fs.statSync(modelPath).size > 1024 * 1024) return { ok: true }
   } catch { }
@@ -157,9 +157,11 @@ async function ensureModel (fetchFn, { allowDownload = true } = {}) {
   for (const url of MODEL_URLS) {
     try {
       log('[voiceprint] 下载声纹模型：' + url.slice(8, 60) + '…')
-      const res = await f(url)
+      signal.throwIfAborted()
+      const res = await f(url, {signal})
       if (!res.ok) continue
       const ab = await res.arrayBuffer()
+      signal.throwIfAborted()
       if (ab.byteLength < 1024 * 1024) continue
       const tmp = modelPath + '.part'
       fs.writeFileSync(tmp, Buffer.from(ab))
@@ -174,12 +176,17 @@ async function ensureModel (fetchFn, { allowDownload = true } = {}) {
 }
 
 async function ensureEngine (fetchFn, { allowDownload = true } = {}) {
+  return require('./inferBus').singleton.guard(signal => loadEngine(fetchFn, allowDownload, signal), {background:false})
+    .catch(() => ({ok:false,reason:'game-yield'}))
+}
+async function loadEngine (fetchFn, allowDownload, signal) {
   if (extractor) return { ok: true }
   let sherpa = null
   try { sherpa = require('sherpa-onnx-node') } catch (e) {
     return { ok: false, reason: 'sherpa-onnx-node 没装上（' + (e && e.message).slice(0, 60) + '）' }
   }
-  const m = await ensureModel(fetchFn, { allowDownload })
+  const m = await ensureModel(fetchFn, { allowDownload, signal })
+  signal.throwIfAborted()
   if (!m.ok) return m
   try {
     extractor = new sherpa.SpeakerEmbeddingExtractor({ model: modelPath, numThreads: 2, debug: 0, provider: 'cpu' })

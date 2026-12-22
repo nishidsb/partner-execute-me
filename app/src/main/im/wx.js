@@ -23,6 +23,7 @@
 const fs = require('fs')
 const path = require('path')
 const cua = require('../cua')
+const bus = require('../companion/inferBus').singleton
 // 剪贴板（主进程才有；纯 node 测试环境没有 electron，降级回逐字打字）
 let clipboard = null
 try { clipboard = require('electron').clipboard } catch { }
@@ -127,16 +128,19 @@ function createWx ({ home, getProvider, getContext, brain, log = () => { } }) {
   const status = () => ({ ok: true, config: cfg, ...state })
 
   /* ---------------- 视觉读屏 ---------------- */
-  async function readWindow () {
+  async function readWindow (signal) {
     const win = await cua._findWechat()
     if (!win) return { error: '微信没开着（或找不到主窗口）' }
+    signal.throwIfAborted()
     const shot = await cua._shoot({
       x: win.x, y: win.y, w: win.w, h: win.h,
       maxW: 1000, maxH: 1200, tag: 'wx'   // 窗口通常 800 多像素高：别缩太小，图里的图才看得清
     }, false) // updateView=false：不动 CUA 自己的坐标系，那套是给桌面助手用的
     const provider = getProvider && getProvider()
     if (!provider) throw new Error('模型服务不可用')
+    signal.throwIfAborted()
     const res = await provider.chat({
+      signal,
       messages: [
         { role: 'system', content: READ_PROMPT },
         {
@@ -183,13 +187,14 @@ function createWx ({ home, getProvider, getContext, brain, log = () => { } }) {
 
   /* ---------------- 单次轮询 ---------------- */
   async function pollOnce (manual = false) {
+    if (bus.isGamePeriod()) return { ok: false, skip: 'game-yield' }
     if (busy) return { ok: false, skip: 'busy' }
     if (!cfg.enabled && !manual) return { ok: false, skip: 'off' }
     busy = true
     try {
       state.lastPollAt = Date.now()
       state.polls++
-      const r = await readWindow()
+      const r = await bus.guard(readWindow)
       if (r.error) { state.lastError = r.error; return { ok: false, error: r.error } }
       const { win, parsed } = r
       state.lastChat = parsed.chat || ''

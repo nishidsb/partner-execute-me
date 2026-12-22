@@ -2,24 +2,30 @@
 // Keep the proven /v1 recipe. A closed HTTP request alone is never stop proof.
 const {randomUUID}=require('node:crypto')
 const localGrounding=require('./localGrounding')
-function create({bus,admission,route,structuredChat,fetchImpl=globalThis.fetch,now=Date.now,audit=()=>{},timeoutMs=90000,persist,stopProof}={}){
+function create({bus,admission,route,stageAdmission,structuredChat,fetchImpl=globalThis.fetch,now=Date.now,audit=()=>{},timeoutMs=90000,persist,stopProof}={}){
   let active=null,last=null,quarantined=false,requests=0,unknown=null,verifying=null,activeAbort=null
   try{const v=persist?.load?.();if(v&&/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/v1\/?$/.test(v.url)){unknown=v;quarantined=true;last={traceId:v.traceId,stopConfirmed:false,reason:'stop-unconfirmed'};bus.setBackgroundStopUnknown?.(true)}}catch{}
   const emit=e=>{try{audit({source:'local4b',...e})}catch{}}
-  async function proof(p){
-    if(stopProof)return stopProof({url:p.baseUrl,model:p.model})
-    try{const r=await fetchImpl(p.baseUrl.replace(/\/v1\/?$/,'')+'/api/ps',{signal:AbortSignal.timeout(2000)});const d=await r.json();if(Array.isArray(d.models)&&!d.models.some(m=>m.name===p.model))return{stopped:true,method:'model-absent'}}catch{}
+  async function proof(p, signal){
+    if(bus?.isGamePeriod?.() || signal?.aborted)return{stopped:false,method:'deferred'}
+    if(stopProof)return stopProof({url:p.baseUrl,model:p.model,signal})
+    try{const r=await fetchImpl(p.baseUrl.replace(/\/v1\/?$/,'')+'/api/ps',{signal:AbortSignal.any([signal,AbortSignal.timeout(2000)].filter(Boolean))});const d=await r.json();if(Array.isArray(d.models)&&!d.models.some(m=>m.name===p.model))return{stopped:true,method:'model-absent'}}catch{}
     return{stopped:false,method:'unconfirmed'}
   }
   function quarantine(p,traceId){quarantined=true;unknown={at:now(),url:p.baseUrl,model:p.model,traceId};persist?.save?.(unknown);bus.setBackgroundStopUnknown?.(true)}
   async function run(args={}){
+    if(bus?.isGamePeriod?.())return{content:'',reason:'game-yield'}
     if(active||quarantined)return{content:'',reason:quarantined?'stop-unconfirmed':'resource-busy'}
     const taskKind=args.taskKind==='writing'?'writing':args.taskKind==='self-work'?'self-work':'chat'
     const writingSource=taskKind==='writing'&&['diary','memory'].includes(args.writingSource)?args.writingSource:''
     const selfWorkSource=taskKind==='self-work'&&args.selfWorkSource==='blank'?'blank':''
     const structured=Array.isArray(args.tools)&&args.tools.length>0&&typeof structuredChat==='function'
+    // Only the stage host can qualify another verified loopback model. All
+    // ordinary talk, diary and memory routes retain their 4B restriction.
+    const stageModel = taskKind === 'writing' && !writingSource && stageAdmission && args.stageModel
     const checkAdmission=(running=false)=>{
-      const shared=admission({running,taskKind,...(writingSource?{writingSource}:{}),...(selfWorkSource?{selfWorkSource}:{})})
+      if(bus?.isGamePeriod?.())return{ok:false,why:'game-yield'}
+      const shared=stageModel ? stageAdmission(stageModel, running) : admission({running,taskKind,...(writingSource?{writingSource}:{}),...(selfWorkSource?{selfWorkSource}:{})})
       if(!shared.ok)return shared
       if(typeof args.runtimeAdmission==='function'){
         try{const current=args.runtimeAdmission();return current?.ok===true?shared:{ok:false,why:current?.why||'runtime-unavailable'}}
@@ -28,8 +34,8 @@ function create({bus,admission,route,structuredChat,fetchImpl=globalThis.fetch,n
       return shared
     }
     const gate=checkAdmission();if(!gate.ok)return{content:'',reason:gate.why}
-    const p=route()
-    if(!p?.model||!/^qwen3\.5:4b(?:$|[-:])/i.test(p.model)||!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/v1\/?$/.test(p.baseUrl))return{content:'',reason:'provider-unavailable'}
+    const p=stageModel||route()
+    if(!p?.model||(!stageModel&&!/^qwen3\.5:4b(?:$|[-:])/i.test(p.model))||!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/v1\/?$/.test(p.baseUrl))return{content:'',reason:'provider-unavailable'}
     // Keep one bounded metadata identifier from decision through delivery.
     const traceId=typeof args.traceId==='string'&&/^[\w:.-]{1,140}$/.test(args.traceId)?args.traceId:randomUUID(),start=now(),ctrl=new AbortController()
     const requestedTokens=Number(args.maxTokens)
@@ -40,9 +46,16 @@ function create({bus,admission,route,structuredChat,fetchImpl=globalThis.fetch,n
     const parentAbort=()=>{state.cancelled=true;state.reason='cancelled';ctrl.abort()}
     args.signal?.addEventListener?.('abort',parentAbort,{once:true});if(args.signal?.aborted)parentAbort()
     let timer,watcher,submitted=false,completed=false
+    // Resource cancellation still waits for stop proof. A foreground interrupt
+    // must relinquish the slot without spawning a proof process during play.
+    const slotCtrl = new AbortController()
+    const abortSlot = () => slotCtrl.abort()
+    args.signal?.addEventListener('abort',abortSlot,{once:true})
+    if(args.signal?.aborted)abortSlot()
     try{
-      return await bus.run('llm',async()=>{
-        if(stopProof){const idle=await proof(p);if(!idle.stopped)return{content:'',reason:'resource-busy'}}
+      return await bus.run('llm',async signal=>{
+        signal?.addEventListener('abort',()=>{if(!ctrl.signal.aborted)parentAbort()},{once:true})
+        if(stopProof){const idle=await proof(p,ctrl.signal);if(!idle.stopped)return{content:'',reason:'resource-busy'}}
         const check=checkAdmission();if(!check.ok||state.cancelled)return{content:'',reason:state.reason||check.why}
         timer=setTimeout(()=>{state.cancelled=true;state.reason='timeout';ctrl.abort()},timeoutMs)
         watcher=setInterval(()=>{const g=checkAdmission(true);if(!g.ok&&!state.cancelled){state.cancelled=true;state.reason=g.why||'resource-busy';ctrl.abort()}},250)
@@ -125,7 +138,7 @@ function create({bus,admission,route,structuredChat,fetchImpl=globalThis.fetch,n
           emit({phase:'provider-stopped',...last})
           return{content:state.cancelled?'':content,toolResults:[],localTask:{...last},reason:state.reason||undefined}
         }catch(error){
-          const stopped=await proof(p)
+          const stopped=signal?.aborted ? {stopped:false,method:'deferred'} : await proof(p,signal)
           if(!stopped.stopped)quarantine(p,traceId)
           else{unknown=null;persist?.save?.(null)}
           const why=error?.message==='local-output-overflow'?'output-overflow':error?.message==='local-output-incomplete'?'output-incomplete':error?.message==='local-provider-error'?'provider-refused':'transport-failed'
@@ -133,18 +146,19 @@ function create({bus,admission,route,structuredChat,fetchImpl=globalThis.fetch,n
           emit({phase:stopped.stopped?'provider-stopped':'failed',...last})
           return{content:'',reason:last.reason,localTask:{...last}}
         }
-      },{strict:true,maxWaitMs:1200,signal:ctrl.signal})
+      },{strict:true,maxWaitMs:1200,signal:slotCtrl.signal})
     }catch{
       if(submitted&&!completed)quarantine(p,traceId)
       last={traceId,elapsedMs:now()-start,stopConfirmed:!submitted,discarded:true,reason:submitted?'stop-unconfirmed':'resource-busy'}
       emit({phase:'failed',...last});return{content:'',reason:last.reason,localTask:{...last}}
-    }finally{clearTimeout(timer);clearInterval(watcher);args.signal?.removeEventListener?.('abort',parentAbort);active=null;activeAbort=null}
+    }finally{clearTimeout(timer);clearInterval(watcher);args.signal?.removeEventListener('abort',abortSlot);args.signal?.removeEventListener?.('abort',parentAbort);active=null;activeAbort=null}
   }
   async function verifyStopped(){
     if(!quarantined||!unknown)return!quarantined
     if(verifying)return verifying
     verifying=(async()=>{try{
-      const stopped=await proof({baseUrl:unknown.url,model:unknown.model})
+      const check = signal => proof({baseUrl:unknown.url,model:unknown.model},signal)
+      const stopped = bus.guard ? await bus.guard(check).catch(()=>({stopped:false})) : await check()
       if(stopped.stopped){quarantined=false;unknown=null;persist?.save?.(null);bus.setBackgroundStopUnknown?.(false);last={...last,stopConfirmed:true,reason:'local-complete',stopMethod:stopped.method,stopProof:stopped};emit({phase:'provider-stopped',...last});return true}
       return false
     }finally{verifying=null}})()

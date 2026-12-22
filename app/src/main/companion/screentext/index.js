@@ -25,7 +25,7 @@ const DEFAULT_INTERVAL = 1200
 const MIN_INTERVAL = 600
 const MAX_INTERVAL = 4000
 
-function create ({ cfgGet, log = () => { } }) {
+function create ({ cfgGet, log = () => { }, game = () => require('../inferBus').singleton.isGamePeriod() }) {
   const board = createBoard()
   const seg = createSegmenter()
   let timer = null
@@ -59,13 +59,13 @@ function create ({ cfgGet, log = () => { } }) {
   async function tick () {
     const c = conf()
     // 0.97.0 new automatic perception owns the only capture queue. No second OCR loop.
-    if (cfgGet()?.desktopAwarenessOn) { clear(); return }
+    if (game() || cfgGet()?.desktopAwarenessOn) { clear(); return }
     if (!c.on || !c.rect || busy) return
     busy = true
     ticks += 1
     try {
       const shot = await capture.grabRegion(c.rect)
-      if (cfgGet()?.desktopAwarenessOn) { clear(); return }
+      if (game() || cfgGet()?.desktopAwarenessOn) { clear(); return }
       if (!shot.ok) {
         if (shot.error !== lastError) log('[screentext] ' + shot.error)
         lastError = shot.error
@@ -73,7 +73,7 @@ function create ({ cfgGet, log = () => { } }) {
         return
       }
       const r = await ocr.readFrame({ home: home(), venvHome: venvHome(), srcDir, bgra: shot.bgra, w: shot.w, h: shot.h, log: msg => { if (!cfgGet()?.desktopAwarenessOn) log(msg) } })
-      if (cfgGet()?.desktopAwarenessOn) { clear(); return }
+      if (game() || cfgGet()?.desktopAwarenessOn) { clear(); return }
       if (!r.ok) {
         // python 起不来（venv 没装 onnxruntime 之类）：别每帧刷日志，也别一直重试打爆 CPU
         if (r.error !== lastError) log('[screentext] OCR 不可用：' + r.error)
@@ -118,7 +118,7 @@ function create ({ cfgGet, log = () => { } }) {
       try { capture.excludeSelf(true); excluded = true } catch { }
     }
     // 先把模型读进内存，第一帧就不用等 0.9 秒
-    ocr.warm({ home: home(), venvHome: venvHome(), srcDir, log }).then((r) => {
+    if (!game()) ocr.warm({ home: home(), venvHome: venvHome(), srcDir, log }).then((r) => {
       if (!r.ok) { lastError = String(r.error || '本地识别环境没装好'); log('[screentext] 预热失败：' + lastError) }
     })
     timer = setInterval(tick, c.interval)
@@ -189,7 +189,7 @@ function create ({ cfgGet, log = () => { } }) {
   async function once (opts = {}) {
     const c = conf()
     const automatic = opts.automatic === true
-    const allowed = () => !automatic || (!opts.signal?.aborted && opts.allowed?.() === true)
+    const allowed = () => !game() && (!automatic || (!opts.signal?.aborted && opts.allowed?.() === true))
     if (!allowed()) return { ok: false, error: '自动感知门禁' }
     if (!c.rect) return { ok: false, error: '还没框字幕区 —— 先拖一个框把字幕那一行圈住' }
     const needHide = c.hideSelf && !excluded
@@ -213,7 +213,8 @@ function create ({ cfgGet, log = () => { } }) {
   }
 
   function clear () { board.reset(); seg.reset(); lastText = ''; lastAt = 0 }
-  return { start, stop, render, commit, status, peek, once, tick, clear }
+  function suspend () { clear(); ocr.stop() }
+  return { start, stop, render, commit, status, peek, once, tick, clear, suspend }
 }
 
 module.exports = { create, DEFAULT_INTERVAL }

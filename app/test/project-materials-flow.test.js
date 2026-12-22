@@ -128,11 +128,13 @@ test('the material runtime gate still refuses a queued role switch before any PO
  w.setRequest(args=>task.run(args));await w.runner.runSession();assert.equal(posts,0);assert.equal(w.pj.active().stageIdx,1);assert.equal(fs.existsSync(w.output()),false)
 })
 
-test('the actual stage host forwards the running phase to its established self-work admission',()=>{
- const source=fs.readFileSync(path.join(__dirname,'../src/main/companion/index.js'),'utf8'),part=source.slice(source.indexOf('function startStage ()')),line=part.split(/\r?\n/).find(l=>l.includes('workGate:'))
- assert.ok(line);const expression=line.slice(line.indexOf(':')+1).trim().replace(/,$/,''),calls=[]
- const gate=require('node:vm').runInNewContext('('+expression+')',{localSelfWorkAdmission:args=>{calls.push(args);return{ok:true}}})
- gate({running:true});gate();assert.equal(calls[0].taskKind,'writing');assert.equal(calls[0].running,true);assert.equal(calls[1].running,false)
+test('the actual stage gate excludes game, sleep and chat, independent of local model availability',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../src/main/companion/index.js'),'utf8')
+ const part=source.slice(source.indexOf('function stageGate ()'),source.indexOf('function stageWriter ()'))
+ let game=false,busy=false,sleep=false
+ const gate=require('node:vm').runInNewContext(part+'\nstageGate',{require:()=>({singleton:{isGamePeriod:()=>game}}),cfg:()=>({localLlmOn:false,focusUntil:Infinity}),sleepQuietNow:()=>sleep,chatBusy:()=>busy})
+ assert.equal(gate().ok,true);game=true;assert.equal(gate().ok,false);game=false;sleep=true;assert.equal(gate().ok,false);sleep=false;busy=true;assert.equal(gate().ok,false)
+ assert.match(source.slice(source.indexOf('function startStage ()')), /workGate: stageGate/)
 })
 test('the primary local task still owns and enforces the starting-resource admission',async t=>{
  const w=world(t),{create}=require('../src/main/companion/localTalkTask');let posts=0

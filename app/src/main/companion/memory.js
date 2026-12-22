@@ -517,6 +517,7 @@ function sourceView(e,roleId){
 
 /** 召回：与输入相关的长期事件（关键词 + 类别 + 重要度 + 新近度） */
 function recall (charId, query, limit = 6) {
+  if (require('./inferBus').singleton.isGamePeriod()) return []
   projectionEvents(charId)
   const mem = get(charId)
   const q = String(query || '')
@@ -671,6 +672,7 @@ function selectSummaryEntries (entries, limit = 8) {
  * query 为空（watch/写字/自语等）时，有限保留重要长期记忆并填入近期线索；
  * 带 query（主聊天）时按相关度选取。细节按需取：recall_memory 工具出口保留衰减呈现。 */
 function summaryText (charId, query) {
+  if (require('./inferBus').singleton.isGamePeriod()) return ''
   projectionEvents(charId)
   const q = String(query || '')
   let evs,durableIds=new Set()

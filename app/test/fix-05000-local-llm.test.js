@@ -119,8 +119,8 @@ test('0.50.0 全链静态接线：companion/assistant/preload/UI 五处', () => 
   assert.ok(idx.includes('function applyLocalLlm'), '配置同步函数')
   assert.ok(/llm\.setRouter\(\{[\s\S]*?side: \(\) => localLlm\.pick\('side'\)[\s\S]*?fallback: \(\) => localLlm\.pick\('fallback'\)[\s\S]*?auto: \(\) => localLlm\.pick\('auto'\)/.test(idx), '路由注入 llm（0.50.1 三钩子）')
   assert.ok(idx.includes('patch.localLlmOn !== undefined'), 'patchCfg 监听配置变化')
-  assert.ok(idx.includes('companion:local-llm-probe'), 'IPC 探测口')
-  assert.ok(idx.includes('applyLocalLlm()\n    localLlm.probe()'), 'registerIpc 启动接线+首探')
+  assert.ok(R('../src/main/companion/ipcRegister.js').includes('companion:local-llm-probe'), 'IPC 探测口')
+  assert.match(idx,/function registerIpc \(\) \{\s*startGameGate\(\)[\s\S]*?applyLocalLlm\(\)\s+localLlm\.probe\(\)/, '启动接线先有游戏门禁，再探测')
 
   const asst = R('../src/main/assistant/index.js')
   assert.ok(asst.includes('modelsMod.setChatFallback'), '助手核心接备胎')
@@ -138,52 +138,25 @@ test('0.50.0 全链静态接线：companion/assistant/preload/UI 五处', () => 
   assert.ok(html.includes('cpLocalLlmOn') && html.includes('cpLocalLlmUrl') && html.includes('cpLocalLlmTest'), 'UI 三件套在模型页')
 })
 
-test('0.54.3+0.76.0 游戏期分级：side 用 ≤5b 小模型但必须已驻留（A卡 Vulkan 崩溃链根治）', async () => {
+test('S1 即使副手已驻留，游戏期也不提交模型请求或驻留查询', async () => {
   const localLlm = require('../src/main/companion/localLlm')
-  const inferBus = require('../src/main/companion/inferBus').singleton
-  const origFetch = global.fetch
-  // /v1/models 给模型清单；/api/ps 按场景给驻留快照（qwen3.5:4b 驻留与否）
-  const mkFetch = (resident) => async (url) => {
-    if (String(url).includes('/api/ps')) {
-      return { ok: true, json: async () => ({ models: resident ? [{ name: 'qwen3.5:4b', size_vram: 3e9 }] : [] }) }
-    }
-    return { ok: true, json: async () => ({ data: [{ id: 'qwen3.8:27b' }, { id: 'qwen3.5:4b' }] }) }
+  const bus = require('../src/main/companion/inferBus').singleton
+  const saved = global.fetch, requests = []
+  global.fetch = async url => {
+    requests.push(url)
+    return { ok: true, json: async () => ({ data: [{ id: 'qwen3.5:4b' }], models: [{ name: 'qwen3.5:4b' }] }) }
   }
   try {
-    localLlm.configure({ on: true, url: 'http://127.0.0.1:11434/v1', model: '' })
-    global.fetch = mkFetch(true)
+    localLlm.configure({ on: true })
     await localLlm.probe({ force: true })
-
-    // 非游戏期：side 也拿得到大模型池（side 取最小，auto 取最大——0.50.1 原逻辑）
-    inferBus.setGameProbe(() => false)
-    const pSide = localLlm.pick('side')
-    assert.ok(pSide && pSide.model === 'qwen3.5:4b', 'side 正常取最小')
-
-    // 游戏期 + 小模型已驻留：side 可用（gameLight 标记），大活 null
-    inferBus.setGameProbe(() => true)
-    localLlm._resetGameResident()
-    assert.equal(localLlm.pick('side'), null, '首查快照未就绪 = null（宁缺毋滥）')
-    await new Promise((r) => setTimeout(r, 20))   // 等异步 /api/ps 快照落盘
-    const gSide = localLlm.pick('side')
-    assert.ok(gSide && gSide.model === 'qwen3.5:4b' && gSide.gameLight === true, '游戏期+已驻留 side 拿 ≤5b 小模型')
-    assert.equal(localLlm.pick(), null, '游戏期大活（auto）返回 null')
-    assert.equal(localLlm.pick('fallback'), null, '游戏期备胎也 null')
-
-    // 游戏期 + 小模型不在显存（被清理器卸了）：null——绝不触发冷加载（0.76.0 崩溃链根治）
-    global.fetch = mkFetch(false)
-    localLlm._resetGameResident()
-    await new Promise((r) => setTimeout(r, 20))   // 等 refreshGameResident 异步落盘空名单
-    assert.equal(localLlm.pick('side'), null, '游戏期+未驻留 = null（不触发加载）')
-
-    // 游戏期但端点离线：side 也 null
-    global.fetch = async () => { throw new Error('ECONNREFUSED') }
-    await localLlm.probe({ force: true })
-    assert.equal(localLlm.pick('side'), null, '游戏期+离线 = null')
-  } finally {
-    global.fetch = origFetch
-    localLlm.configure({ on: false })
-    inferBus.setGameProbe(null)
-  }
+    assert.equal(localLlm.pick('side').model, 'qwen3.5:4b')
+    bus.setGameProbe(() => true)
+    for (const role of ['side','auto','fallback']) assert.equal(localLlm.pick(role), null)
+    assert.equal(await localLlm.probe({ force: true }), false)
+    assert.equal(localLlm.pickTalk(), null)
+    assert.equal(localLlm.pick('side'), null)
+    assert.deepEqual(requests, ['http://127.0.0.1:11434/v1/models'])
+  } finally { global.fetch = saved; localLlm.configure({ on: false }); bus._reset() }
 })
 
 test('0.54.4 auto/fallback 选模显存上限：27b（17GB>10GB 显存）被截掉换 4b，显式配置名不受限', async () => {

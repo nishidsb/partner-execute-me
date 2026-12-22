@@ -43,7 +43,9 @@ function candidatesOf (videos) {
   }))
 }
 
-async function biliWatch (args) {
+async function biliWatch (args, { signal } = {}) {
+  signal?.throwIfAborted()
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   const a = args || {}
   const q = String(a.query || a.keyword || '').trim()
   const bvidIn = extractBvid(a.bvid || a.url || q)
@@ -59,14 +61,14 @@ async function biliWatch (args) {
   let candidates = null
   if (!bvid) {
     if (!q) return { ok: false, error: '给我视频链接 / BV 号，或一个想看的关键词' }
-    const s = await client.search({ keyword: q, num: 6 }, cred)
+    const s = await client.search({ keyword: q, num: 6 }, cred, { signal })
     if (!s.ok) return { ok: false, error: '搜索失败：' + (s.error || '未知错误'), query: q }
     candidates = candidatesOf(s.videos)
     if (!candidates.length) return { ok: false, error: '没搜到相关视频', query: q }
     bvid = candidates[0].bvid // 自动看最靠前的；其余候选带回去，她想换随时说
   }
 
-  const v = await client.view(bvid, cred)
+  const v = await client.view(bvid, cred, { signal })
   if (!v.ok) return { ok: false, error: v.error || '取视频信息失败', bvid }
 
   const info = {
@@ -86,7 +88,7 @@ async function biliWatch (args) {
     otherCandidates: candidates && candidates.length > 1 ? candidates.slice(1, 5) : undefined
   }
 
-  const sub = await client.subtitle(bvid, cred)
+  const sub = await client.subtitle(bvid, cred, { signal })
   if (!sub.ok) {
     return { ...info, watched: false, transcript: '', note: '字幕读取失败（' + (sub.error || '') + '），只能基于标题和简介聊' }
   }

@@ -25,14 +25,16 @@ function create ({ bus, fetchImpl = (...a) => fetch(...a), getApproval = () => a
   const trial = trialBackend || require('./desktopVisionTrialBackend').create({ fetchImpl, audit })
   async function describe (image, o = {}) {
     const a = getApproval()
-    if (a.ok && a.trial) return bus.runAutoVision(() => trial.describe(image, o, a),
+    if (a.ok && a.trial) return bus.runAutoVision(signal => trial.describe(image, { ...o, signal: signal || o.signal }, a),
       { signal: o.signal, maxWaitMs: 1500, allowed: o.allowed, trialApproval: a })
     const root = localRoot(a.base || base)
     if (!a.ok || !root) return { ok: false, reason: 'model-unverified', backendStopped: true }
     if (!o.allowed?.() || o.signal?.aborted) return { ok: false, reason: 'stale', backendStopped: true }
-    return bus.runAutoVision(async () => {
+    return bus.runAutoVision(async signal => {
+      o = { ...o, signal: signal || o.signal }
       if (!o.allowed() || o.signal?.aborted) return { ok: false, reason: 'stale', backendStopped: true }
       const get = async suffix => {
+        if (o.signal?.aborted || bus.isGamePeriod()) throw Error('game-yield')
         const r = await fetchImpl(root + suffix, { signal: o.signal, redirect: 'error' })
         if (!r.ok) throw Error('local-probe-failed')
         return r.json()

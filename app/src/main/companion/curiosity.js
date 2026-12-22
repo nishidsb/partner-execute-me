@@ -297,7 +297,7 @@ function createCuriosity (deps) {
         presence: where,
         displeasure: displeasure(),
         quiet: quiet(),
-        busy: busy(),
+        busy: busy() || !!d.gameOn?.(),
         talkedAt: talkedAt(),
         localFree: free,
         selfWorkAllowed: admitted?free&&admitted.ok===true:undefined,

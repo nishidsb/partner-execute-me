@@ -740,6 +740,7 @@ const DAY_PROMPT = [
  * 当天已有旧版时允许覆盖（白天写过，晚上又发生了新事要重写）。
  */
 async function writeDayDiary (date) {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   if (writing) return { ok: false, error: 'busy' }
   // A diary belongs to the role and evidence that existed when the work began.
   // Keep every dependency local to this snapshot across the model await.
@@ -916,6 +917,7 @@ function distill () {
 }
 
 async function distillOnce () {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   const wsDir=String(ctx.wsDir||'')
   const roleId=String(ctx.roleId||'')
   const writer=ctx.memoryWriter
@@ -991,6 +993,7 @@ function dueForDiary (now) {
 
 /** 启动时补昨天：昨天有事件但没日记 */
 async function backfillYesterday () {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   if (!ctx.wsDir || typeof ctx.diaryWriter !== 'function') return { ok: false, error: 'local-writing-unavailable' }
   const y = new Date(Date.now() - 24 * 3600 * 1000)
   const date = self.dateStr(y)
@@ -1001,6 +1004,7 @@ async function backfillYesterday () {
 
 /** 每周归纳：攒够 3 篇日记、且距上次满 7 天才跑 */
 async function sweepDistill () {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   if (!ready() || distilling) return
   const wsDir = String(ctx.wsDir || '')
   if (!wsDir) return

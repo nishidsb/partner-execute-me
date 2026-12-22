@@ -270,6 +270,7 @@ function pick (o) {
   const rand = typeof x.rand === 'function' ? x.rand : Math.random
   const cur = x.current || null
   const prj = (x.project && x.project.title) ? x.project : null
+  const allowed = kind => kind !== 'write' || x.writeAvailable !== false
   const prjKind = prj ? projectKindOf(prj) : ''
   const satisfied = prj ? stageSatisfied(prj) : false
 
@@ -293,7 +294,7 @@ function pick (o) {
   const gate = x.vitalityGate
   if (gate && gate.mode === 'light' && gate.kind) {
     return {
-      kind: String(gate.kind),
+      kind: allowed(gate.kind) ? String(gate.kind) : 'daze',
       tier: 0,
       why: gate.why || 'fatigue-checkpoint',
       resumeFrom: null,
@@ -310,7 +311,7 @@ function pick (o) {
   const rp = resumeCandidate(cur, now)
   const resumeLocked = !!(rp && ((prj && satisfied && String(rp.kind) === prjKind) ||
     (rp.kind === 'files' && Array.isArray(x.materials))))
-  if (rp && !resumeLocked) {
+  if (rp && !resumeLocked && allowed(rp.kind)) {
     return {
       kind: String(rp.kind),
       tier: 1,
@@ -321,7 +322,7 @@ function pick (o) {
   }
 
   /* ② 有具体事项、阶段还没满足：这件事优先于泛泛的「最近爱做什么」。 */
-  if (prj && !satisfied) {
+  if (prj && !satisfied && allowed(prjKind)) {
     if (needsClose(prj)) {
       return {
         kind: prjKind,
@@ -360,18 +361,18 @@ function pick (o) {
      目标必须和近期兴趣不同——否则「探索」等于原地不动。 */
   const tasteKinds = { '写字': 'write', '写手记': 'write', '翻文件': 'files', '读文件': 'files', '看视频': 'bili', '刷B站': 'bili' }
   const taste = (Array.isArray(x.tastes) ? x.tastes : []).find(t => t && t.reason &&
-    t.polarity === 'like' && tasteKinds[t.what] && repeatCount(x.lastKinds, tasteKinds[t.what]) < 2)
+    t.polarity === 'like' && tasteKinds[t.what] && allowed(tasteKinds[t.what]) && repeatCount(x.lastKinds, tasteKinds[t.what]) < 2)
   if (taste && !(Array.isArray(x.materials) && tasteKinds[taste.what] === 'files')) return { kind: tasteKinds[taste.what], tier: 2, why: 'own-preference', resumeFrom: null,
     label: '想' + taste.what + '（依据：' + String(taste.reason).slice(0, 80) + '）' }
   const it = interestCandidate(x.history, now)
-  const itKind = it && !(Array.isArray(x.materials) && it.kind === 'files') ? String(it.kind) : ''
+  const itKind = it && allowed(it.kind) && !(Array.isArray(x.materials) && it.kind === 'files') ? String(it.kind) : ''
   const itRepeated = itKind ? repeatCount(x.lastKinds, itKind) >= 2 : false
   const exploreRate = satisfied ? 0.35 : (itKind ? 0.18 : EXPLORE_RATE)
   const exploreHit = rand() < exploreRate
   if (exploreHit) {
     const done = new Set((Array.isArray(x.lastKinds) ? x.lastKinds : []).map(String))
     /* 先挑「最近没怎么做过」的；都被做过也还能挑重复最少的那个（不再是死路） */
-    const pool = RESUME_KINDS.filter(k=>k!=='cook' && !(Array.isArray(x.materials) && k === 'files')) // strict sources cannot be bypassed by random exploration
+    const pool = RESUME_KINDS.filter(k=>allowed(k) && k!=='cook' && !(Array.isArray(x.materials) && k === 'files')) // strict sources cannot be bypassed by random exploration
     let fresh = pool.filter((k) => !done.has(k) && k !== itKind)
     if (!fresh.length) fresh = pool.filter((k) => repeatCount(x.lastKinds, k) < 2 && k !== itKind)
     if (!fresh.length) fresh = pool.filter((k) => k !== itKind)
@@ -392,7 +393,8 @@ function pick (o) {
   }
 
   /* ⑥ 当前环境适合的轻量活动（没有新材料、也不探索时的正常一天） */
-  const k = pickEnv(x, rand)
+  const choice = pickEnv(x, rand)
+  const k = allowed(choice) ? choice : repeatCount(x.lastKinds, 'bili') < 2 ? 'bili' : 'daze'
   if (k === 'files' && Array.isArray(x.materials)) return { kind: 'daze', tier: 3, why: 'material-wait', resumeFrom: null, label: '暂时没有可读的新来源，安静歇一会儿' }
   return { kind: k, tier: 3, why: 'env', resumeFrom: null, label: kindLabel(k) }
 }

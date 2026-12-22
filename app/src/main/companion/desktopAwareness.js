@@ -4,7 +4,6 @@
 const { createHash } = require('node:crypto')
 const { nameOf, classify } = require('../windowIdentity')
 const { sameScreen } = require('../image-hash')
-const trialPolicy = require('./desktopVisionTrial')
 
 const LIMITS = Object.freeze({ stableMs: 800, sampleAgeMs: 2500, freshInputMs: 120000,
   awayMs: 300000, factTtlMs: 120000, minVisionMs: 15000, perMinute: 4, timeoutMs: 12000 })
@@ -81,7 +80,7 @@ function create ({ cfgGet, role = () => '', capture, visual, approval = () => ({
     return f
   }
   function queue (reason) {
-    if (!current || correctionActive(current.windowKey) || ((current.game || lastSample?.gameHold) && !trialPolicy.gameAllowed(approval(), config())) || gate() || !['stable-window', 'return', 'task-phase', 'user-question'].includes(reason)) return
+    if (!current || correctionActive(current.windowKey) || ((current.game || lastSample?.gameHold)) || gate() || !['stable-window', 'return', 'task-phase', 'user-question'].includes(reason)) return
     // A fresh independent event replaces the waiting candidate; it never appends work.
     pending = { id: current.id + ':' + generation + ':' + (++eventSeq) + ':' + reason, generation, roleId: lastRole,
       key: lastKey, windowKey: current.windowKey, segment: current.id, reason, at: now() }
@@ -152,7 +151,7 @@ function create ({ cfgGet, role = () => '', capture, visual, approval = () => ({
     if (why) return why
     if (!current || blocked === 'settling') return 'settling'
     // Even foreground input loss/settling cannot open a game race.
-    if ((current.game || lastSample.gameMode || lastSample.gameHold || activityOf(lastSample.fg, lastSample.knownGames) === 'gaming') && !trialPolicy.gameAllowed(approval(), config())) return 'game-yield'
+    if ((current.game || lastSample.gameMode || lastSample.gameHold || activityOf(lastSample.fg, lastSample.knownGames) === 'gaming')) return 'game-yield'
     if (correctionActive(current.windowKey)) return 'user-corrected'
     if (lastSample.input.humanIdleMs >= lim.freshInputMs) return 'idle-unconfirmed'
     const c = config()

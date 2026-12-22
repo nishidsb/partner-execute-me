@@ -294,6 +294,7 @@ async function init ({ logDir, dataRoot: root, bcast } = {}) {
   cfgMod = await import(IMP(CORE_ROOT + 'config.js'))
   vendorMod = await import(IMP(CORE_ROOT + 'vendors.js'))
   modelsMod = await import(IMP(CORE_ROOT + 'models/index.js'))
+  modelsMod.setInferenceGuard(require('../companion/inferBus').singleton.guard)
   // 0.50.0 备胎位：云端失败 → 本地大模型顶上（主人拍板「副手+备胎」）。
   // fallback 用 openaiCompat 直连本地端点（Ollama 等 /v1 兼容），返回同形状结果；
   // 本地不在线/也失败 → 抛原错（照旧走云端错误分诊）。切换守卫（abort/已吐字）在
@@ -312,6 +313,8 @@ async function init ({ logDir, dataRoot: root, bcast } = {}) {
   const memMod = await import(IMP(CORE_ROOT + 'memory/memoryStore.js'))
   const sessMod = await import(IMP(CORE_ROOT + 'core/session.js'))
   const toolMod = await import(IMP(CORE_ROOT + 'tools/index.js'))
+  const webMod = await import(IMP(CORE_ROOT + 'tools/web.js'))
+  webMod.setRetrievalGuard(require('../companion/inferBus').singleton.guard)
   roles = roleMod.roles
   memory = memMod.memory
   Session = sessMod.Session
@@ -790,6 +793,9 @@ function langSettings () {
 }
 
 async function handleSend (_e, text, images, voice, channel = 'desktop') {
+  const bus = require('../companion/inferBus').singleton
+  bus.cancelBackground('user-talking')
+  if (bus.isGamePeriod()) return { ok: false, silent: true, error: '游戏中已暂停模型调用' }
   if (!ready) return { ok: false, error: '助手核心未就绪' }
   const turnScope = require('./turnScope').createTurnScope(cfgMod.getConfig().currentRole, workspaceDirFor, roleGeneration)
   const t = String(text || '').trim()
@@ -1878,6 +1884,8 @@ function memoryObserveUser(roleId,text,source='user:qq') {
 }
 function memoryExtract (roleId, userText, assistantText) {
   try {
+    const bus = require('../companion/inferBus').singleton
+    if (bus.isGamePeriod()) return []
     if (!ready || !memory) return []
     const id = roleId || cfgMod.getConfig().currentRole
     const added = memory.extractTurn(id, userText, assistantText)
@@ -1885,7 +1893,7 @@ function memoryExtract (roleId, userText, assistantText) {
     if (prov && typeof prov.chat === 'function') {
       memory.maybeConsolidate(id, {
         complete: async (messages) => {
-          const r = await prov.chat({ messages })
+          const r = await bus.guard(signal => prov.chat({ messages, signal, background: true }))
           return r && r.content
         }
       }).catch(() => { })
@@ -1917,6 +1925,7 @@ function memoryRemoveBySeq (roleId, seq) {
 /** IM 注入用：相关长期记忆 + 最近记忆，拼成一段可直接进 system 的文本 */
 function memoryRecallText (roleId, query, k = 5) {
   try {
+    if (require('../companion/inferBus').singleton.isGamePeriod()) return ''
     if (!ready || !memory) return ''
     const id = roleId || cfgMod.getConfig().currentRole
     const recent = memory.recent(id, 2)
@@ -1932,6 +1941,7 @@ function memoryRecallText (roleId, query, k = 5) {
 /** 0.22.0 每日衰减落盘（桌宠定时器调） */
 function memoryDecaySweep (roleId) {
   try {
+    if (require('../companion/inferBus').singleton.isGamePeriod()) return 0
     if (!memory) return 0
     const id = roleId || cfgMod.getConfig().currentRole
     return memory.decaySweep(id) || 0

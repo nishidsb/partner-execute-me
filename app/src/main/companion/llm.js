@@ -24,7 +24,7 @@ function localExtra (baseUrl) {
   return LOCAL_URL_RE.test(String(baseUrl || '')) ? { reasoning_effort: 'none' } : null
 }
 
-function wait (ms) { return new Promise((r) => setTimeout(r, ms)) }
+function wait (ms, signal) { return require('node:timers/promises').setTimeout(ms, null, { signal }) }
 
 /* 0.50.0 本地大模型自动路由（主人拍板：副手+备胎）。0.50.1 加挂机位。
  * ROUTER 由 companion/index.js 注入（localLlm.pick）：本地在线才给参数，不在线 null。
@@ -33,6 +33,13 @@ function wait (ms) { return new Promise((r) => setTimeout(r, ms)) }
  *    （吐过字再切=同一句话说两遍；主人主动中断也绝不切）；
  *  - auto：挂机活动（chatStreamAuto=自主活动/嘀咕/日记/做梦/自语台词）本地优先，
  *    本地失败回落云端——她一个人的时候不烧云端 token。 */
+// Cover direct adapter users as well as routed calls. The outer lease also spans
+// retries and fallback decisions, so cancellation cannot become a new request.
+function guarded (fn, background = true) {
+  return args => inferBus.guard(signal => fn({ ...args, signal }), { signal: args.signal, background: args.background ?? background })
+}
+const chatStreamImpl = guarded(streamRequest)
+const chatOnceImpl = guarded(onceRequest)
 let ROUTER = null
 function setRouter (r) { ROUTER = r || null }
 
@@ -46,15 +53,19 @@ async function openCompletion ({ url, headers, body, signal, label, noRetry = fa
     if (attempt > 0) {
       const delay = RETRY_DELAYS_MS[attempt - 1]
       log(`[llm] ${label}瞬态错误（${lastErr && lastErr.status || '网络'}），${Math.round(delay / 1000)}s 后重试（第 ${attempt}/${RETRY_DELAYS_MS.length} 次）`)
-      await wait(delay)
+      await wait(delay, signal)
       if (signal && signal.aborted) throw lastErr || new Error('aborted')
     }
+    signal?.throwIfAborted()
+    if (inferBus.isGamePeriod()) throw Error('game-yield')
     const requestBody = JSON.stringify(body)
     // Admission can change inside a completed tool or retry wait. Check at the
     // actual submission boundary; a gate failure is not a transport retry.
     if (typeof beforeRequest === 'function') beforeRequest()
+    signal?.throwIfAborted()
+    if (inferBus.isGamePeriod()) throw Error('game-yield')
     try {
-      const res = await fetch(url, { method: 'POST', headers, signal, body: requestBody })
+      const res = await fetch(url, { method: 'POST', headers, signal, body: requestBody, ...(noRetry && { redirect: 'error' }) })
       if (res.ok) return res
       const text = await res.text().catch(() => '')
       const err = new Error(`LLM ${res.status}: ${text.slice(0, 300)}`)
@@ -75,7 +86,7 @@ async function openCompletion ({ url, headers, body, signal, label, noRetry = fa
  * 流式对话。onDelta(text) 逐段回调；遇到工具调用时执行 tools 并自动续轮。
  * 返回 { content, toolResults }
  */
-async function chatStreamImpl ({ baseUrl, apiKey, model, messages, temperature = 0.8, tools, toolExec, signal, onDelta, maxRounds = 4, extra, requireTerminal = false, noRetry = false, beforeRequest }) {
+async function streamRequest ({ baseUrl, apiKey, model, messages, temperature = 0.8, tools, toolExec, signal, onDelta, maxRounds = 4, extra, requireTerminal = false, noRetry = false, beforeRequest }) {
   const base = String(baseUrl || '').replace(/\/+$/, '')
   const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions'
   const headers = { 'Content-Type': 'application/json' }
@@ -232,11 +243,12 @@ async function chatStream (args) {
   try {
     return await chatStreamImpl({ ...args, onDelta: wrapped })
   } catch (err) {
+    if ((args.signal && args.signal.aborted) || emitted || inferBus.isGamePeriod()) throw err
     const fb = ROUTER.fallback()
-    if (!fb || (args.signal && args.signal.aborted) || emitted) throw err
+    if (!fb) throw err
     log('[llm] 云端失败（' + String(err && err.message || err).slice(0, 90) + '）→ 本地模型顶上（' + fb.model + '）')
     // 0.53.1 备胎本地也是 GPU 大活：进槽与 TTS/ASR 互斥
-    return inferBus.run('llm', () => chatStreamImpl({ ...args, baseUrl: fb.baseUrl, apiKey: fb.apiKey, model: fb.model, extra: args.extra || localExtra(fb.baseUrl) }), { maxWaitMs: 90 * 1000 })
+    return inferBus.run('llm', signal => chatStreamImpl({ ...args, signal, baseUrl: fb.baseUrl, apiKey: fb.apiKey, model: fb.model, extra: args.extra || localExtra(fb.baseUrl) }), { maxWaitMs: 90 * 1000, signal: args.signal, background: args.background })
   }
 }
 
@@ -250,9 +262,9 @@ async function chatStreamAuto (args) {
     try {
       log('[llm] 挂机活动走本地模型（' + side.model + '）')
       // 0.53.1 GPU 大活互斥：本地生成进槽（与 TTS/ASR 不同时抢卡），排队等更高优先级清完
-      return await inferBus.run('llm', () => chatStreamImpl({ ...args, baseUrl: side.baseUrl, apiKey: side.apiKey, model: side.model, extra: args.extra || localExtra(side.baseUrl) }), { maxWaitMs: 90 * 1000 })
+      return await inferBus.run('llm', signal => chatStreamImpl({ ...args, signal, baseUrl: side.baseUrl, apiKey: side.apiKey, model: side.model, extra: args.extra || localExtra(side.baseUrl) }), { maxWaitMs: 90 * 1000, signal: args.signal, background: args.background })
     } catch (err) {
-      if (args.signal && args.signal.aborted) throw err
+      if (args.signal?.aborted || inferBus.isGamePeriod()) throw err
       log('[llm] 本地挂机活动失败（' + String(err && err.message || err).slice(0, 90) + '）→ 回落云端')
     }
   }
@@ -268,7 +280,7 @@ async function chatStreamAuto (args) {
  *
  * @returns {Promise<string>} 模型输出原文（空串表示没拿到内容，调用方应回退）
  */
-async function chatOnceImpl ({ baseUrl, apiKey, model, messages, temperature = 0, maxTokens = 220, timeoutMs = 8000, extra }) {
+async function onceRequest ({ baseUrl, apiKey, model, messages, temperature = 0, maxTokens = 220, timeoutMs = 8000, extra, signal }) {
   const base = String(baseUrl || '').replace(/\/+$/, '')
   if (!base || !model) throw new Error('判读器缺少 baseUrl/model')
   const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions'
@@ -276,6 +288,7 @@ async function chatOnceImpl ({ baseUrl, apiKey, model, messages, temperature = 0
   if (apiKey) headers.Authorization = 'Bearer ' + apiKey
 
   const ctrl = new AbortController()
+  const linked = AbortSignal.any([ctrl.signal, signal].filter(Boolean))
   const timer = setTimeout(() => { try { ctrl.abort() } catch { } }, Math.max(1000, Number(timeoutMs) || 8000))
   try {
     // 复用 openCompletion 的瞬态重试：硬超时（ctrl.abort）一旦触发 signal.aborted
@@ -287,7 +300,7 @@ async function chatOnceImpl ({ baseUrl, apiKey, model, messages, temperature = 0
       temperature,
       max_tokens: Math.max(32, Number(maxTokens) || 220),
       stream: false
-    }, signal: ctrl.signal, label: 'chatOnce ' })
+    }, signal: linked, label: 'chatOnce ' })
     const parse = (j) => {
       const c = j && j.choices && j.choices[0]
       return {
@@ -309,7 +322,7 @@ async function chatOnceImpl ({ baseUrl, apiKey, model, messages, temperature = 0
         temperature,
         max_tokens: Math.min(1600, Math.max(64, (Math.max(32, Number(maxTokens) || 220)) * 3)),
         stream: false
-      }, signal: ctrl.signal, label: 'chatOnce 预算重试 ' })
+      }, signal: linked, label: 'chatOnce 预算重试 ' })
       p = parse(await res2.json())
     }
     return p.out
@@ -325,8 +338,9 @@ async function chatOnce (args) {
   const side = ROUTER && typeof ROUTER.side === 'function' ? ROUTER.side() : null
   if (side) {
     try {
-      return await inferBus.runSide(() => chatOnceImpl({ ...args, baseUrl: side.baseUrl, apiKey: side.apiKey, model: side.model, extra: args.extra || localExtra(side.baseUrl) }))
+      return await inferBus.runSide(signal => chatOnceImpl({ ...args, signal, baseUrl: side.baseUrl, apiKey: side.apiKey, model: side.model, extra: args.extra || localExtra(side.baseUrl) }), { signal: args.signal, background: args.background })
     } catch (err) {
+      if (args.signal?.aborted || inferBus.isGamePeriod()) throw err
       log('[llm] 本地判读失败（' + String(err && err.message || err).slice(0, 90) + '）→ 回落云端')
     }
   }
@@ -334,13 +348,13 @@ async function chatOnce (args) {
 }
 
 /** 模型列表（本地端点 /v1/models），失败返回空数组 */
-async function listModels ({ baseUrl, apiKey }) {
+async function listModels ({ baseUrl, apiKey, signal }) {
   const base = String(baseUrl || '').replace(/\/+$/, '')
   const url = /\/models$/.test(base) ? base : base + '/models'
   try {
     const headers = {}
     if (apiKey) headers.Authorization = 'Bearer ' + apiKey
-    const res = await fetch(url, { headers })
+    const res = await fetch(url, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]) })
     if (!res.ok) return []
     const j = await res.json()
     return (j.data || []).map((m) => m.id).filter(Boolean)
@@ -349,4 +363,8 @@ async function listModels ({ baseUrl, apiKey }) {
   }
 }
 
-module.exports = { chatStream, chatStreamAuto, chatOnce, chatStreamImpl, chatOnceImpl, setRouter, listModels, localExtra, RETRY_DELAYS_MS }
+module.exports = {
+  chatStream: guarded(args => chatStream({ background: false, ...args }), false),
+  chatStreamAuto: guarded(chatStreamAuto), chatOnce: guarded(chatOnce),
+  chatStreamImpl, chatOnceImpl, setRouter, listModels: guarded(listModels), localExtra, RETRY_DELAYS_MS
+}

@@ -29,10 +29,10 @@ const workfile = require('./workfile')           // 0.88.0 R1：模型可见范�
 const workCommit = require('./workCommit')       // 0.88.0 R1：可验证的落盘提交协议
 
 const TICK_MS = 60 * 1000          // 60s 一查
-const FIRST_DELAY_MS = 4 * 60 * 1000  // 启动 4 分钟后第一场
+const FIRST_DELAY_MS = TICK_MS  // 静态待机立即可见，首个轻量检查在一分钟后
 const COOLDOWN_MIN = 20            // 场间隔 20~60 分钟（轻量活动，比 autonomy 密些）
 const COOLDOWN_MAX = 60
-const DAILY_MAX = 8
+const DAILY_MAX = 8                // 桌面在场的常规自语场次上限，轻量展示不随之停摆
 const SAY_MAX = 3                  // 一场最多几句自语
 const NOTE_FILE = '小屏幕手记.md'
 const NOTE_MAX_BYTES = 400 * 1024
@@ -75,12 +75,17 @@ function noteBodyOf (r) {
   return s
 }
 
-/* Character-owned prose has a strict provider contract: use only the existing
- * loopback 4B route supplied by the host. An unavailable/denied local request
- * fails this work unit; it must never fall through to chatStreamAuto/cloud. */
-async function writeWithLocal4B (llm, args) {
-  if (!llm || typeof llm.chatStreamWriting !== 'function') throw new Error('local-4b-writing-unavailable')
-  const r = await llm.chatStreamWriting({ ...args, taskKind: 'writing' })
+// A scene owns one route and (if applicable) a single cloud budget token.
+async function writeUnit (ctx, args) {
+  if (!ctx.writer) throw Error('writing-unavailable')
+  const signal = AbortSignal.any([ctx.controller.signal, args.signal].filter(Boolean))
+  signal.throwIfAborted()
+  const runtimeAdmission = args.runtimeAdmission || ctx.writingGate
+  if (!runtimeAdmission().ok) throw Error('writing-yield')
+  const r = await ctx.writer.write({ ...args, signal, runtimeAdmission, taskKind: 'writing',
+    onDelta: text => { if (!signal.aborted && ctx.writingGate().ok) args.onDelta?.(text) } })
+  signal.throwIfAborted()
+  if (!ctx.writingGate().ok) throw Error('writing-yield')
   if (r && r.reason) throw new Error('local-4b-writing-' + String(r.reason).slice(0, 48))
   if (r?.localTask && r.localTask.stopConfirmed !== true) throw new Error('local-4b-writing-stop-unconfirmed')
   if (r?.localTask?.finishReason && r.localTask.finishReason !== 'stop') throw new Error('local-4b-writing-output-incomplete')
@@ -135,8 +140,14 @@ function create (deps) {
   const now = deps.now || (() => Date.now())
   const monoNow = deps.monotonicNow || (()=>performance.now())
   const sleepImpl = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)))
-  let measuredCtx = null
-  const sleep = async ms => { const ctx=measuredCtx,start=monoNow();try{return await sleepImpl(ms)}finally{if(ctx)ctx.intervalMs+=Math.max(0,monoNow()-start)} }
+  let measuredCtx = null, preparing = null
+  async function sleep (ms) {
+    const ctx = measuredCtx, start = monoNow()
+    try {
+      if (deps.sleep || !ctx) return await sleepImpl(ms)
+      await require('node:timers/promises').setTimeout(ms, null, { signal: ctx.controller.signal })
+    } finally { if (ctx) ctx.intervalMs += Math.max(0, monoNow() - start) }
+  }
 
   const st = {
     timer: null,
@@ -149,7 +160,7 @@ function create (deps) {
   }
 
   function rollDay () {
-    const k = new Date().toISOString().slice(0, 10)
+    const k = new Date(now()).toDateString()
     if (k !== st.dayKey) { st.dayKey = k; st.today = 0 }
   }
 
@@ -197,12 +208,24 @@ function create (deps) {
     return !yieldForUser(measuredCtx)
   }
 
+  // Do not keep stage ownership while an interrupted display or audio
+  // acknowledgement is outstanding. A late acknowledgement cannot revive it.
+  async function waitNarration (ctx, result) {
+    const signal = ctx.controller.signal
+    let cancel
+    const cancelled = new Promise(resolve => { cancel = () => resolve(null) })
+    signal.addEventListener('abort', cancel, { once: true })
+    if (signal.aborted) cancel()
+    try { return await Promise.race([cancelled, result]) }
+    finally { signal.removeEventListener('abort', cancel) }
+  }
+
   /** 她自语一句：小屏幕底部回显 + sayNarration（气泡/低音量/字幕/入账）。一场限 SAY_MAX 句 */
   async function speak (text, ctx) {
     const t = String(text || '').trim()
     if (!t) return null
     if (yieldForUser(ctx)) return null
-    if (!localFree() && ctx && ctx.said >= SAY_MAX) return null
+    if (!localFree() && (ctx?.said >= SAY_MAX || (!ctx?.away && st.today >= DAILY_MAX))) return null
     if (ctx?.interrupted) return null
     /* 0.89.0 E2：旁白不许声称身体做不到的现实动作（走出房间/端茶递水/拥抱…）。
        命中就整句咽回去——不改写她的台词，也不降低裁决标准；宁可少说，不穿帮。 */
@@ -232,31 +255,40 @@ function create (deps) {
       }
     } catch { }
     let rr = null
-    try { rr = await say(t, { speech: (cfgGet().stageVoiceOn !== false), source:'stage' }) } catch { }
-    if(!rr || !(rr.displayed || rr.playbackStarted))return rr
-    ctx.said++
-    stage.line(t)
-    if (rr && rr.speech && rr.seq) {
-      try { await waitVoiceDone(rr.seq, 20000) } catch { }
-      /* 他打断了她这句（开口说话）→ 这一场不再出第二句：旧台词不许过几秒又自己冒出来 */
+    ctx.heavy = true
+    ctx.input = deps.inputSource?.snapshot()
+    try {
       try {
-        if (typeof deps.wasInterrupted === 'function' && deps.wasInterrupted(rr.seq)) {
-          ctx.said = SAY_MAX
-          ctx.interrupted = ctx.interrupted || 'user-interrupt'
-          return null
-        }
+        rr = await waitNarration(ctx, say(t, { speech: cfgGet().stageVoiceOn !== false, source: 'stage',
+          sourceCurrent: () => !ctx.controller.signal.aborted && ctx.epoch === st.epoch }))
       } catch { }
-    } else {
-      await sleep(1800) // 气泡纯展示：留点阅读时间再推进
-    }
+      if (yieldForUser(ctx)) return null
+      if (!rr || !(rr.displayed || rr.playbackStarted)) return rr
+      ctx.said++
+      stage.line(t)
+      if (rr.speech && rr.seq) {
+        // Keep the input guard through playback. A receipt may arrive after a real keypress.
+        try { await waitNarration(ctx, waitVoiceDone(rr.seq, 20000)) } catch { }
+        if (yieldForUser(ctx)) return null
+        try {
+          if (typeof deps.wasInterrupted === 'function' && deps.wasInterrupted(rr.seq)) {
+            ctx.said = SAY_MAX
+            ctx.interrupted = ctx.interrupted || 'user-interrupt'
+            return null
+          }
+        } catch { }
+        return rr
+      }
+    } finally { ctx.heavy = false }
+    await sleep(1800) // 气泡纯展示：留点阅读时间再推进
     return rr
   }
 
   /** LLM 一小句自语（chatOnce：本地优先，8s 超时——慢了就让她安静干活） */
   async function quickLine (prompt, ctx) {
-    if (yieldForUser(ctx)) return ''
+    if (yieldForUser(ctx) || (!ctx.away && !localFree() && st.today >= DAILY_MAX)) return ''
     const c = llmCfg() || {}
-    if (!llm || (!localFree() && (!c || !c.baseUrl || !c.model))) return ''
+    if (!llm || (!localFree() && (!c || !c.baseUrl || !c.model || !c.apiKey))) return ''
     try {
       // 0.54.1 真机实锤（11-10 21:20/21:35 两场 bili 只演不说话）：云端 deepseek-flash
       // 是思考模型，max_tokens 120 全烧在 reasoning_content（usage 实证 reasoning_tokens=120），
@@ -264,7 +296,10 @@ function create (deps) {
       // quickLine 静默返回 ''，台词整条跳过。修=预算提到思考模型够用（800，重试上限也够）、
       // 超时放宽到 20s（思考要几秒）；空回复显形日志（静默成功没法分诊，老教训）。
       const _tw = performance.now() // 0.94.1 F03：模型等待时长入 ctx（等待≠有效投入）
+      ctx.heavy = true
+      ctx.input = deps.inputSource?.snapshot()
       const out = await llm.chatOnce({
+        signal: ctx.controller.signal,
         baseUrl: c.baseUrl, apiKey: c.apiKey, model: c.model,
         temperature: 0.9, maxTokens: 800, timeoutMs: 20000,
         messages: [
@@ -281,19 +316,19 @@ function create (deps) {
     } catch (e) {
       log('[stage] 自语生成失败（静默跳过）: ' + String(e && e.message).slice(0, 80))
       return ''
-    }
+    } finally { ctx.heavy = false }
   }
 
   /* ---------------- 场景①刷B站（真实热门数据） ---------------- */
 
-  async function fetchBiliPopular () {
+  async function fetchBiliPopular (ctx) {
     const url = 'https://api.bilibili.com/x/web-interface/popular?ps=24'
     const res = await fetchImpl(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
         Referer: 'https://www.bilibili.com/'
       },
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.any([AbortSignal.timeout(10000), ctx.controller.signal])
     })
     const j = await res.json()
     if (!j || j.code !== 0 || !j.data || !Array.isArray(j.data.list)) throw new Error('bili popular HTTP ' + (j && j.code))
@@ -316,7 +351,9 @@ function create (deps) {
   }))
 
   async function sceneBili (ctx) {
-    const list = await fetchBiliPopular()
+    ctx.heavy = true
+    const list = await fetchBiliPopular(ctx)
+    ctx.heavy = false
     if (yieldForUser(ctx)) return ''
     log('[stage] B站热门拉到 ' + list.length + ' 条')
     const first = list.slice(0, 6)
@@ -438,7 +475,7 @@ function create (deps) {
     return ctx.material ? '读了《' + f.name + '》的开头摘录（不表示全文读完）' : '翻了翻自己的文件夹，重读了《' + f.name + '》'
   }
 
-  /* ---------------- 场景③写字（真实落盘，本地模型流式） ---------------- */
+  /* ---------------- 场景③写字（真实落盘，按场限额） ---------------- */
 
   async function readMasterNote () {
     try {
@@ -448,20 +485,34 @@ function create (deps) {
     } catch { return '' }
   }
 
-  function workScopeAllowed(ctx){
+  function ownsActivity (ctx, p) {
+    if (!p) return false
+    // A writing checkpoint can become model input. It needs positive identity
+    // in production. Older lightweight activities can lack an owner field.
+    if (deps.writer && p.kind === 'write') return p.roleId === ctx.roleId && p.workspace === ctx.dir
+    return (!p.roleId || p.roleId === ctx.roleId) && (!p.workspace || p.workspace === ctx.dir)
+  }
+  function currentRun (ctx) {
+    const p = act.current(ctx.dir)
+    return ownsActivity(ctx, p) && p.activityId === ctx.aid && p.status === 'running'
+  }
+  function workScopeAllowed(ctx, poll = false){
+    if (ctx.controller?.signal.aborted) return { ok:false, why:ctx.interrupted || 'cancelled' }
+    if (ctx.input && (ctx.away || ctx.scene === 'write' || ctx.heavy) && deps.inputSource.snapshot().humanSeq > ctx.input.humanSeq) return { ok:false, why:'human-return' }
     if(ctx.epoch!==undefined&&ctx.epoch!==st.epoch)return{ok:false,why:st.invalidationWhy||'stopped'}
     if(ctx.roleId!==String(deps.roleId?.()||'')||ctx.dir!==wsDir())return{ok:false,why:'role-switch'}
     if(ctx.material && ctx.space !== spaceDir())return{ok:false,why:'space-changed'}
     if(cfgGet().petPaused===true||cfgGet().stageOn===false)return{ok:false,why:'system-paused'}
-    if(ctx.aid){const p=act.current(ctx.dir);if(p?.activityId!==ctx.aid||p.status!=='running')return{ok:false,why:'activity-changed'}}
+    if (!poll && ctx.aid && !currentRun(ctx)) return {ok:false,why:'activity-changed'}
     if(userWantsMe())return{ok:false,why:'user-talking'}
     return{ok:true}
   }
-  function workAllowed(ctx){
-    const scope=workScopeAllowed(ctx);if(!scope.ok)return scope
+  function workAllowed(ctx, poll = false){
+    const scope=workScopeAllowed(ctx, poll);if(!scope.ok)return scope
     try{
+      const gates=spark.readGates?.()||{}
+      if(gates.gameOn || gates.sleepQuiet || gates.busy)return{ok:false,why:gates.gameOn?'game':gates.busy?'user-talking':'user-sleep'}
       if(deps.workGate)return deps.workGate({running:ctx.localTaskPhase===true})||{ok:false,why:'presence-unknown'}
-      const gates=spark.readGates?.()||{};if(Object.values(gates).some(Boolean))return{ok:false,why:'work-gated'}
       return{ok:true}
     }catch{return{ok:false,why:'presence-unknown'}}
   }
@@ -520,22 +571,16 @@ function create (deps) {
     return ''
   }
   async function phaseModel(ctx, messages, options = {}) {
-    const ctrl = new AbortController()
-    const check = () => {
-      const g = workAllowed(ctx)
-      if (!g.ok) { ctx.interrupted = g.why; ctrl.abort() }
-      return g
-    }
-    if (!check().ok) return ''
-    const timer = setInterval(check, 250), start = monoNow()
+    if (yieldForUser(ctx)) return ''
+    const start = monoNow()
     try {
-      const result = await writeWithLocal4B(llm, { maxTokens: 2048, ...options, messages, signal: ctrl.signal })
-      if (!check().ok) return ''
+      const result = await writeUnit(ctx, { maxTokens: 2048, ...options, messages })
+      if (yieldForUser(ctx)) return ''
       return noteBodyOf(result)
     } catch (e) {
       if (!ctx.interrupted) { ctx.failed = 'local-writing-paused'; ctx.failNote = String(e.message).slice(0, 100) }
       return ''
-    } finally { clearInterval(timer); ctx.waitMs += Math.max(0, monoNow() - start) }
+    } finally { ctx.waitMs += Math.max(0, monoNow() - start) }
   }
   function recordPhase(ctx, p, phase, extra = {}) {
     const nextAt = now() + phaseDelay(p, phase)
@@ -556,13 +601,40 @@ function create (deps) {
   }
   async function reviewClaims(ctx,p,unit,grounding,revision=p.workPlan.claimRevision??0){
     const context=claimContext(ctx,p,unit,grounding,revision),results=[]
-    for(const window of writingClaimReview.windows(context,{maxChars:1000})){
+    const progress = p.workPlan.claimProgress
+    const saved = progress?.receipts || []
+    const windows = writingClaimReview.windows(context,{maxChars:1000}).flatMap(window => {
+      if ((!ctx.writer?.cloud && !progress) || window.unitIds.length <= 10) return [window]
+      const parts = []
+      for (let i = 0; i < window.unitIds.length; i += 10) parts.push(writingClaimReview.windowOf(context,window.unitIds.slice(i,i+10)))
+      return parts
+    })
+    if (progress && (progress.revision !== revision || progress.artifact !== p.artifactRef?.sha256 ||
+        !Array.isArray(saved) || saved.length > windows.length)) { ctx.failed='review-checkpoint-invalid';return null }
+    for(const [index,window] of windows.entries()){
+      if (index < saved.length) {
+        const prior = writingClaimReview.validateReceipt(saved[index],window)
+        if (!prior.formatValid || !prior.coverageKnown) { ctx.failed='review-checkpoint-invalid';return null }
+        results.push(prior)
+        continue
+      }
+      if (ctx.writer?.remaining?.() === 0) {
+        ctx.incomplete = true
+        ctx.pausedNote = '这几段的来源已核对，下一场从余下的段落继续'
+        return null
+      }
       const text=await phaseModel(ctx,writingClaimReview.renderObjectPrompt(window),{temperature:0.1,jsonMode:true,
         jsonSchema:writingClaimReview.objectPartsWireSchema(window)})
       if(!text)return null
       const parsed=writingClaimReview.parseReview(text,window)
       if(!parsed.formatValid||!parsed.coverageKnown){ctx.failed=parsed.reason||'review-format-invalid';return null}
       results.push(parsed)
+      if (ctx.writer?.cloud && index + 1 < windows.length) {
+        if (yieldForUser(ctx)) return null
+        const checkpoint = actRaw.checkpointReview(ctx.aid, {dir:ctx.dir, now:now(), revision,
+          receipts:results.map(r=>r.receipt), correction:revision > (p.workPlan.claimRevision??0) && !p.workPlan.pendingPhase ? unit : null})
+        if (!checkpoint) { ctx.failed='review-checkpoint-save-failed';return null }
+      }
     }
     const reviewed=writingClaimReview.aggregate(context,results)
     if(!reviewed.formatValid||!reviewed.coverageKnown){ctx.failed=reviewed.reason||'review-coverage-invalid';return null}
@@ -601,6 +673,20 @@ function create (deps) {
     return recordPhase(ctx,projected,'revise',{changed:true,reason:pending.reason,chunks:pending.chunks,modelWaitMs:pending.modelWaitMs,activeMs:pending.activeMs,
       sourceReviewVersion:1,claimReview:pending.claimReview,claimRevision:pending.claimRevision})
   }
+  function correctionReady (p) {
+    const plan = p.workPlan, progress = plan.claimProgress, attempt = plan.correctionAttempt
+    return attempt?.status === 'started' && typeof progress?.correction === 'string' && !!progress.correction &&
+      progress.correctionSha256 === shaOf(progress.correction) && progress.revision === (plan.claimRevision ?? 0) + 1 &&
+      progress.artifact === p.artifactRef?.sha256 && attempt.beforeSha256 === progress.artifact && attempt.claimRevision === progress.revision
+  }
+  function blockedDraft (p) {
+    const plan = p?.workPlan
+    if (!plan || p.goal?.type === 'project') return false
+    if (plan.reviewCandidate || plan.legacySourceReviewBlocked || plan.pendingPhase?.status === 'needs-review') return true
+    if (plan.pendingPhase) return false
+    if (plan.phases?.length === 2 && plan.correctionAttempt && !correctionReady(p)) return true
+    return ['review-checkpoint-invalid','source-review-required','source-review-unresolved','grounding-snapshot-invalid'].includes(p.pauseWhy)
+  }
   async function reviewNote(ctx, p) {
     if(!actRaw.claimReviewContract?.(p)?.valid){ctx.failed='source-review-required';return ''}
     if(p.workPlan.reviewCandidate||p.workPlan.legacySourceReviewBlocked){ctx.failed='source-review-unresolved';return ''}
@@ -617,7 +703,7 @@ function create (deps) {
         const revision=(p.workPlan.claimRevision??0)+1
         let reviewed=null
         if(checkNote(ctx,candidate,grounding))reviewed=await reviewClaims(ctx,p,candidate,grounding,revision)
-        if(ctx.interrupted)return ''
+        if(ctx.interrupted || ctx.incomplete)return ''
         const attached=actRaw.attachPendingClaimReview?.(ctx.aid,{dir:ctx.dir,sourceReviewVersion:1,claimReview:reviewed?.receipt||null,
           claimRevision:revision,reviewFailure:ctx.failed||reviewed?.reason||'source-review-unresolved',now:now()})
         if(!attached){ctx.failed='phase-save-failed';return ''}
@@ -636,7 +722,9 @@ function create (deps) {
     // Pending/reviewCandidate recovery above has priority. A reserved corrective
     // generation without either durable candidate cannot be repeated after a
     // malformed answer, cancellation, provider failure or process crash.
-    if(phase==='revise'&&p.workPlan.correctionAttempt){ctx.failed='correction-attempt-unresolved';return ''}
+    const progress = p.workPlan.claimProgress
+    const correction = progress?.correction
+    if (phase==='revise' && p.workPlan.correctionAttempt && !correctionReady(p)) {ctx.failed='correction-attempt-unresolved';return ''}
     // Legacy reread verdicts have no source coverage. Review unchanged bytes
     // once and persist that result without inventing a new artifact or phase.
     if(phases.length>=2&&p.workPlan.sourceReviewVersion!==1){
@@ -671,7 +759,8 @@ function create (deps) {
     if (phase === 'revise') {
       const review = phases.find(x => x.phase === 'reread')
       let nextUnit = unit, reason = review.reason
-      if (!review.noIssues) {
+      if (!review.noIssues && correction) nextUnit = correction
+      else if (!review.noIssues) {
         const reserved=actRaw.noteCorrectionAttempt?.(ctx.aid,{dir:ctx.dir,status:'started',now:now()})
         if(!reserved){ctx.failed='correction-attempt-save-failed';return ''}
         const plan = workfile.planOf({body:unit,stage:'revise',found:'「'+review.finding+'」'})
@@ -704,6 +793,7 @@ function create (deps) {
       if (!scoped.ok) { ctx.failed = scoped.why; return '' }
       if(!review.noIssues){
         const revision=(p.workPlan.claimRevision??0)+1,reviewed=await reviewClaims(ctx,p,nextUnit,grounding,revision)
+        if(ctx.incomplete || ctx.interrupted)return ''
         if(!reviewed||!reviewed.ok){preserveReviewCandidate(ctx,p,{body,nextUnit,reviewed,revision,reason:ctx.failed||reviewed?.reason});return ''}
         if(readWorkFile(p.artifactRef.path)!==body){ctx.failed='artifact-conflict';return ''}
         const prepared=actRaw.stageRevision(ctx.aid,{dir:ctx.dir,next:scoped.next,chunks:scoped.chunks,reason,now:now(),modelWaitMs:ctx.waitMs,activeMs:Math.max(0,monoNow()-ctx.phaseStartMono-ctx.waitMs-ctx.intervalMs),
@@ -773,34 +863,20 @@ function create (deps) {
       (taste.length?'\n【自己最近牵挂的事，只表示喜好与想法】'+taste.slice(0,3).join('、'):'')+
       (resumeFrom?'\n【已保存的写作检查点，不是经历来源】'+String(resumeFrom.progress?.text||resumeFrom.nextStep||'').slice(0,120):'')+
       '\n素材没有其他经历时，可以写对这个想法的犹豫、自己的选择或接下来想做的事。过去写过多少字、完成几篇或花了多久，只能引用原始材料里的已核实记录。不用解释自己由代码构成。直接写简体中文正文。'
-    if (!llm || typeof llm.chatStreamWriting !== 'function') {
+    if (!ctx.writer) {
       ctx.failed='local-4b-writing-unavailable'
-      ctx.failNote='本地4B写作通道不可用；不回退云端'
+      ctx.failNote='本场没有可用的写作通道'
       return ''
     }
     let full = ''
     let partial = ''   // 0.87.0 E06：让位时如实记「写到哪」——这段没落盘，但检查点是可信的
-    /* 0.84.0 阶段 4：写作中途他开口 → 立刻停下（不再写完一整段才让位）。
-       流式生成给一个可中断信号，每 500ms 看他一眼；停下时这一场记 paused，
-       已经写出去的字留在屏幕上，但**不落盘**（半句话不该变成她写过的东西——
-       下次接着写时提示词里带的是上一次的完整段落）。 */
-    const ctrl = new AbortController()
-    let abortedByUser = false
+    // The session owns the single input subscription and cancellation timer.
     const requestStart=monoNow()
-    const watchUser = setInterval(() => {
-      const gate=workAllowed(ctx)
-      if (!gate.ok) {
-        abortedByUser = true
-        ctx.interrupted=gate.why
-        try { ctrl.abort() } catch { }
-      }
-    }, 500)
     try {
-      const r = await writeWithLocal4B(llm, {
+      const r = await writeUnit(ctx, {
         maxTokens:Math.max(1024,Math.min(4096,Math.ceil(remaining*2))),
         temperature: 0.9,
         grounding,
-        signal: ctrl.signal,
         messages: [
           { role:'system',content:'你是莱莎，用第一人称写自己的个人手记。作者经历只来自冻结来源包内作者证据的对应领域；引用材料仅证明说过的话或原文，故事、旧手记和别人的经历不能变成你的亲历。你可以表达感受、想法与选择。没有材料支持的具体经历、身体动作和环境细节不要编造。全文简体中文，自然具体，直接输出正文。' },
           { role: 'user', content: prompt }
@@ -814,7 +890,7 @@ function create (deps) {
          全项目只有这一处没取 .content（其余调用点都取了），所以只有手记是坏的。 */
       full = noteBodyOf(r)
     } catch (e) {
-      if (abortedByUser) {
+      if (ctx.controller.signal.aborted) {
         log('[stage] 你开口了，写作先停在这里（这一段不落盘，下次接着写）')
         ctx.interrupted = ctx.interrupted || 'user-talking'
         /* E06：让位的检查点写进投影——「写到一半、这段没落盘」是真话，
@@ -824,10 +900,9 @@ function create (deps) {
       }
       log('[stage] 写作流失败: ' + String(e && e.message).slice(0, 90))
       ctx.failed = 'local-writing-paused'
-      ctx.failNote = '本地写作未完成，保留上次已保存进度'
+      ctx.failNote = '写作未完成，保留上次已保存进度'
       return ''
     } finally {
-      clearInterval(watchUser)
       ctx.waitMs+=Math.max(0,monoNow()-requestStart)
     }
     const gateAfter=workAllowed(ctx)
@@ -969,10 +1044,9 @@ function create (deps) {
           if(oldSources.size===newSources.size&&Array.from(oldSources).every(key=>newSources.has(key))){ctx.failed=existing.reason;ctx.failNote=existing.detail||existing.reason;return ''}
           stage.scene({kind:'write',title:subject.stageTitleOf(subject.snapshot({project:proj,now:now()}))||'核对项目材料'})
           stage.thinking('旧材料有变化，先决定要不要按当前内容重新选。')
-          if(!llm||typeof llm.chatStreamWriting!=='function'){ctx.failed='local-4b-writing-unavailable';ctx.failNote='同题重新选材需本地4B；不回退云端';return ''}
+          if(!ctx.writer){ctx.failed='local-4b-writing-unavailable';ctx.failNote='本场没有可用的选材通道';return ''}
           ctx.localTaskPhase=true
-          const ctrl=new AbortController(),requestStart=monoNow();let aborted=false,partial=''
-          const watch=setInterval(()=>{const gate=workAllowed(ctx);if(!gate.ok){aborted=true;ctx.interrupted=gate.why;try{ctrl.abort()}catch{}}},500)
+          const requestStart=monoNow()
           let result
           const oldRel=rel,oldDigest=proj.materialSnapshot.inputSha256,previousOutput={path:rel,exists:false}
           try{
@@ -983,20 +1057,19 @@ function create (deps) {
               if(ref.bytes!==bytes.length||ref.sha256!==shaOf(bytes)){ctx.failed='project-material-artifact-conflict';return ''}
               previousOutput.exists=true;previousOutput.bytes=bytes.length;previousOutput.sha256=ref.sha256;previousOutput.mtime=ref.mtime
             }catch(e){if(!require('./workCommit').isMissing(e)){ctx.failed='project-material-artifact-read-failed';ctx.failNote=String(e?.message||e).slice(0,100);return ''}}
-            const response=await writeWithLocal4B(llm,{
-              jsonMode:true,maxTokens:2048,temperature:0.2,signal:ctrl.signal,
+            const response=await writeUnit(ctx,{
+              jsonMode:true,maxTokens:2048,temperature:0.2,
               runtimeAdmission:()=>{const gate=workScopeAllowed(ctx);if(!gate.ok)return gate;const current=materials.validate(fresh.snapshot,materialScope());return current.ok?{ok:true}:{ok:false,why:current.reason}},
               messages:[
                 {role:'system',content:projectWrite.systemPromptOf(proj,stepKey)+'\n只完成同题材料重新选择或明确暂缓，不生成项目正文。不能改变项目标题、题目、角色或工作区。'},
                 {role:'user',content:decisions.reselectionPrompt(proj,proj.materialSnapshot,fresh.snapshot,stepKey)}
-              ],
-              onDelta:t=>{if(t)partial+=t}
+              ]
             })
             result=noteBodyOf(response)
           }catch(e){
-            if(aborted){ctx.interrupted=ctx.interrupted||'user-talking';ctx.pausedNote='同题重新选材被打断，旧材料绑定和产物仍保留';return ''}
+            if(ctx.controller.signal.aborted){ctx.interrupted=ctx.interrupted||'user-talking';ctx.pausedNote='同题重新选材被打断，旧材料绑定和产物仍保留';return ''}
             ctx.failed='project-reselection-failed';ctx.failNote=String(e?.message||e).slice(0,120);return ''
-          }finally{clearInterval(watch);ctx.waitMs+=Math.max(0,monoNow()-requestStart)}
+          }finally{ctx.waitMs+=Math.max(0,monoNow()-requestStart)}
           if(!materials.validate(fresh.snapshot,materialScope()).ok){ctx.failed='project-materials-stale';ctx.failNote='重新选择返回后当前材料发生变化';return ''}
           const selected=decisions.validateReselection(result,proj,proj.materialSnapshot,fresh.snapshot,stepKey)
           if(!selected.ok){ctx.failed=selected.reason;ctx.failNote=selected.reason;return ''}
@@ -1055,9 +1128,9 @@ function create (deps) {
       if (!(await snooze(3000))) { ctx.interrupted = ctx.interrupted || 'user-talking'; ctx.pausedNote = ctx.pausedNote || '这一场做到一半被叫停（没有落盘的新东西，下一次重新开）'; return '' }
     }
 
-    if (!llm || typeof llm.chatStreamWriting !== 'function') {
+    if (!ctx.writer) {
       ctx.failed='local-4b-writing-unavailable'
-      ctx.failNote='本地4B写作通道不可用；不回退云端'
+      ctx.failNote='本场没有可用的写作通道'
       return ''
     }
     const prevBody = plan.visible
@@ -1086,26 +1159,17 @@ function create (deps) {
     }
     stage.thinking(projectWrite.labelOf(proj, stepKey) + '…')
 
-    // The local task still performs its own cold-start gate. From here the
-    // caller's watcher and result adoption use the established running gate.
     ctx.localTaskPhase = true
-    const ctrl = new AbortController()
-    let abortedByUser = false
     const requestStart=monoNow()
-    const watchUser = setInterval(() => {
-      const g=workAllowed(ctx)
-      if (!g.ok) { abortedByUser = true;ctx.interrupted=g.why; try { ctrl.abort() } catch { } }
-    }, 500)
     let text = ''
     let part = ''
     try {
       if (!materialsCurrent()) return ''
-      const r = await writeWithLocal4B(llm, {
+      const r = await writeUnit(ctx, {
         runtimeAdmission: () => { const gate = workScopeAllowed(ctx); return !gate.ok ? gate : materialsCurrent() ? {ok:true} : {ok:false,why:ctx.failed} },
         jsonMode: structured,
         maxTokens:structured ? 4096 : Math.max(1024,Math.min(4096,Math.ceil(Math.max(600,plan.visible.length)*1.5))),
         temperature: stepKey === 'reread' ? 0.6 : 0.9,
-        signal: ctrl.signal,
         messages: [
           { role: 'system', content: projectWrite.systemPromptOf(proj, stepKey) + (materials.requires(proj.type) ? '\n' + materials.POLICY : '') },
           { role: 'user', content: prompt }
@@ -1114,7 +1178,7 @@ function create (deps) {
       })
       text = noteBodyOf(r)
     } catch (e) {
-      if (abortedByUser) {
+      if (ctx.controller.signal.aborted) {
         log('[stage] 你开口了，这场项目写作先停在这里（不落盘，下次接着来）')
         ctx.interrupted = ctx.interrupted || 'user-talking'
         ctx.pausedNote = '《' + String(proj.title || '').slice(0, 20) + '》写到「' + projectWrite.labelOf(proj, stepKey) + '」这一步被你叫停（已起 ' + part.length + ' 字，这段没落盘）'
@@ -1124,7 +1188,7 @@ function create (deps) {
       ctx.failed = 'gen-failed'
       ctx.failNote = String(e && e.message).slice(0, 120)
       return ''
-    } finally { clearInterval(watchUser);ctx.waitMs+=Math.max(0,monoNow()-requestStart) }
+    } finally { ctx.waitMs+=Math.max(0,monoNow()-requestStart) }
     if (!materialsCurrent()) return ''
     if (!text) {
       /* 模型这一场什么都没给：不是「没素材」，是这一轮没做成。
@@ -1398,7 +1462,7 @@ function create (deps) {
     } catch { return 'other' }
   }
 
-  function pickPlan (isNight, history, dir) {
+  function pickPlan (isNight, history, dir, writeAvailable, deferred) {
     let cur = null
     let hist = Array.isArray(history) ? history : []
     try { cur = act.current(dir) } catch { }
@@ -1422,7 +1486,8 @@ function create (deps) {
       now: now(),
       isNight: !!isNight,
       gaming,
-      current: cur,
+      current: deferred || cur,
+      writeAvailable,
       history: hist,
       lastKinds: st.lastKinds,
       /* 0.87.0 A1：有具体事项时，「恢复」要恢复的是**这件事**；
@@ -1472,7 +1537,8 @@ function create (deps) {
 
   async function runSession () {
     if(st.running)return
-    const isNight = night() && !(deps.awake && deps.awake())
+    const away = !!deps.isAway?.()
+    const isNight = !away && night() && !(deps.awake && deps.awake())
     /* 0.86.0（第二轮 C3）：这一场的身份在开始时**固定一次**——
        活动投影目录、她的小空间、角色工作区、角色 id。
        之后所有读写/日志/收尾都用这份；切了角色，在途结果仍写回原角色那边
@@ -1483,10 +1549,24 @@ function create (deps) {
       ws: (() => { try { return wsDir() } catch { return '' } })(),
       roleId: (() => { try { return String((deps.roleId && deps.roleId()) || '') } catch { return '' } })()
     }
+    const initialGate=workAllowed({...sess,epoch:st.epoch})
+    // Persisted completion is bookkeeping only. A missing presence reading
+    // cannot change its age or justify a new activity. Hard gates still win.
+    if (!initialGate.ok && initialGate.why !== 'presence-unknown') {
+      st.lastWorkGate = initialGate
+      try { spark.release('stage') } catch {}
+      return
+    }
+    const pendingWork = act.current(sess.dir)
+    if (pendingWork && !ownsActivity(sess, pendingWork)) {
+      st.lastWorkGate = { ok: false, why: 'activity-owner-changed' }
+      try { spark.release('stage') } catch {}
+      return
+    }
     // A process can exit after projects.json commits close but before activity
     // records it. Recover only that same goal/revision, at its original time.
     try{
-      const p=act.current(sess.dir)
+      const p=pendingWork
       if(p&&p.status!=='done'&&p.status!=='abandoned'&&p.goal?.type==='project'&&p.roleId===sess.roleId&&p.workspace===sess.dir){
         const authority=require('./projects'),done=authority.load(sess.dir).done.find(d=>d.id===p.goal.projectId),e=authority.completionEvidence(done)
         if(e&&authority.validCompletion(p,e)){
@@ -1498,12 +1578,26 @@ function create (deps) {
         }
       }
     }catch(e){log('[stage] 完成记录恢复失败：'+String(e.message).slice(0,100))}
-    const initialGate=workAllowed({...sess,epoch:st.epoch})
-    if(!initialGate.ok){st.lastWorkGate=initialGate;try{spark.release('stage')}catch{};return}
-    const pendingWork=act.current(sess.dir)
-    if(pendingWork?.workPlan?.version===2&&['paused','running'].includes(pendingWork.status)&&!actRaw.readyPhase(pendingWork,now())){
+    if (!initialGate.ok) {
+      st.lastWorkGate = initialGate
+      try { spark.release('stage') } catch {}
+      return
+    }
+    if (pendingWork?.kind === 'cook' && pendingWork.workPlan?.version === 2 && ['paused','running'].includes(pendingWork.status) && !actRaw.readyPhase(pendingWork,now())) {
       st.nextAt=pendingWork.workPlan.nextAt
       try{spark.release('stage')}catch{}
+      return
+    }
+    let selected = null
+    try { selected = deps.writer?.route() } catch {}
+    const deferred = actRaw.deferredWrite?.(sess.dir, sess.roleId)
+    const pendingWrite = deferred || (pendingWork?.kind === 'write' && ['paused', 'running'].includes(pendingWork.status) ? pendingWork : null)
+    const ready = pendingWrite?.workPlan?.version !== 2 || actRaw.readyPhase(pendingWrite, now())
+    const writeAvailable = ready && (deps.writer ? !!selected && !blockedDraft(pendingWrite) : typeof llm?.chatStreamWriting === 'function')
+    const resumable = writeAvailable && deferred && activityPick.resumeCandidate(deferred, now())
+    if (!ready && !deps.writer) {
+      st.nextAt = pendingWrite.workPlan.nextAt
+      try { spark.release('stage') } catch {}
       return
     }
     /* 先清账：停太久没再碰的活动明确放弃（记理由），别让她被旧任务永久锁住。
@@ -1514,7 +1608,7 @@ function create (deps) {
     try {
       const leftover = act.current(sess.dir)
       const v = activityPick.shouldAbandon(leftover, { now: now(), history: hist })
-      if (v.abandon) {
+      if (v.abandon && ownsActivity(sess, leftover)) {
         act.finish(leftover.activityId, { dir: sess.dir, status: 'abandoned', why: v.why, text: v.note })
         log('[stage] 放弃搁置的活动：' + activityPick.kindLabel(leftover.kind) + '（' + v.note + '）')
       }
@@ -1522,7 +1616,8 @@ function create (deps) {
     // deps.pickScene 只给测试用（强制某个场景，避免靠 Math.random 碰运气）
     const plan = deps.pickScene
       ? { kind: String(deps.pickScene(isNight)), tier: 0, why: 'injected', resumeFrom: null, label: '' }
-      : pickPlan(isNight, hist, sess.dir)
+      : pickPlan(isNight, hist, sess.dir, writeAvailable, resumable)
+    if (plan.kind === 'write' && !writeAvailable && deps.writer) Object.assign(plan, {kind:'daze', why:'write-unavailable', resumeFrom:null})
     const scene = plan.kind
     st.lastPlan = { kind: plan.kind, tier: plan.tier, why: plan.why, label: plan.label || '' }
     if (plan.wait) {
@@ -1531,7 +1626,9 @@ function create (deps) {
       return
     }
     const ctx = {
-      epoch:st.epoch,
+      epoch:st.epoch, controller: new AbortController(), input: deps.inputSource?.snapshot(), away,
+      writer: scene === 'write' && deps.writer ? deps.writer.open(selected)
+        : llm?.chatStreamWriting && { write: args => llm.chatStreamWriting(args) },
       said: 0, scene, aid: '', interrupted: '', failed: '', failNote: '',
       progressed: false, /* 0.94.0 T 线一：本场产物是否真实变化（wrote/fileChanged/有记录的重读发现） */
       waitMs: 0, /* 0.94.1 F03：模型/网络/IO 等待累计——等待不是有效投入 */
@@ -1539,10 +1636,20 @@ function create (deps) {
       dir: sess.dir, space: sess.space, ws: sess.ws, roleId: sess.roleId,
       material: plan.material || null
     }
+    ctx.writingGate = () => workScopeAllowed(ctx)
     const t0Mono = performance.now() // Legacy rest scenes retain their duration accounting.
     const workStartMono=monoNow()
     measuredCtx=ctx
     st.running = true
+    const check = () => {
+      if (ctx.controller.signal.aborted) return
+      const gate = workAllowed(ctx, true)
+      if (!gate.ok) interrupt(ctx, gate.why)
+    }
+    const offInput = deps.inputSource?.on?.('snapshot', sample => {
+      if ((ctx.away || ctx.scene === 'write' || ctx.heavy) && sample.humanSeq > ctx.input?.humanSeq) interrupt(ctx, 'human-return')
+    })
+    const monitor = setInterval(check, 250)
     const myEpoch = st.epoch || 0   // 0.86.0 C3：这一场属于哪一代（stop() 之后旧的别再改全局）
     rollDay() // 跨天清零（清零要在计数前——finally 里清会把刚记的账抹掉）
     st.lastKinds = (Array.isArray(st.lastKinds) ? st.lastKinds : []).concat(scene).slice(-6)
@@ -1561,11 +1668,15 @@ function create (deps) {
     const ap0 = scene === 'write' ? activeProject() : null
     if(resumeFrom&&((resumeFrom.goal?.type==='project') !== !!ap0 || (ap0&&resumeFrom.goal?.projectId!==ap0.id)))resumeFrom=null
     try {
-      const currentResume=resumeFrom&&act.current(ctx.dir)
-      if(currentResume&&currentResume.activityId===resumeFrom.activityId&&['paused','running'].includes(currentResume.status)){
+      if (resumeFrom && !ownsActivity(ctx, resumeFrom)) throw Error('activity-owner-changed')
+      if (resumeFrom && resumeFrom.activityId === deferred?.activityId && !actRaw.deferredWrite(ctx.dir, ctx.roleId, true, now())) throw Error('deferred-write-stale')
+      const currentResume = act.current(ctx.dir)
+      if (currentResume && !ownsActivity(ctx, currentResume)) throw Error('activity-owner-changed')
+      if(resumeFrom&&currentResume&&currentResume.activityId===resumeFrom.activityId&&['paused','running'].includes(currentResume.status)){
         actRaw.prepareWork?.(currentResume.activityId,{dir:ctx.dir,now:now(),rand})
         const resumed=currentResume.status==='running'?currentResume:actRaw.resume(currentResume.activityId,{dir:ctx.dir,now:now()});if(resumed?.status==='running')ctx.aid=currentResume.activityId
       }else ctx.aid = act.begin({
+        deferWrite: scene !== 'write' && !!pendingWrite,
         targetChars:ap0?.targetChars ?? deps.writeTargetChars, now:now(),supervised:['write','cook'].includes(scene),rand,
         goal:plan.goal || (ap0?{type:'project',projectId:ap0.id}:{type:scene==='write'?'work-unit':scene==='cook'?'simulation':'activity'}),
         kind: scene,
@@ -1587,6 +1698,8 @@ function create (deps) {
       (plan.label ? '｜' + plan.label + '（tier' + plan.tier + '/' + plan.why + '）' : ''))
     try {
       if(!ctx.aid){ctx.failed='activity-save-failed';return}
+      check()
+      ctx.controller.signal.throwIfAborted()
       try { stage.start() } catch { }
       let summary = ''
       if (scene === 'bili') summary = await sceneBili(ctx)
@@ -1600,6 +1713,7 @@ function create (deps) {
       else summary = await sceneDaze(ctx)
       const finalGate=workAllowed(ctx)
       if(!finalGate.ok)ctx.interrupted=finalGate.why
+      if (!currentRun(ctx)) { ctx.interrupted = 'activity-changed'; return }
       if (ctx.material && !ctx.interrupted && !ctx.failed) checkedMaterial(ctx)
       if (summary && !ctx.failed && !ctx.interrupted && !ctx.incomplete && (st.epoch || 0) === myEpoch) {
         const finished=act.finish(ctx.aid,{dir:ctx.dir,status:'done',text:summary,waitMs:ctx.waitMs,completionEvidence:ctx.completionEvidence})
@@ -1639,12 +1753,16 @@ function create (deps) {
       }
     } catch (e) {
       log('[stage] 场景异常: ' + String(e && e.message).slice(0, 120))
-      try { act.finish(ctx.aid, { dir: ctx.dir, status: 'paused', why: 'interrupted' }) } catch { }
+      ctx.interrupted = ctx.interrupted || 'interrupted'
+      try { if (currentRun(ctx)) act.finish(ctx.aid, { dir: ctx.dir, status: 'paused', why: ctx.interrupted }) } catch { }
     } finally {
+      clearInterval(monitor)
+      offInput?.()
+      try { ctx.writer?.finish?.(!!(ctx.failed || ctx.interrupted)) } catch { log('[stage] 预算收尾失败，保留已预扣场次') }
       measuredCtx=null
       st.running = false
       try { stage.done() } catch { }
-      stage.thinking('')
+      try { stage.thinking('') } catch {}
       try { spark.release('stage') } catch { }
       /* 0.86.0 C3：被 stop() 过的那一代只收尾自己的产物，不动这一代的活动计数与排期 */
       if ((st.epoch || 0) === myEpoch) {
@@ -1681,7 +1799,7 @@ function create (deps) {
   }
 
   function tick () {
-    if (st.running) return
+    if (st.running || preparing) return
     if (cfgGet().stageOn === false || cfgGet().petPaused === true) return
     // 0.53.0 统一闸：晚安静默/主人忙碌/全屏游戏在 sparkBus 一处裁决；autonomy 占用时让位
     const g = spark.claim('stage', 'normal', { intent: 'stage-scene', ttlMs: 12 * 60 * 1000 })
@@ -1690,15 +1808,31 @@ function create (deps) {
       return
     }
     rollDay()
-    if (!localFree() && st.today >= DAILY_MAX) { spark.release('stage'); return }
     if (now() < st.nextAt) { spark.release('stage'); return }
-    runSession().catch((e) => { log('[stage] tick 异常: ' + (e && e.message)); st.running = false; try { spark.release('stage') } catch { } })
+    const prepare = async () => {
+      const ctrl = preparing = new AbortController()
+      const first = deps.inputSource?.snapshot()
+      const off = deps.inputSource?.on?.('snapshot', s => {
+        if (s.humanSeq > first?.humanSeq) ctrl.abort()
+      })
+      try {
+        await deps.refreshLocal(ctrl.signal)
+      } catch { /* offline local endpoint still permits lightweight work */ }
+      finally { off?.(); preparing = null }
+      if (ctrl.signal.aborted || deps.inputSource?.snapshot().humanSeq > first?.humanSeq) {
+        spark.release('stage')
+        return
+      }
+      return runSession()
+    }
+    const job = deps.refreshLocal ? prepare() : runSession()
+    job.catch((e) => { log('[stage] tick 异常: ' + (e && e.message)); st.running = false; try { spark.release('stage') } catch { } })
   }
 
   function start () {
     if (st.timer) return
     st.timer = setInterval(tick, TICK_MS)
-    log('[stage] 调度启动（' + COOLDOWN_MIN + '~' + COOLDOWN_MAX + ' 分钟一场，每天最多 ' + DAILY_MAX + ' 场；夜间只打盹）')
+    log('[stage] 调度启动（' + COOLDOWN_MIN + '~' + COOLDOWN_MAX + ' 分钟一场，桌面常规自语限前 ' + DAILY_MAX + ' 场）')
   }
 
   /* 0.84.0 阶段 4「聊天结束后活动能合理恢复」：
@@ -1716,18 +1850,20 @@ function create (deps) {
     } catch { return false }
   }
 
+  function interrupt (ctx, why) {
+    if (!ctx || ctx.controller.signal.aborted) return
+    ctx.interrupted = why
+    ctx.controller.abort(Error(why))
+  }
   function stop () {
     if (st.timer) { clearInterval(st.timer); st.timer = null }
-    st.running = false
-    /* 0.86.0（第二轮 C3）：在途那一场不强行掐断（模型还在流、字还在出），
-       但把它标记成「上一代」——收尾时不再改全局计数与下次时间。
-       产物、投影、日志仍写它开始时固定的那份工作区（隔离收尾，不串到新角色）。 */
-    st.epoch = (st.epoch || 0) + 1
-    st.invalidationWhy = 'stopped'
-    log('[stage] 已停止（在途那一场按原工作区收尾，不影响之后的场次）')
+    invalidate('stopped')
   }
-
-  function invalidate (why = 'role-switch') { st.epoch++; st.invalidationWhy = why; st.nextAt = now() }
+  function invalidate (why = 'role-switch') {
+    st.epoch++; st.invalidationWhy = why; st.nextAt = now()
+    preparing?.abort()
+    interrupt(measuredCtx, why)
+  }
 
   function status () {
     return {

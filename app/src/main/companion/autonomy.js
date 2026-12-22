@@ -96,7 +96,7 @@ const projectsParseClose = require('./projects').parseClose // 0.46.64 项目收
 const SIMPLIFIED_ONLY_RE = /[结说们为发还让记该对东业书机电视频语读练钱关听吗问办个时进运连过]/
 const KANA_RUBY_RE = /[一-龠々]（[ぁ-んァ-ン]{1,4}）/
 function garbledJa (t) { return SIMPLIFIED_ONLY_RE.test(t) || KANA_RUBY_RE.test(t) }
-async function detangleCloseLine (text, cfg, log) {
+async function detangleCloseLine (text, cfg, log, signal) {
   const t = String(text || '').trim()
   if (!t) return t
   const lang = (cfg && cfg.replyLang) || 'zh'
@@ -113,7 +113,7 @@ async function detangleCloseLine (text, cfg, log) {
         { role: 'system', content: '把这段话用自然、通顺的日语重写一遍：保持原意和语气，修正混入的中文、夹生的假名注音括号（如「漢字（かな）」这类多余标注）和不通顺的部分。只输出重写后的日语正文，不要解释、不要引号。' },
         { role: 'user', content: t.slice(0, 300) }
       ],
-      temperature: 0.3, maxTokens: 200, timeoutMs: 20000
+      temperature: 0.3, maxTokens: 200, timeoutMs: 20000, signal
     })
     const clean = String(out || '').replace(/【[^】]*】|<[^>]*>/g, '').trim().split('\n')[0]
     if (clean && !garbledJa(clean)) {
@@ -546,8 +546,7 @@ async function runSpace (o) {
   const journal = opt.journal || (() => { })
   const openUrl = opt.openUrl
   const topic = String(opt.topic || '').trim()
-  /* 0.46.65 quiet 模式：人在电脑前的静默活动——不出声、不开网页、不抢窗口；
-     停场条件由调用方反转（userBack 传 busy()=他开始跟我聊天才停） */
+  // Quiet 起场允许人在电脑前，到下一次真实键鼠输入或对话立刻让位。
   const quiet = !!opt.quiet
   if (userBack()) return { ok: false, why: 'user-back' }
   if (!llm || typeof llm.chatStream !== 'function') return { ok: false, why: 'no-llm' }
@@ -575,7 +574,7 @@ async function runSpace (o) {
   } catch { }
 
   const space = spaceToolsOf(dir, {
-    journal: spaceJournal, userBack, openUrl, ownedWriting:false,
+    journal: spaceJournal, userBack, openUrl, ownedWriting:false, biliWatchFn:opt.biliWatchFn,
     cocreateCfg: opt.cocreateCfg,
     onUserBack: () => { try { ctrl && ctrl.abort() } catch { } }
   })
@@ -632,7 +631,7 @@ async function runSpace (o) {
     const r = await (llm.chatStreamAuto || llm.chatStream)({
       baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model,
       temperature: 0.9,
-      signal: ctrl ? ctrl.signal : undefined,
+      signal: opt.signal ? AbortSignal.any([opt.signal, ctrl.signal]) : ctrl?.signal,
       messages: [
         { role: 'system', content: sys },
         { role: 'user', content: '你的地盘现在有：' + inventory + '。开始吧。' }
@@ -658,7 +657,7 @@ async function runSpace (o) {
     }
   } catch (e) {
     const msg = String((e && e.message) || e)
-    if (/abort/i.test(msg) || space.stopped()) {
+    if (opt.signal?.aborted || /abort/i.test(msg) || space.stopped()) {
       journal({ level: 2, kind: 'session-end', detail: quiet ? '他开始跟我聊天，静默收场' : '他回来，中断' })
       return { ok: false, why: 'user-back' }
     }
@@ -1130,11 +1129,13 @@ async function runFree (o) {
         if (!w || !isBrowserWin(w)) continue
         try {
           await cua.invoke('focus', { hwnd: w.hwnd })
-          await sleep(350)
+          await (opt.sleep || sleep)(350)
+          if (userBack()) return { ok: false, why: 'user-back' }
           await cua.invoke('key', { keys: 'alt+f4' })
           journal({ level: 2, kind: 'cleanup', detail: '关掉上一场残留的浏览器窗「' + String(w.title || '').slice(0, 60) + '」' })
           closed++
-          await sleep(450)
+          await (opt.sleep || sleep)(450)
+          if (userBack()) return { ok: false, why: 'user-back' }
         } catch { }
       }
       writeLeftovers(wsDir, [])
@@ -1164,10 +1165,12 @@ async function runFree (o) {
         if (!isBrowserWin(w)) continue            // 只兜浏览器窗
         try {
           await cua.invoke('focus', { hwnd: w.hwnd })
-          await sleep(350)
+          await (opt.sleep || sleep)(350)
+          if (userBack()) return { ok: false, why: 'user-back' }
           await cua.invoke('key', { keys: 'alt+f4' })
           journal({ level: 2, kind: 'cleanup', detail: '关掉她开出来的浏览器窗「' + String(w.title || '').slice(0, 60) + '」' })
-          await sleep(450)
+          await (opt.sleep || sleep)(450)
+          if (userBack()) return { ok: false, why: 'user-back' }
         } catch { }
       }
     } catch { }
@@ -1201,7 +1204,7 @@ async function runFree (o) {
       const r = await (llm.chatStreamAuto || llm.chatStream)({
         baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model,
         temperature: 0.9,
-        signal: ctrl ? ctrl.signal : undefined,
+        signal: opt.signal ? AbortSignal.any([opt.signal, ctrl.signal]) : ctrl?.signal,
         messages: msgs,
         maxRounds: 16,                      // 0.45.16 目标驱动收尾：行为做完为止，轮数预算放宽
         tools: free.defs,
@@ -1249,6 +1252,7 @@ async function runFree (o) {
     if (!content || intentOnly(content)) content = bestContent || recap()
   } catch (e) {
     const msg = String((e && e.message) || e)
+    if (opt.signal?.aborted) return { ok: false, why: 'user-back' }
     if (/abort/i.test(msg) || free.stopped()) {
       await saveLeftovers()                    // 0.45.47 残留记账：下一场开场收拾
       journal({ level: 3, kind: 'session-end', detail: '他回来，中断' })
@@ -1260,7 +1264,9 @@ async function runFree (o) {
     journal({ level: 3, kind: 'session-end', detail: '出错 ' + msg.slice(0, 80) })
     return { ok: false, why: 'llm-error' }
   }
+  if (opt.signal?.aborted) return { ok: false, why: 'user-back' }
   await cleanupOpen()                        // 恢复原样：关掉她开出来的浏览器窗
+  if (opt.signal?.aborted) return { ok: false, why: 'user-back' }
   writeLeftovers(wsDir, [])   // 0.45.47 正常收场=没有残留
   journal({ level: 3, kind: 'session-end', detail: '正常结束' })
   if (free.stopped() || userBack()) {
@@ -1298,6 +1304,7 @@ function extractSoliloquy (content) {
 }
 /** 每场一个限频发射器：解析 content 里的自语行 → opt.onSoliloquy(line) */
 function soliEmitter (opt, cfg) {
+  const wait = opt?.sleep || sleep
   const raw = (opt && opt.soliMax != null) ? opt.soliMax : (cfg && cfg.autonomySoliloquyMax)
   const max = Math.max(0, Number(raw != null ? raw : SOLI_MAX_DEFAULT))
   let used = 0
@@ -1317,6 +1324,7 @@ function soliEmitter (opt, cfg) {
       if (typeof opt.userBack === 'function' && opt.userBack()) return
       let rr = null
       try { rr = await opt.onSoliloquy(batch[i]) } catch { }
+      if (opt.signal?.aborted) return
       // 0.46.77 多句自语等「真播完」再接下一句：14:58 实锤被打断收场的两句自语
       // 只隔 1 秒（onSoliloquy 循环零间隔），第二句把第一句的声音顶掉。
       // rr.seq = 这句 say 的序号，rr.speech = 朗读开着；播完回传 pet:voice-done。
@@ -1325,7 +1333,7 @@ function soliEmitter (opt, cfg) {
         const estMs = Math.max(2600, est * 1000 + 1500)
         if (rr && rr.speech && rr.seq && typeof opt.waitVoiceDone === 'function') {
           const done = await opt.waitVoiceDone(rr.seq, estMs + 6000)
-          if (!done) await new Promise((res) => setTimeout(res, estMs))
+          if (!done) await wait(estMs)
           /* 0.84.0：主人开口打断了这一句 → 后面几句不念（旧台词不许过几秒又冒出来） */
           try {
             if (typeof opt.wasInterrupted === 'function' && opt.wasInterrupted(rr.seq)) {
@@ -1334,9 +1342,9 @@ function soliEmitter (opt, cfg) {
             }
           } catch { }
         } else if (rr && rr.speech) {
-          await new Promise((res) => setTimeout(res, estMs))
+          await wait(estMs)
         } else {
-          await new Promise((res) => setTimeout(res, 2600))
+          await wait(2600)
         }
       }
     }
@@ -1354,11 +1362,8 @@ function pickRunner (c, hasLlm) {
 /* ── 0.46.65 quiet 轨（静默陪伴活动）：人在电脑前也可以安安静静做自己的活 ──
  * 与出门场完全分开：独立开关、独立冷却、独立每日上限；
  * busy（他在跟我聊天）/晚安静默一票否决。
- * 0.72.7（主人 11-15「她在你身边过自己的日子」）：游戏全屏不再否决 quiet——
- * quiet 只用 space_* 工具动她地盘里的文件（不开网页、不出声、不碰键鼠窗口），
- * 与全屏游戏/看视频天然共存；主人在电脑前的几小时恰恰是她该有自己的日子的时段。
- * 驱动二选一：needs 总压力 ≥ QUIET_PRESSURE_MIN，或项目搁浅超一天（惦记）。
- * 没有合适的事就不活动——不许为消耗上限而动。 */
+ * S1 与小屏共用游戏让位规则。
+ */
 const QUIET_PRESSURE_MIN = 45
 const QUIET_DAILY_DEFAULT = 4
 const QUIET_PROJECT_STALE_MS = 24 * 3600000
@@ -1382,8 +1387,9 @@ function isPeakNow (dt) {
   return (m >= 540 && m < 720) || (m >= 840 && m < 1080)         // 9:00–12:00 / 14:00–18:00
 }
 /** quiet 场门禁（纯函数，可单测）。o = {busy, gameOn, sleepQuiet, now, nextQuietAt, quietToday, pressure, projectStale}
- *  0.72.7 gameOn 不再否决：quiet 只动地盘文件，与全屏游戏共存（见上方块注释）。gameOn 参数保留兼容旧调用。 */
+ */
 function quietGate (c, o) {
+  if (o?.gameOn) return {ok:false,why:'game'}
   if (!c || c.quietOn !== true) return { ok: false, why: 'quiet-off' }
   const x = o || {}
   if (x.busy) return { ok: false, why: 'busy' }
@@ -1537,6 +1543,7 @@ async function runBrowse (o) {
   }
 
   await wait(LOAD_WAIT_MS)
+  if (userBack()) return { ok: false, why: 'user-back' }
   let cur = await fgOf()
 
   /* 打开失败（前台没变，或者前台不是浏览器）→ 绝不动键鼠。
@@ -1567,6 +1574,7 @@ async function runBrowse (o) {
       if (r && r.deferred) { log('[autonomy] 他回来了，提前收尾'); break }
     } catch (e) { log('[autonomy] 滚动失败: ' + (e && e.message)); break }
     await wait(SCROLL_WAIT_MS)
+    if (userBack()) return { ok: false, why: 'user-back' }
     const after = await fgOf()
     if (isBrowser(after)) { moved++; seen.push(after.title) }
   }
@@ -1578,6 +1586,7 @@ async function runBrowse (o) {
 
   /* 收尾：只在「前台确实是浏览器」时按 Ctrl+W。
      再确认一次，因为滚动那几秒里主人可能已经回来了（焦点会跳到别的窗口）。 */
+  if (userBack()) return { ok: false, why: 'user-back' }
   const ready = await fgOf()
   if (userBack()) return { ok: false, why: 'user-back' }
   let closed = false
@@ -1649,9 +1658,7 @@ function create (deps) {
   const log = d.log || (() => { })
   const idleSec = d.idleSec || (() => 0)
   const busy = d.busy || (() => false)
-  // 0.46.42 游戏模式闸：主人全屏游戏/看视频时她绝不起场——自主活动会开窗、
-  // alt+tab，会把全屏顶掉（11-04 14:56 实锤：omofun 全屏时键鼠空闲 5 分钟被
-  // 当成「主人离开」，她起场按 alt+tab 把主人的全屏切出去了）。
+  // 宿主注入即时游戏判定。全屏浏览器和播放器不再视为游戏。
   // 依赖可注入（测试环境无 gameMode 模块时如实返回不在游戏中）。
   const gameOn = d.gameOn || (() => { try { return require('../gameMode').state().on } catch { return false } })
   // 0.46.56 晚安静默闸：他说过晚安、静默还没到期 → 她「睡了」，不起场也不发收场自语。
@@ -1685,7 +1692,9 @@ function create (deps) {
   let running = false
   // An explicit withdrawal survives A -> B -> A, even if the final scope matches.
   let attemptGeneration = 0
-  function invalidate () { attemptGeneration++ }
+  let activeController = null
+  function pause (reason = 'user-back') { activeController?.abort(new Error(reason)) }
+  function invalidate () { attemptGeneration++; pause('scope-invalidated') }
   let nextAt = 0
   let lastAt = 0
   let lastResult = null
@@ -1729,6 +1738,7 @@ function create (deps) {
    * @returns {Promise<{ok:boolean, why?:string, content?:string}|undefined>}
    */
   async function tick (opts) {
+    if (gameOn() || sleepQuietNow()) return
     const force = !!(opts && opts.force)
     if (running) return force ? { ok: false, why: 'running' } : undefined
     const c = cfgGet() || {}
@@ -1816,6 +1826,18 @@ function create (deps) {
       roleId: String(typeof d.roleId === 'function' ? d.roleId() : ''),
       workspace: typeof d.wsDir === 'function' ? (d.wsDir() || '') : ''
     }
+    const ac = require('./activity'), ws0 = attempt.workspace
+    // A video or quiet session shares current.json with the stage. Never replace
+    // another owner's draft, including when its activityId is unchanged.
+    const canBegin = () => {
+      const previous = ws0 && ac.current(ws0)
+      if (!previous) return true
+      if (previous.kind === 'write' || previous.deferredWriteId) {
+        return previous.roleId === attempt.roleId && previous.workspace === ws0
+      }
+      return (!previous.roleId || previous.roleId === attempt.roleId) && (!previous.workspace || previous.workspace === ws0)
+    }
+    if (!canBegin()) return force ? { ok: false, why: 'activity-owner-changed' } : undefined
     // 0.53.0 统一占用：向 sparkBus 登记（stage 等其他出口看到 claim 自动让位；force 观察场用 high）
     if (d.spark) {
       const cg = d.spark.claim('autonomy', force ? 'high' : 'normal', { intent: quietMode ? 'quiet-activity' : 'free-activity', ttlMs: 20 * 60 * 1000 })
@@ -1824,7 +1846,6 @@ function create (deps) {
 
     const p = pool() || {}
     // 0.46.17 牵挂：上次没看完的线索在，这场优先续（三天内有效）
-    const ws0 = attempt.workspace
     const carry = readCarry(ws0)
     /* 0.45.18 需求系统：时间推进三股压力，最强的一股决定这场活动的动机语气；
        总压力还会缩短冷却（憋得狠出门早）。needs 没接线时一切照旧。 */
@@ -1851,30 +1872,52 @@ function create (deps) {
         return force ? { ok: false, why: 'goal-context-unavailable' } : undefined
       }
     }
+    const ownsRun = () => {
+      const current = ac.current(ws0)
+      return ac.generation(ws0) === goalActivityGeneration && current?.activityId === actId &&
+        current.status === 'running' && current.roleId === attempt.roleId && current.workspace === ws0
+    }
     let invalidated = false
     const goalContextCurrent = () => {
       if (invalidated) return false
       try {
-        const ac = require('./activity'), current = goalActivityGeneration === null ? null : ac.current(ws0)
         const valid = attempt.generation === attemptGeneration && cfgGet()?.petPaused !== true &&
           String(typeof d.roleId === 'function' ? d.roleId() : '') === attempt.roleId &&
           (typeof d.wsDir === 'function' ? (d.wsDir() || '') : '') === attempt.workspace &&
-          (goalActivityGeneration === null || (ac.generation(ws0) === goalActivityGeneration && current?.activityId === actId && current.status === 'running')) &&
+          (goalActivityGeneration === null || ownsRun()) &&
           (!goalContext || goalOwnerState(d.goals(), ws0).version === goalContext.version)
         if (!valid) invalidated = true
         return valid
       } catch { invalidated = true; return false }
     }
-    const shouldYield = () => !goalContextCurrent() || !!busy() || (!quietMode && userBack())
+    const controller = new AbortController()
+    const { signal } = controller
+    const humanReturned = (s) => inputBase && s?.humanSeq > inputBase.humanSeq
+    const shouldYield = () => signal.aborted || gameOn() || sleepQuietNow() || !!busy() ||
+      humanReturned(d.inputSource?.snapshot()) || (!quietMode && userBack()) || !goalContextCurrent()
+    // Native waits are cancelled, including the minutes spent watching a video.
+    // Injected waits and speech receipts may never settle after interruption.
+    function interruptible (job) {
+      if (signal.aborted) return Promise.resolve()
+      return new Promise((resolve, reject) => {
+        const cancel = () => resolve()
+        signal.addEventListener('abort', cancel, {once:true})
+        Promise.resolve().then(() => signal.aborted ? undefined : job()).then(resolve, reject)
+          .finally(() => signal.removeEventListener('abort', cancel))
+      })
+    }
+    const wait = ms => d.sleep ? interruptible(() => d.sleep(ms))
+      : require('node:timers/promises').setTimeout(ms, undefined, {signal}).catch(e => { if (!signal.aborted) throw e })
+    const watchVideo = args => interruptible(() => (d.biliWatchFn || biliWatch)(args, { signal }))
     const journalFn = entry => { if (goalContextCurrent()) appendJournal(ws0, entry) }
     const onSoliloquy = typeof d.onSoliloquy === 'function'
-      ? (...args) => { if (!shouldYield()) return d.onSoliloquy(...args) }
+      ? line => { if (!shouldYield()) return interruptible(() => d.onSoliloquy(line, { signal })) }
       : null
     // Also covers free-runner cleanup and browser actions outside toolExec.
     const scopedCua = d.cua && { ...d.cua, invoke: (...args) => shouldYield()
-      ? Promise.resolve({ deferred: true, reason: 'autonomy-yield' }) : d.cua.invoke(...args) }
+      ? Promise.resolve({ deferred: true, reason: 'autonomy-yield' }) : interruptible(() => d.cua.invoke(...args)) }
     const scopedOpenUrl = typeof d.openUrl === 'function'
-      ? (...args) => shouldYield() ? false : d.openUrl(...args) : undefined
+      ? (...args) => shouldYield() ? false : interruptible(() => d.openUrl(...args)) : undefined
     const goalBlock = [needState ? needs.goalBlockOf(needState) : '', goalContext?.block || ''].filter(Boolean).join('\n')
     // 0.45.19 跨天项目：没有进行中的就从话题池立一个；block 注入 sys
     const prj = d.projects || null
@@ -1922,10 +1965,10 @@ function create (deps) {
        quiet 轨同样算她在过日子（主人 0.46.65 拍板：安静干活不是不存在）。 */
     let actId = ''
     try {
-      const ac = require('./activity')
+      if (!goalContextCurrent() || !canBegin()) throw Error('activity-owner-changed')
       actId = ac.begin({
-        kind: 'autonomy-' + runner.kind,
-        roleId: typeof d.roleId === 'function' ? d.roleId() : '',
+        kind: 'autonomy-' + runner.kind, deferWrite: true,
+        roleId: attempt.roleId,
         reason: topic ? ('想弄明白「' + String(topic).slice(0, 30) + '」') : (runner.kind === 'quiet' ? '安安静静做点自己的事' : '想自己出去看看东西'),
         nextStep: '',
         dir: ws0,
@@ -1949,7 +1992,16 @@ function create (deps) {
       ? pickSite(ws0, rand)
       : (runner.kind === 'quiet' ? null : SITES[Math.floor(rand() * SITES.length) % SITES.length])
     if (runner.kind === 'browse' && site) log('[autonomy] 去处：' + site.key + (site.name ? '（' + site.name + '）' : ''))   // 0.46.19 留痕
+    activeController = controller
+    let offInput, monitor
     try {
+      offInput = d.inputSource?.on?.('snapshot', sample => {
+        if (humanReturned(sample)) controller.abort(new Error('human-return'))
+      })
+      // No disk access in the input handler or the watchdog.
+      monitor = setInterval(() => {
+        if (gameOn() || sleepQuietNow() || busy() || humanReturned(d.inputSource?.snapshot())) controller.abort(new Error('user-back'))
+      }, 250)
       let r
       if (runner.kind === 'space' || runner.kind === 'quiet') {
         const dir = spaceDirOf(c)
@@ -1967,10 +2019,9 @@ function create (deps) {
           userStateBlock: typeof d.userStateBlock === 'function' ? d.userStateBlock() : '',
           journal: journalFn,
           openUrl: scopedOpenUrl,
-          // 0.46.65 quiet：停场条件反转——他开始跟我聊天（busy）才停，人坐在电脑前不是停止理由
-          userBack: shouldYield,
+          userBack: shouldYield, signal, biliWatchFn: watchVideo,
           quiet: runner.kind === 'quiet',
-          sleep: d.sleep,
+          sleep: wait,
           tastes: d.tastes ? d.tastes() : [],   // 0.45.17 记忆改变行为
           goalBlock,                            // 0.45.18 需求驱动
           projBlock,                            // 0.45.19 跨天项目
@@ -1999,7 +2050,7 @@ function create (deps) {
           cua: scopedCua,
           journal: journalFn,
           openUrl: scopedOpenUrl,
-          userBack: shouldYield,
+          userBack: shouldYield, signal, sleep: wait, biliWatchFn: watchVideo,
           wsDir: ws,                              // 0.45.47 残留窗口记账 + 防复读的位置
           recentSearches: recentQueriesOf(ws, now()),  // 0.45.47 最近 24h 搜过的词
           spaceDir: fdir,                         // 0.46.35 地盘工具并入挡 3
@@ -2018,25 +2069,25 @@ function create (deps) {
         })
       } else {
         r = await runBrowse({
-          topic, site, log, cua: scopedCua, openUrl: scopedOpenUrl, now, sleep: d.sleep, rand,
-          foreground: d.foreground,  // 宿主/测试可注入前台窗口探测（否则走真实 launcher.scan）
+          topic, site, log, cua: scopedCua, openUrl: scopedOpenUrl, now, sleep: wait, rand,
+          foreground: () => interruptible(d.foreground || foreground),
           cfg: cfgGet(),
           onSoliloquy, userBack: shouldYield,
           soliMax: c.autonomySoliloquyMax,
           carryLine,                           // 0.46.17 续接线索时的开场白
-          biliWatchFn: d.biliWatchFn           // 0.46.32 测试可注入（挡1 B站场=看视频）
+          biliWatchFn: watchVideo           // 0.46.32 测试可注入（挡1 B站场=看视频）
         })
       }
       // Validate again after the provider (including a provider which returned without tools).
       // Prepare the only later await before adopting success, so a late goal edit cannot
       // discharge needs, update the project, or call the current role's completion sink.
       let preparedClose = null
-      if (r.ok && prj && String(r.content || '').trim() && goalContextCurrent()) {
+      if (r.ok && prj && String(r.content || '').trim() && !shouldYield()) {
         const pc = projectsParseClose(String(r.content || '').trim())
-        preparedClose = { pc, said: await detangleCloseLine(pc.clean || String(r.content || '').trim(), cfgGet(), log) }
+        preparedClose = { pc, said: await detangleCloseLine(pc.clean || String(r.content || '').trim(), cfgGet(), log, signal) }
       }
       if (!goalContextCurrent()) r = { ok: false, why: 'goal-context-changed' }
-      else if (r.ok && shouldYield()) r = { ...r, ok: false, why: 'user-back' }
+      else if (signal.aborted || (r.ok && shouldYield())) r = { ok: false, why: signal.reason?.message === 'game' ? 'game' : 'user-back' }
       lastResult = r
       lastAt = now()
       // 0.46.16 活动收尾：这场开过的网页在自建浏览窗口里 → 整窗关掉，桌面恢复原状
@@ -2125,24 +2176,30 @@ function create (deps) {
       log('[autonomy] 结束 why=' + (r.why || '?') + (quietMode ? '（quiet）' : '') + ' 下次最早 ' +
         Math.round(((quietMode ? nextQuietAt : nextAt) - now()) / 60000) + ' 分钟后')
     } catch (e) {
+      if (signal.aborted && goalContextCurrent()) {
+        lastResult = { ok: false, why: signal.reason?.message === 'game' ? 'game' : 'user-back' }
+        return force ? lastResult : undefined
+      }
       log('[autonomy] 剧本异常: ' + (e && e.message))
       if (quietMode) nextQuietAt = now() + 20 * 60 * 1000
       else nextAt = now() + 20 * 60 * 1000
       if (force) return { ok: false, why: 'error' }
     } finally {
+      clearInterval(monitor)
+      offInput?.()
+      activeController = null
       running = false
       /* 0.82.0 收尾进投影：做完 / 被打断（他回来了，停在半路）/ 没做成，三种要分开记——
          「被打断」留着 nextStep，下次能接着做；「没做成」不能算成做过。 */
       try {
         if (actId) {
-          const ac = require('./activity')
           const r = goalContextCurrent() ? (lastResult || {}) : { ok: false, why: 'goal-context-changed' }
           const why = String(r.why || '')
           const requiresSpaceProof = runner.kind === 'space' || runner.kind === 'quiet'
           const verified = !requiresSpaceProof || r.completionEvidence?.verified === true
-          const status = r.ok && verified ? 'done' : (why === 'user-back' ? 'paused' : 'abandoned')
+          const status = r.ok && verified ? 'done' : (why === 'user-back' || why === 'game' ? 'paused' : 'abandoned')
           const txt = String(r.content || r.topic || '').trim().slice(0, 120)
-          if (ac.current(ws0)?.activityId === actId && ac.generation(ws0) === goalActivityGeneration) ac.finish(actId, {
+          if (goalActivityGeneration !== null && ownsRun()) ac.finish(actId, {
             status,
             why: why || '',
             completionEvidence: status === 'done' && requiresSpaceProof ? r.completionEvidence : undefined,
@@ -2151,7 +2208,7 @@ function create (deps) {
               (requiresSpaceProof ? String(r.depth || '') : ''),
             text: status === 'done'
               ? ('做完了' + (txt ? '：' + txt : ''))
-              : (status === 'paused' ? '他回来了，这趟停在半路' : '这趟没做成'),
+              : (status === 'paused' ? '先让出电脑，这趟停在半路' : '这趟没做成'),
             nextStep: status === 'paused' ? '下次接着把这趟没做完的做完' : '',
             dir: ws0
           })
@@ -2211,7 +2268,7 @@ function create (deps) {
     }
   }
 
-  return { start, stop, tick, status, invalidate }
+  return { start, stop, tick, status, invalidate, pause }
 }
 
 module.exports = {

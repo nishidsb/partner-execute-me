@@ -155,6 +155,9 @@ function spokenOnly (text) {
  * net::ERR_PROXY_CONNECTION_FAILED，直接判死太亏——直连重试一次，多数家庭网络
  * 根本不需要代理就能到 Fish。_direct 标记防死循环（直连再失败就真失败了）。 */
 async function speak (opts) {
+  return require('./inferBus').singleton.guard(signal => speakRequest({ ...opts, signal }), {signal:opts.signal,background:false})
+}
+async function speakRequest (opts) {
   throwIfAborted(opts.signal)
   const cid = opts.correlationId ? String(opts.correlationId) : ''
   const text = spokenOnly(opts.text)
@@ -485,8 +488,11 @@ async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, 
 /** Fish Audio 我的声音库（设置页「获取我的声音列表」用）：GET /model?self=true */
 async function listFishVoices (apiKey) {
   if (!apiKey) throw new Error('需要先填 Fish Audio API Key')
+  return require('./inferBus').singleton.guard(signal => fetchFishVoices(apiKey, signal), { background: false })
+}
+async function fetchFishVoices (apiKey, signal) {
   const res = await nfetch('https://api.fish.audio/model?self=true&page_size=100', {
-    headers: { Authorization: 'Bearer ' + apiKey }
+    signal, headers: { Authorization: 'Bearer ' + apiKey }
   })
   if (!res.ok) {
     const t = await res.text().catch(() => '')

@@ -48,12 +48,30 @@ test('0.46.77 chatter：多句循环等真播完（deps.waitVoiceDone）', () =>
   assert.ok((host.match(/waitVoiceDone: \(seq, ms\)/g) || []).length >= 2, 'chatter 与 autonomy deps 都要有')
 })
 
-test('0.46.77 自语多句连发守：soliEmitter 句间等待 + onSoliloquy 回传 rr', () => {
+test('0.46.77 自语多句连发守：soliEmitter 句间等待 + onSoliloquy 回传 rr', async () => {
   const src = read('src/main/companion/autonomy.js')
   assert.ok(/typeof opt\.waitVoiceDone === 'function'/.test(src), 'soliEmitter 等真播完')
   assert.ok(/rr && rr\.speech && rr\.seq/.test(src), '只在朗读开着时等信号')
   const host = read('src/main/companion/index.js')
-  assert.ok(/return await sayNarration\(t, \{ speech: narrationVoiceOn\(\) \}\)/.test(host), 'onSoliloquy 回传 rr（含 speech/seq）')
+  const begin = host.indexOf('onSoliloquy: async', host.indexOf('function startAutonomy ()'))
+  const end = host.indexOf('\n    },', begin)
+  assert.ok(begin > 0 && end > begin)
+  const receipt = { speech: true, seq: 42 }
+  let current
+  const { onSoliloquy } = require('node:vm').runInNewContext('({' + host.slice(begin, end + 6) + '})', {
+    log () {}, narrationVoiceOn: () => true,
+    async sayNarration (text, opts) {
+      assert.strictEqual(text, '合成自语')
+      assert.strictEqual(opts.speech, true)
+      current = opts.sourceCurrent
+      return receipt
+    }
+  })
+  const controller = new AbortController()
+  assert.strictEqual(await onSoliloquy('合成自语', { signal: controller.signal }), receipt)
+  assert.strictEqual(current(), true)
+  controller.abort()
+  assert.strictEqual(current(), false)
 })
 
 test('0.46.77 乱码守卫字段修复：apiBaseUrl 兼容 + 假名注音信号 + 失败留痕', () => {

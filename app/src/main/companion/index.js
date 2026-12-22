@@ -121,7 +121,16 @@ function chatterPresenceState () { return getPresenceGate().chatterPresenceState
 function activeExpressionGate (opts) { return getPresenceGate().activeExpressionGate(opts) }
 function userAwakeNow () { return getPresenceGate().userAwakeNow() }
 const expressionDelivery = require('./expressionDelivery').singleton
-const talkResources = require('./localTalkResources').create({endpoint:()=>localLlm.stats().url,foreground:()=>require('../fullscreen').foreground()})
+function localReady () {
+  const status = localLlm.stats()
+  if (!status.on || !status.online) return false
+  if (Date.now() - status.probedAt < 30000) return true
+  // A bounded, still-running invocation is also evidence of availability.
+  // Keep monitoring foreground load until it ends, never while quarantined.
+  const active = localTalkTask?.status().active
+  return !!active && !active.cancelled && Date.now() - active.startedAt < 90000
+}
+const talkResources = require('./localTalkResources').create({eligible:localReady,endpoint:()=>localLlm.stats().url,foreground:()=>require('../fullscreen').foreground()})
 let localTalkTask = null
 function localTalkAdmission ({running=false}={}) {
   const expression=activeExpressionGate()
@@ -134,6 +143,7 @@ function localSelfWorkAdmission ({running=false,taskKind='self-work',writingSour
   try { locked=require('electron').powerMonitor.getSystemIdleState(300)==='locked' } catch {}
   try { game=isGameHeavyNow()||require('./inferBus').singleton.isGamePeriod() } catch {}
   try { focused=!!study.active(studySess)||Number(cfg().focusUntil)>Date.now() } catch {}
+  if (stageAway()) focused = false
   return activeCompanionship.decideSelfWorkAdmission({input:inputSource.singleton.snapshot(),sleeping:sleepQuietNow(),locked,
     config:cfg(),taskKind:taskKind==='writing'&&['diary','memory'].includes(writingSource)?writingSource:taskKind==='self-work'&&selfWorkSource==='blank'?'blank':taskKind,focused,busy:chatBusy()||require('../petBridge').speaking(),game,running,modelAdmission:localModelAdmission})
 }
@@ -153,6 +163,11 @@ function getLocalTalkTask () {
   if(!localTalkTask){
     const file=path.join(require('electron').app.getPath('userData'),'diagnostics/local-talk-stop.json')
     localTalkTask=require('./localTalkTask').create({bus:require('./inferBus').singleton,
+      stageAdmission: (selected, running) => {
+        if (!stageGate().ok || !localLlm.stats().on || (!running && !localReady())) return {ok:false,why:'stage-unavailable'}
+        const matched = running ? selected : localLlm.writingModels().find(m => m.baseUrl === selected.baseUrl && m.model === selected.model)
+        return require('./stageWriting').localAllowed(matched, talkResources.status(), running) ? {ok:true} : {ok:false,why:'resource-busy'}
+      },
       stopProof:require('./localRunnerProof').create(),
       structuredChat:args=>llm.chatStreamImpl(args),
       admission:ctx=>ctx.taskKind==='self-work'?localSelfWorkAdmission(ctx):ctx.taskKind==='writing'?localSelfWorkAdmission(ctx):localTalkAdmission(ctx),route:()=>localLlm.pickTalk(),audit:e=>expressionDelivery.record({...e,role:curRoleId()}),
@@ -163,7 +178,7 @@ function getLocalTalkTask () {
 let lastLocalStopCheck=0
 function activeCompanionshipStatus ({compact=false}={}) {
   talkResources.sample()
-  if(getLocalTalkTask().status().quarantined&&Date.now()-lastLocalStopCheck>30000){lastLocalStopCheck=Date.now();getLocalTalkTask().verifyStopped().catch(()=>{})}
+  if(localReady()&&!require('./inferBus').singleton.isGamePeriod()&&getLocalTalkTask().status().quarantined&&Date.now()-lastLocalStopCheck>30000){lastLocalStopCheck=Date.now();getLocalTalkTask().verifyStopped().catch(()=>{})}
   const delivery=expressionDelivery.status()
   if(compact)delivery.events=delivery.events.slice(-4)
   return{gate:activeExpressionGate(),resources:talkResources.status(),localAdmission:localTalkAdmission(),
@@ -666,46 +681,43 @@ function getWatch () {
       try { return inputSource.idleSec() } catch { return -1 }
     },
     shoot: async () => {
+      if (require('./inferBus').singleton.isGamePeriod()) return null
       // 0.46.38 多屏拼图：以前 cua._shoot 只截主屏——游戏开在副屏时她等于看不见。
       // captureAll 全部显示器拼一张（比逐屏问省请求，兼容 watch 的 dataURL 形状）。
       const cap = await require('./screens').captureAll({ maxWidth: 1280, quality: 75 })
       return { image: 'data:image/jpeg;base64,' + cap.jpeg.toString('base64') }
     },
-    chat: async ({ messages, automatic }) => {
+    chat: ({ messages, automatic }) => require('./inferBus').singleton.guard(async signal => {
       const c = cfg()
       if (automatic && c.desktopAwarenessOn) return { content: '' }
-      /* 0.78.1 游戏期云看（卡顿元凶根治）：全屏时跳过本地视觉+本地判读，直接云端原图。
-       * 本地推理会在游戏正在吃的 GPU 上跑（11-16 StarRail 期 8/8「看屏→游戏丢前台」
-       * 配对实锤：每次看屏后 18~81 秒内游戏必掉出全屏判定），0.76.0 驻留闸管的是
-       * 「驻留模型别加载」，管不到这次一次的看屏推理——所以必须在看屏链上单独闸。 */
-      const gaming = (() => { try { return require('../fullscreen').isFull() } catch { return false } })()
+      if (require('./inferBus').singleton.isGamePeriod()) return { content: '' }
       let msgs = messages
-      if (!gaming) {
+      {
         // 0.46.38 「看」切本地视觉：图先由本机 Ollama 转文字描述，云端只收文字做判断——
         // 省图片 token、截图不出本机；本地视觉没接上时回退原图（deepseek-flash 2026-10 起有视觉，兜底不哑）。
         const lv = await require('./watchVision').localizeImages(messages, require('./vision'), (m) => log(m))
         if (automatic && cfg().desktopAwarenessOn) return { content: '' }
+        signal.throwIfAborted()
         msgs = lv.messages
         // 0.64.3 判读也切本地优先（镔 19:13「调用本地模型的话，看屏这些也可以解锁限制」）：
         // 本地在线 → 判读零云端成本，看屏不再烧钱；本地不在线/失败/空回复 → 回退云端原图判读，绝不哑。
         if (talkFreeNow()) {
           try {
-            const r = await chatForWatch({ messages: msgs, temperature: 0.8 })
+            const r = await chatForWatch({ messages: msgs, signal, temperature: 0.8 })
             if (r && r.content) return r
             log('[watch] 本地判读空回复，回退云端')
           } catch (err) {
+            signal.throwIfAborted()
             log('[watch] 本地判读失败，回退云端：' + ((err && err.message) || err))
           }
         }
-      } else {
-        log('[watch] 游戏期云看（跳过本地视觉/判读，不跟游戏抢 GPU）')
       }
       if (automatic && cfg().desktopAwarenessOn) return { content: '' }
       return llm.chatStream({
         baseUrl: c.apiBaseUrl, apiKey: c.apiKey, model: c.apiModel,
-        messages: msgs, temperature: c.temperature != null ? c.temperature : 0.8
+        messages: msgs, signal, background: true, temperature: c.temperature != null ? c.temperature : 0.8
       })
-    },
+    }),
     // 语言跟设置走：getContext 带上 replyLang（watch 内做语言要求注入+守卫纠正）+ 用户资料
     getContext: () => {
       try {
@@ -1130,10 +1142,6 @@ function cfg () {
   return c
 }
 function patchCfg (patch) {
-  // 0.50.0 本地大模型配置变化即时生效
-  if (patch.localLlmOn !== undefined || patch.localLlmUrl !== undefined || patch.localLlmModel !== undefined) {
-    try { applyLocalLlm() } catch (e) { log('[localLlm] 重配失败：' + (e && e.message)) }
-  }
   // 0.51.0 她的小屏幕开关即时生效（开=建窗/关=拆窗；嘀咕声只是配置，读侧生效）
   if (patch.stageOn !== undefined) {
     try { stage.configure({ stageOn: patch.stageOn }) } catch (e) { log('[stage] 重配失败：' + (e && e.message)) }
@@ -1155,9 +1163,15 @@ function patchCfg (patch) {
   const modelChanged =
     (patch.apiModel !== undefined && patch.apiModel !== prev.apiModel) ||
     (patch.apiBaseUrl !== undefined && patch.apiBaseUrl !== prev.apiBaseUrl)
+  if (modelChanged || (patch.apiKey !== undefined && patch.apiKey !== prev.apiKey)) stageInst?.invalidate('route-changed')
   if (modelChanged && patch.visionNoImage === undefined) patch = { ...patch, visionNoImage: false }
   store.patchGlobal({ companion: { ...prev, ...patch } })
-  if (patch.gameExeList !== undefined && patch.gameExeList !== prev.gameExeList) _gameExeCache = { at: 0, set: new Set() }
+  if (patch.localLlmOn !== undefined || patch.localLlmUrl !== undefined || patch.localLlmModel !== undefined || patch.localLlmMaxB !== undefined) {
+    talkResources.suspend()
+    stageInst?.invalidate('route-changed')
+    applyLocalLlm()
+  }
+  if (['gameExeList','gameAutoProcesses','knownGames','gameLib'].some(k => k in patch)) require('./inferBus').singleton.isGamePeriod()
   if (patch.desktopAwarenessOn !== undefined && patch.desktopAwarenessOn !== prev.desktopAwarenessOn) {
     screenText.stop('自动感知统一调度')
     if (!patch.desktopAwarenessOn && cfg().screenTextOn) screenText.start()
@@ -1352,7 +1366,7 @@ function syncInner (char) {
       let sweptDay = ''
       global.__memSweepTimer = setInterval(() => {
         const d = new Date().toISOString().slice(0, 10)
-        if (d === sweptDay) return
+        if (d === sweptDay || require('./inferBus').singleton.isGamePeriod()) return
         sweptDay = d
         try { memory.decaySweep(char.id) } catch { }
         try { require('../assistant').memoryDecaySweep(char.id) } catch { }
@@ -2548,6 +2562,7 @@ function chatForWatch (args) {
  * changed → 转正留档；unchanged → 退位（无效提案不再占行为准则段的注意力）；unclear → 留待下次。 */
 let evoCheckTimer = null
 async function runEvoCheck () {
+  if (require('./inferBus').singleton.isGamePeriod()) return null
   try {
     const char = character.get()
     if (!char || !char.id) return
@@ -2885,6 +2900,7 @@ function lifeNarrativeNow (userText) {
 function getChatter () {
   if (chatterInst) return chatterInst
   chatterInst = chatter.createChatter({
+    gameOn: () => require('./inferBus').singleton.isGamePeriod(),
     /* 0.90.0（DC 任务书 B）：角色自己的暂离状态机——
        「我先去吃点东西」从一句回复文本变成真的暂离状态（按角色隔离、有界时长、
        身份校验）；暂离期自语换情境、桌前活动留检查点。 */
@@ -3090,6 +3106,7 @@ function curiosityMaterial ({selfOnly=false}={}) {
 function getCuriosity () {
   if (curioInst) return curioInst
   curioInst = curiosity.createCuriosity({
+    gameOn: () => require('./inferBus').singleton.isGamePeriod(),
     turningPoint: turningPointNow,
     localFree: talkFreeNow,
     eligibility: () => talkFreeNow()?localSelfWorkAdmission():activeExpressionGate(),
@@ -3151,7 +3168,7 @@ const attentive = require('./attentive')   // 0.47.0 她懂你：状态触发器
 const spark = require('./sparkBus').singleton
 spark.registerGate('sleepQuiet', () => sleepQuietNow())
 spark.registerGate('busy', () => chatBusy())
-spark.registerGate('gameOn', () => { try { return require('../gameMode').state().on } catch { return false } })
+spark.registerGate('gameOn', () => require('./inferBus').singleton.isGamePeriod())
 let nudgeTimer = null
 /* 0.45.91 黏人状态落盘：原来 nudgeRec 只在内存里，一重启 sleepUntil / baseAt 全丢。
  * 用户 11-02 实锤：23:39 她已经判定「静默到明早 06:39」，23:43 部署重启，
@@ -3666,7 +3683,8 @@ function noteOwnActivityIntent (text) {
 }
 
 function onUserSpoke (text, opts) {
-  try { autonomyInst?.invalidate() } catch { }
+  require('./inferBus').singleton.cancelBackground('user-talking')
+  try { autonomyInst?.pause() } catch { }
   try { stageInst?.invalidate('user-talking') } catch { }
   try { noteOwnActivityIntent(text) } catch { }
   try { noteInteractionPreference(text) } catch { }
@@ -4027,7 +4045,7 @@ const selfLook = require('./selfLook')    // 0.62.0 镜子：她真的看见自�
 let overlayFrameFn = null
 function setOverlayFrameSource (fn) { overlayFrameFn = typeof fn === 'function' ? fn : null }
 /** pet_look_self 的宿主入口（petBridge 调）：她主动看一眼自己 */
-function lookAtSelf () { return selfLook.look('她主动要看') }
+function lookAtSelf () { if (require('./inferBus').singleton.isGamePeriod()) return Promise.resolve(null); return selfLook.look('她主动要看') }
 const projectsMod = require('./projects') // 0.45.19 跨天项目
 const subjectMod = require('./subject')   // 0.88.0 R6：话题相关门（她手头的事要不要进这一轮聊天上下文）
 let autonomyInst = null
@@ -4163,54 +4181,57 @@ function autonomyPool () {
    之前 blankRound 各抄一份，被 spark 接线护栏抓到（闭包重复=可预测性土壤）。 */
 function sleepQuietNow () { return sleepPolicy.active(nudgeRec) }
 
-/* ---- 0.54.2 游戏期推理闸：isGameHeavy 探针注入 inferBus ----
- * 真机实锤「打开程序时打开游戏直接卡死」：keep_alive 心跳的驻留 ping 本身就会触发
- * 27b 完整冷加载（10+GB 显存暴涨+磁盘满载），撞上游戏启动抢显存 = 系统级卡死。
- * gameMode 只有四个人工入口（角色工具/launch_game/托盘/设置页），主人自己开游戏
- * 永远不会触发 setGameMode——所以推理层自己感知「在玩游戏」：
- *   gameMode 已开（人工入口） OR 全屏 且 前台进程命中游戏名单（launcher 游戏卡片 exe
- *   + 设置里的 gameExeList，逗号分隔进程名如 "genshin,Valve,ffxiv"）。
- * 探针为真时：心跳不驻留（自然滑出显存）、localLlm.pick 返回 null（不冷加载）。
- * 只做推理层让位，不动 gameMode 的行为层（缩小/挪窝/记忆同步）——全屏视频不该被误伤。 */
-let _gameExeCache = { at: 0, set: new Set() }
+// Pool only already loaded identities. Never trigger game discovery, title analysis or a capture.
 function gameExeSet () {
-  const now = Date.now()
-  if (now - _gameExeCache.at < 60 * 1000) return _gameExeCache.set
-  const set = new Set()
-  const norm = (s) => String(s || '').toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '').trim()
-  try {
-    for (const g of (require('../launcher').cards() || [])) {
-      for (const c of [g && g.exe, g && g.target]) {
-        const n = norm(c)
-        if (n) set.add(n)
-      }
+  const { nameOf } = require('../windowIdentity')
+  const c = store.get().global.companion || {}
+  const cards = require('../launcher').cards()
+  const sources = [c.gameExeList, c.gameAutoProcesses, c.knownGames, c.gameLib, cards]
+  if (gameNames && sources.every((s, i) => s === gameNames.sources[i])) return gameNames.names
+  const names = new Set()
+  for (const list of [c.gameExeList, c.gameAutoProcesses, c.knownGames]) {
+    for (const value of Array.isArray(list) ? list : String(list || '').split(/[,，;；\s]+/)) {
+      if (value) names.add(nameOf(value))
     }
-  } catch { }
-  const extra = cfg().gameExeList
-  const list = Array.isArray(extra) ? extra : String(extra || '').split(/[,，;；\s]+/)
-  for (const s of list) { const n = norm(s); if (n) set.add(n) }
-  // 0.80.4 已知游戏 exe 兜底（与 gameAuto knownGames 同口径）：没建游戏卡/没配
-  // gameExeList 时，全屏的 StarRail 之类也要被认出来 → 推理层让位（qwen 滑出显存，
-  // 不再和游戏抢 GPU——18:20~18:32 真机实锤：游戏全程 qwen 驻留 + 每句 whisper
-  // medium 5~16s，双重抢占=「过了好久也会卡顿」）。
-  for (const n of ['ffxiv_dx11', 'ffxiv', 'starrail', 'yuanshen', 'genshinimpact', 'zenlesszonezero', 'honkaistarrail', 'minecraft']) set.add(n)
-  _gameExeCache = { at: now, set }
-  return set
+  }
+  for (const entries of [cards, c.gameLib]) {
+    if (!Array.isArray(entries)) continue
+    for (const entry of entries) {
+      const values = typeof entry === 'string' ? [entry] : [entry?.exe, /\.exe$/i.test(entry?.target) && entry.target]
+      for (const exe of values) if (exe) names.add(nameOf(exe))
+    }
+  }
+  gameNames = { sources, names }
+  return names
 }
+let gameNames = null, sampledWindow = null
+let stopGameGate = null
 function isGameHeavyNow () {
   try { if (require('../gameMode').state().on) return true } catch { }
-  try {
-    const f = require('../fullscreen')
-    // 0.97.0 identified borderless/windowed games also block cold-load/keep-alive.
-    const fg = f.foreground()
-    const name = String((fg && fg.name) || '').toLowerCase()
-    if (!name) return false
-    const n = name.replace(/\.exe$/, '')
-    return require('../windowIdentity').classify({ pname:n, cls:fg.cls, own:fg.own, knownGames:[...gameExeSet()] }) === 'game'
-  } catch { return false }
+  const f = require('../fullscreen')
+  const fg = typeof sampledWindow !== 'undefined' && sampledWindow ? sampledWindow.fg : f.foreground()
+  return require('../windowIdentity').gameNow(fg, f.isFull(), gameExeSet())
 }
 function startGameGate () {
-  try { require('./inferBus').singleton.setGameProbe(isGameHeavyNow) } catch (e) { log('[inferBus] 游戏探针注入失败: ' + (e && e.message)) }
+  if (stopGameGate) return
+  const bus = require('./inferBus').singleton
+  bus.setGameProbe(isGameHeavyNow)
+  const off = require('../fullscreen').onSample(fg => {
+    sampledWindow = { fg: fg && { pid: fg.pid, hwnd: fg.hwnd, cls: fg.cls, name: fg.name, own: fg.own } }
+    bus.isGamePeriod()
+  })
+  const unbind = bus.observeInput(inputSource.singleton, () => talkResources.yieldToInput?.())
+  const offGame = bus.onGame(() => {
+    try { talkResources.suspend() } catch {}
+    try { screenText.suspend() } catch {}
+    try { require('../bili/asr-service').shutdown() } catch {}
+    try { stageInst?.invalidate('game') } catch {}
+    try { blankInst?.invalidate?.() } catch {}
+    try { autonomyInst?.pause('game') } catch {}
+    try { cancelSpeech('game') } catch {}
+  })
+  stopGameGate = () => { off(); unbind(); offGame(); sampledWindow = null; stopGameGate = null }
+  bus.isGamePeriod()
 }
 
 function startAutonomy () {
@@ -4218,6 +4239,7 @@ function startAutonomy () {
   // 0.46.71 启动回填：把当前项目进展先写一遍（不然要等下一场活动才有进展笔记）
   try { getProjects().sync() } catch { }
   autonomyInst = autonomy.create({
+    gameOn: () => require('./inferBus').singleton.isGamePeriod(),
     cfgGet: () => cfg(),
     log,
     wsDir: () => curWsDir,
@@ -4288,12 +4310,12 @@ function startAutonomy () {
     },
     // 0.46.0 活动中的自言自语：她写「（自语）…」行 → 这里出口（气泡 + 低频朗读）。
     // 入账走 sayNarration（via:'chatter'），与本体记忆同源；不转 QQ（proactiveGate 那条线不碰）。
-    onSoliloquy: async (line) => {
+    onSoliloquy: async (line, { signal } = {}) => {
       const t = String(line || '').trim()
       if (!t) return
       log('[autonomy] 自语：' + t.slice(0, 40))
       // 0.46.77 回传 rr（含 speech/seq/estimateSeconds）：多句自语等真播完要用
-      try { return await sayNarration(t, { speech: narrationVoiceOn() }) } catch { }
+      try { return await sayNarration(t, { speech: narrationVoiceOn(), sourceCurrent: () => !signal?.aborted }) } catch { }
     },
     // 0.46.77 自语多句连发守用：等渲染层 voice-done（同 chatter）
     waitVoiceDone: (seq, ms) => { try { return require('../petBridge').waitVoiceDone(seq, ms) } catch { return Promise.resolve(true) } },
@@ -4316,6 +4338,25 @@ function stopAutonomy () {
  * 真实数据、零控制权、全屏游戏上也可见；autonomy 保留但默认关）。
  * 嘀咕统一走 sayNarration（一本账：气泡+低音量+字幕+账本同源）。 */
 let stageInst = null
+function stageAway () {
+  return require('./stageWriting').away(inputSource.singleton.snapshot(), getPresence().get())
+}
+function stageGate () {
+  if (require('./inferBus').singleton.isGamePeriod()) return { ok: false, why: 'game' }
+  if (sleepQuietNow()) return { ok: false, why: 'user-sleep' }
+  if (cfg().stageOn === false || cfg().petPaused) return { ok: false, why: 'system-paused' }
+  if (chatBusy()) return { ok: false, why: 'user-talking' }
+  return { ok: true }
+}
+function stageWriter () {
+  const writing = require('./stageWriting')
+  const { app } = require('electron')
+  const file = path.join(app.getPath('userData'), 'state', 'stage-writing-budget.json')
+  const budget = writing.createBudget({ file, exclusiveOwner: app.hasSingleInstanceLock?.() === true })
+  return writing.create({ budget, bus: require('./inferBus').singleton,
+    config: cfg, allowed: () => stageGate().ok, isAway: stageAway, models: localLlm.writingModels,
+    resources: talkResources.status, localTask: getLocalTalkTask, stream: llm.chatStreamImpl })
+}
 function startStage () {
   if (stageInst) return stageInst
   stageInst = require('./stageRunner').create({
@@ -4324,7 +4365,14 @@ function startStage () {
     localFree: talkFreeNow,
     awake: userAwakeNow,
     expressionGate: activeExpressionGate,
-    workGate: ({running=false}={}) => localSelfWorkAdmission({taskKind:'writing',running}),
+    workGate: stageGate,
+    writer: stageWriter(),
+    inputSource: inputSource.singleton,
+    isAway: stageAway,
+    refreshLocal: async signal => {
+      if (!stageGate().ok || !await localLlm.probe({signal})) return
+      if (stageGate().ok && localLlm.writingModels().length) await talkResources.refresh(signal)
+    },
     deferLine: (text,ctx) => {
       const at=Date.now(),roleId=String(ctx.roleId||'')
       if(!ctx.aid||!ctx.dir||!roleId)return
@@ -4335,9 +4383,7 @@ function startStage () {
     },
     stage,
     llm: {...llm,
-      // Character-authored writing is a stricter lane than general idle work:
-      // always the local 4B task, independent of talkFreeOn, with no cloud fallback.
-      chatStreamWriting: args => chatForTalk({...args,taskKind:'writing'}),
+      chatStreamWriting: args => chatForTalk({...args,taskKind:'writing'}), // non-prose simulation only
       chatOnce:args=>talkFreeNow()?chatForTalk(args).then(r=>r.content):llm.chatOnce(args),
       chatStreamAuto:args=>talkFreeNow()?chatForTalk(args):llm.chatStreamAuto(args)},
     llmCfg: () => ({ baseUrl: cfg().apiBaseUrl, apiKey: cfg().apiKey, model: cfg().apiModel, replyLang: cfg().replyLang || 'zh' }),
@@ -4346,9 +4392,9 @@ function startStage () {
       const custom = String(cfg().autonomyDir || '').trim()
       return custom || (curWsDir ? require('node:path').join(curWsDir, 'her-space') : '')
     },
-    tastes: () => { try { return self.getTastes(curWsDir) } catch { return [] } },
+    tastes: () => { try { return selfMod.getTastes(curWsDir) } catch { return [] } },
     sharedBlock: () => { try { return writeMemoBlock() } catch { return '' } },   // 0.52.3 写字场景记忆接线（防作文腔）
-    selfBlock: () => { try { return self.promptBlock(curWsDir, { budget: 1800, withSelfLog: false }) } catch { return '' } },
+    selfBlock: () => { try { return selfMod.promptBlock(curWsDir, { budget: 1800, withSelfLog: false }) } catch { return '' } },
     writingSources: () => writeMemoSources(),
     say: sayNarration,
     waitVoiceDone: (seq, ms) => { try { return require('../petBridge').waitVoiceDone(seq, ms) } catch { return Promise.resolve(true) } },
@@ -4643,7 +4689,7 @@ function startBlankRound () {
       try { return inputSource.idleSec() } catch { return -1 }
     },
     busy: () => chatBusy(),
-    gameOn: () => { try { return require('../gameMode').state().on } catch { return false } },
+    gameOn: () => require('./inferBus').singleton.isGamePeriod(),
     sleepQuiet: () => sleepQuietNow(),
     locked: () => { try { return require('electron').powerMonitor.getSystemIdleState(300) === 'locked' } catch { return true } },
     localPick: () => localLlm.pickTalk(),
@@ -4696,6 +4742,7 @@ function distillExperience (text, tag) {
 }
 
 async function autonomyMemory (line) {
+  if (require('./inferBus').singleton.isGamePeriod()) return null
   return distillExperience(line, '自主活动')
 }
 
@@ -4838,6 +4885,7 @@ function habitAging (workspace) {
 
 /** 做梦一次。reason: manual | idle | boot | sleep */
 async function dreamRun (reason) {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   const capturedScope = Object.freeze({ workspace: curWsDir, roleId: curRoleId() })
   const ws=capturedScope.workspace
   if(!ws||!capturedScope.roleId||dreaming)return{ok:false,error:'busy'}
@@ -5203,6 +5251,7 @@ async function judgeByVision (c, b64, fg, goal, note) {
 
 /** 看一眼：图优先，判不出来退回窗口判据，都不行返回 null */
 async function watchJudge () {
+  if (require('./inferBus').singleton.isGamePeriod()) return null
   const c = cfg()
   const goal = watchSt ? watchSt.goal : ''
   let fg = null
@@ -5212,6 +5261,7 @@ async function watchJudge () {
     const w0 = list.find((w) => w && w.fg)
     if (w0) fg = { pn: String(w0.pn || '').replace(/\.exe$/i, ''), title: String(w0.t || '') }
   } catch { }
+  if (require('./inferBus').singleton.isGamePeriod()) return null
   let shot = null
   let shotNote = ''
   if (c.visionOn !== false && canSeeScreen(c.apiModel)) {
@@ -5434,6 +5484,7 @@ function watchSulkMood () {
  * @returns {Promise<null|{verdict:string,kind:string,level:string}>}
  */
 async function watchOnce (why) {
+  if (require('./inferBus').singleton.isGamePeriod()) return null
   if (watchBusy || !watchSt || !watchSt.on) return null
   watchBusy = true
   try {
@@ -5478,6 +5529,7 @@ async function watchOnce (why) {
 }
 
 async function watchTick () {
+  if (require('./inferBus').singleton.isGamePeriod()) return null
   if (!watchSt || !watchSt.on) return
   const r = studyWatch.tick(watchSt, Date.now())
   watchSt = r.st
@@ -5650,6 +5702,10 @@ function stopStudyAuto () {
 
 
 async function handleMessage (char, userText) {
+  require('./inferBus').singleton.cancelBackground('user-talking')
+  autonomyInst?.pause()
+  stageInst?.invalidate('user-talking')
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   const seq = Date.now()
   let history = null, ctrl = null, chatTurn = null, chatResult = 'done', full = ''
   try {
@@ -5861,6 +5917,7 @@ async function handleMessage (char, userText) {
 /* ---------------- ASR 转发（Whisper 兼容） ---------------- */
 
 async function transcribe (base64, mime, pcmB64, via) {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
   const c = cfg()
   // 0.48.0 声纹：PCM 到了就验「是谁在说」（与转写互相独立——ASR 失败声纹照样算）。
   // 只认 global.companion.voiceprintOn !== false；enroll 模式下顺带把样本收进模板。
@@ -5875,6 +5932,10 @@ async function transcribe (base64, mime, pcmB64, via) {
         enroll: c.voiceprintEnroll === true,
         same: c.voiceprintSame, maybe: c.voiceprintMaybe
       })
+      if (!voiceprint.status().modelReady) {
+        await voiceprint.ensureEngine(undefined, { allowDownload: c.voiceprintEnroll === true })
+        if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+      }
       const f32 = voiceprint.pcmFromB64(pcmB64)
       const r = voiceprint.verifyPcm(f32, voiceprint.TARGET_SR, vpVia)
       if (r.ok) {
@@ -5913,6 +5974,7 @@ async function transcribe (base64, mime, pcmB64, via) {
       if (c.vadOn !== false) {
         try {
           const vr = await vad.ensure()
+          if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
           if (!vr.ok) {
             log('[vad] 降级：' + (vr.reason || '未就绪') + '（本次闸不生效）')
           } else {
@@ -5976,10 +6038,12 @@ async function transcribeCloud (base64, mime, c) {
     if (c.asrLang && c.asrLang !== 'auto') fd.append('language', c.asrLang)
     const headers = {}
     if (c.asrApiKey || c.apiKey) headers.Authorization = 'Bearer ' + (c.asrApiKey || c.apiKey)
-    const res = await fetch(url, { method: 'POST', headers, body: fd })
-    if (!res.ok) return { ok: false, message: 'ASR ' + res.status + ': ' + (await res.text().catch(() => '')).slice(0, 150) }
-    const j = await res.json()
-    return { ok: true, text: j.text || '' }
+    return await require('./inferBus').singleton.guard(async signal => {
+      const res = await fetch(url, { method: 'POST', headers, body: fd, signal })
+      if (!res.ok) return { ok: false, message: 'ASR ' + res.status + ': ' + (await res.text().catch(() => '')).slice(0, 150) }
+      const j = await res.json()
+      return { ok: true, text: j.text || '' }
+    }, { background: false })
   } catch (err) {
     return { ok: false, message: String(err && err.message) }
   }
@@ -5989,15 +6053,16 @@ async function transcribeCloud (base64, mime, c) {
 let _cloudHintAt = 0
 
 async function transcribeBase (base64, mime) {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
   const c = cfg()
   // 2.1 本地识别：麦克风录音直接喂 faster-whisper（与刷B站共用同一套 venv，完全离线）
   if (c.asrProvider === 'local') {
     // 0.80.5 CPU 忙自适应（主人拍板「已有大量 cpu 被占用时自动调动云端 asr」）：
-    // CPU ≥70% 或游戏全屏 → 配置了云端端点就先走云端（whisper 兼容），失败回本地；
+    // 非游戏期 CPU ≥70% → 配置了云端端点就先走云端（whisper 兼容），失败回本地；
     // 没配云端 → 诚实留痕（5 分钟一条），继续本地（绝静默装没听见）。
     if (c.asrBaseUrl) {
       let busy = false
-      try { busy = isGameHeavyNow() || await require('../util').cpuBusy() } catch { }
+      try { busy = await require('../util').cpuBusy() } catch { }
       if (busy) {
         const cr = await transcribeCloud(base64, mime, c)
         if (cr.ok) return { ...cr, via: 'cloud-cpu-busy' }
@@ -6008,12 +6073,13 @@ async function transcribeBase (base64, mime) {
       if (now - _cloudHintAt > 5 * 60 * 1000) {
         _cloudHintAt = now
         try {
-          if (isGameHeavyNow() || await require('../util').cpuBusy()) {
-            log('[asr] CPU 忙/游戏中想走云端兜底，但 global.companion.asrBaseUrl 没配云端端点——继续本地')
+          if (await require('../util').cpuBusy()) {
+            log('[asr] CPU 忙时希望走云端兜底，但 global.companion.asrBaseUrl 没配云端端点——继续本地')
           }
         } catch { }
       }
     }
+    if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
     const tmpFiles = []
     try {
       const tr = require('../bili/transcribe')
@@ -6033,6 +6099,7 @@ async function transcribeBase (base64, mime) {
       const quick = await asrSvc.transcribe(home, f, { model, language })
       if (quick.ok) return { ok: true, text: quick.text, via: 'local-whisper-service', lang: quick.language, audioSec: quick.durationSec }
       log('[asr] 常驻服务不可用（' + quick.error + '），回退一次性转写')
+      if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
       const r = await tr.transcribeAudioFile(home, f, { model, language })
       if (!r.ok) return { ok: false, message: r.error }
       return { ok: true, text: r.text, via: 'local-whisper', audioSec: r.durationSec }
@@ -6454,6 +6521,10 @@ function windowActionForIpc (action) {
 }
 
 async function transcribeForIpc (base64, mime, pcmB64, via) {
+  require('./inferBus').singleton.cancelBackground('user-voice')
+  autonomyInst?.pause()
+  stageInst?.invalidate('user-talking')
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
   const t0 = Date.now()
   if (asrQueue.length >= ASR_QUEUE_MAX) {
     log('[asr] 队列已满（' + asrQueue.length + ' 句在等），丢弃最新一段')
@@ -6476,6 +6547,7 @@ async function transcribeForIpc (base64, mime, pcmB64, via) {
 }
 
 function registerIpc () {
+  startGameGate()
   if (!ipcRegistrarInst) {
     // 启动期非 IPC 初始化（只在首次注册执行一次）
     try {
@@ -6664,6 +6736,8 @@ function stop () {
   cancelSpeech('companion-stopped')
   try { if (blankInst) blankInst.stop() } catch { }
   if(localTalkTask)localTalkTask.cancel('cancelled')
+  stopGameGate?.()
+  stageInst?.stop()
   talkResources.stop()
   if (desktopAwarenessInst) desktopAwarenessInst.stop()
   if (genAbort) genAbort.abort()
@@ -6687,6 +6761,7 @@ function stop () {
 
 /** 开机按配置拉起桌面角色（默认开） */
 function bootPet () {
+  startGameGate()
   const g = store.get()
   pet.refresh(character.get())
   // 自我层（0.20.0）：绑当前角色的工作区 + 起日记调度（补昨天 + 每 5 分钟看一次该不该写）
@@ -6721,8 +6796,6 @@ function bootPet () {
   } catch (err) { log('[stage] 启动失败: ' + (err && err.message)) }
   // FEATURE_054 ③ 留白回合：away 态本地免审查自由行动（根命题导读 §1.0.1）
   try { startBlankRound() } catch (err) { log('[blank] 启动失败: ' + (err && err.message)) }
-  // 0.54.2 游戏期推理闸：主人在玩全屏游戏时心跳不驻留、本地模型不冷加载（防启动抢显存卡死）
-  try { startGameGate() } catch (err) { log('[inferBus] 游戏探针启动失败: ' + (err && err.message)) }
   try { getDesktopAwareness().start() } catch (err) { log('[desktop-awareness] 启动失败: ' + (err && err.message)) }
   // 她自己待着（0.37.0）：没人跟她说话时，她自己找点事做并记下来
   try { startCuriosity() } catch (err) { log('[curiosity] 启动失败: ' + (err && err.message)) }
@@ -6749,6 +6822,7 @@ function bootPet () {
       const t = setTimeout(() => {
         try {
           const home = path.join(app.getPath('userData'), 'bili-duty')
+          if (require('./inferBus').singleton.isGamePeriod()) return
           require('../bili/asr-service').warmup(home, c.asrLocalModel || 'small')
           log('[asr] 预热常驻转写进程（' + (c.asrLocalModel || 'small') + '）')
         } catch (err) { log('[asr] 预热失败: ' + (err && err.message)) }

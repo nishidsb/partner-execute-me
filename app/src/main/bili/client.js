@@ -62,10 +62,12 @@ function headersFor (cred) {
   return h
 }
 
-async function jget (url, headers, { timeout = 15000 } = {}) {
+async function jget (url, headers, { timeout = 15000, signal: callerSignal } = {}) {
   try {
-    const r = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) })
-    const t = await r.text()
+    const t = await require('../companion/inferBus').singleton.guard(async signal => {
+      const r = await fetch(url, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) })
+      return r.text()
+    }, {background: false, signal: callerSignal})
     try { return JSON.parse(t) } catch { return { code: -999, message: 'not json: ' + t.slice(0, 120) } }
   } catch (e) { return { code: -998, message: String(e && e.message ? e.message : e) } }
 }
@@ -93,10 +95,10 @@ function mixinKeyOf (imgKey, subKey) {
 }
 
 /** 拿 WBI key（缓存 12 小时）；未登录 nav 也照样返回 wbi_img（code -101 无碍） */
-async function wbiKey () {
+async function wbiKey (opts) {
   const now = Date.now()
   if (wbiCache.key && now - wbiCache.at < 12 * 3600e3) return wbiCache.key
-  const j = await jget(`${API}/x/web-interface/nav`, { 'User-Agent': UA })
+  const j = await jget(`${API}/x/web-interface/nav`, { 'User-Agent': UA }, opts)
   const img = String(j?.data?.wbi_img?.img_url || '').split('/').pop().replace(/\.\w+$/, '')
   const sub = String(j?.data?.wbi_img?.sub_url || '').split('/').pop().replace(/\.\w+$/, '')
   if (!img || !sub) throw new Error('拿不到 WBI key（nav 接口不通）')
@@ -118,12 +120,12 @@ function wbiSign (params, key, now = Math.floor(Date.now() / 1000)) {
 /* ---------------- buvid3 指纹（防 412 风控） ---------------- */
 
 let buvidCache = { at: 0, v: '' }
-async function ensureBuvid3 (cred) {
+async function ensureBuvid3 (cred, opts) {
   if (cred && cred.buvid3) return cred.buvid3
   const now = Date.now()
   if (buvidCache.v && now - buvidCache.at < 24 * 3600e3) return buvidCache.v
   try {
-    const j = await jget(SPI, { 'User-Agent': UA })
+    const j = await jget(SPI, { 'User-Agent': UA }, opts)
     const v = j?.data?.b_3 || ''
     if (v) buvidCache = { at: now, v }
     return v
@@ -135,14 +137,14 @@ async function ensureBuvid3 (cred) {
 const stripEm = (s) => String(s || '').replace(/<em class="keyword">/g, '').replace(/<\/em>/g, '')
 
 /** 搜索视频（order: totalrank=综合 / click=播放 / pubdate=最新 / dm=弹幕） */
-async function search ({ keyword, num = 10, order = 'totalrank', page = 1 } = {}, cred) {
-  const key = await wbiKey()
-  const buvid3 = await ensureBuvid3(cred)
+async function search ({ keyword, num = 10, order = 'totalrank', page = 1 } = {}, cred, opts) {
+  const key = await wbiKey(opts)
+  const buvid3 = await ensureBuvid3(cred, opts)
   const headers = headersFor(cred)
   if (buvid3 && !headers.Cookie) headers.Cookie = `buvid3=${buvid3}`
   else if (buvid3) headers.Cookie += `; buvid3=${buvid3}`
   const signed = wbiSign({ search_type: 'video', keyword, page: String(page || 1), order: String(order || 'totalrank') }, key)
-  const j = await jget(`${API}/x/web-interface/wbi/search/type?${signed.query}&w_rid=${signed.w_rid}`, headers)
+  const j = await jget(`${API}/x/web-interface/wbi/search/type?${signed.query}&w_rid=${signed.w_rid}`, headers, opts)
   if (j.code !== 0) return { ok: false, error: `搜索失败 code=${j.code}: ${j.message || ''}` }
   const videos = (j.data?.result || [])
     .filter((v) => v.bvid)
@@ -159,8 +161,8 @@ async function search ({ keyword, num = 10, order = 'totalrank', page = 1 } = {}
 }
 
 /** 视频信息（aid/cid/title/owner/desc/pubdate/stat） */
-async function view (bvid, cred) {
-  const j = await jget(`${API}/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, headersFor(cred))
+async function view (bvid, cred, opts) {
+  const j = await jget(`${API}/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, headersFor(cred), opts)
   if (j.code !== 0) return { ok: false, error: `取视频信息失败 code=${j.code}: ${j.message || ''}` }
   const d = j.data
   return {
@@ -177,20 +179,20 @@ async function view (bvid, cred) {
  * 字幕全文：player/wbi/v2 → 挑 ai-zh → zh-CN → zh → 第一个 → 下载 json。
  * 没有字幕返回 { ok:true, subtitle:'', message }（「空」是一种结果，不是坏了）。
  */
-async function subtitle (bvid, cred) {
-  const v = await view(bvid, cred)
+async function subtitle (bvid, cred, opts) {
+  const v = await view(bvid, cred, opts)
   if (!v.ok) return v
   let cid = v.cid
   if (!cid && v.pages && v.pages.length) cid = v.pages[0].cid
   if (!cid) return { ok: false, error: '拿不到 cid' }
-  const j = await jget(`${API}/x/player/wbi/v2?bvid=${encodeURIComponent(bvid)}&cid=${cid}`, headersFor(cred))
+  const j = await jget(`${API}/x/player/wbi/v2?bvid=${encodeURIComponent(bvid)}&cid=${cid}`, headersFor(cred), opts)
   const subs = j?.data?.subtitle?.subtitles || []
   if (!subs.length) return { ok: true, bvid, title: v.title, subtitle: '', message: '该视频没有字幕', language: '' }
   const target = subs.find((s) => ['ai-zh', 'zh-CN', 'zh'].includes(s.lan)) || subs[0]
   let url = target.subtitle_url || ''
   if (url.startsWith('//')) url = 'https:' + url
   if (!url) return { ok: true, bvid, title: v.title, subtitle: '', message: '字幕条目存在但拿不到下载地址', language: target.lan || '' }
-  const sj = await jget(url, { 'User-Agent': UA, Referer: 'https://www.bilibili.com/' })
+  const sj = await jget(url, { 'User-Agent': UA, Referer: 'https://www.bilibili.com/' }, opts)
   const text = (sj?.body || []).map((x) => x.content || '').join('\n')
   return { ok: true, bvid, title: v.title, language: target.lan_doc || target.lan || '', subtitle: text, segments: (sj?.body || []).length }
 }

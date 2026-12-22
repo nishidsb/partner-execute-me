@@ -755,7 +755,7 @@ export class Session {
 
   async _chatReadable (options, usageMeta = {}) {
     memory.projectText(this.role.id, '')
-    const response = await this.provider.chat(options)
+    const response = await this.provider.chat({ background: false, ...options })
     this._recordProviderUsage(response, options, usageMeta)
     memory.projectText(this.role.id, '')
     return response

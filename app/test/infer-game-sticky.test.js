@@ -3,7 +3,7 @@
  *  锁死的规矩——
  *  - 探针判真后粘住 gameHoldMs（NORMAL 抖动窗口内 localLlm/心跳不得漏放）
  *  - hold 到期自动回落；任何真值刷新计时
- *  - 判真翻转时立即 sweep（keep_alive:0 卸载已加载模型）；守望期内持续清
+ *  - 判真翻转时不允许后台扫模型或发驻留请求
  *  - 探针未注入 = 恒 false（老行为不变）
  */
 const test = require('node:test')
@@ -63,21 +63,16 @@ test('粘性：hold 到期自动回落；holdMs=0 时立即回落（测试钩子
   bus.stop()
 })
 
-test('守望：判真翻转立即 sweep——已加载模型收到 keep_alive:0；空载不误发', async () => {
-  const { bus, genCalls, setPS } = mkBus()
-  bus.setLocal('http://127.0.0.1:11434/v1', 'qwen3:4b')
-  // 场景 1：模型已驻留 → 判真即卸载
-  setPS([{ name: 'qwen3:4b', size_vram: 3.4e9 }])
-  let raw = false
-  bus.setGameProbe(() => raw, { holdMs: 0 })
-  raw = true
-  assert.equal(bus.gameHold(), true)
-  await sleep(30)
-  assert.ok(genCalls.some((c) => c.model === 'qwen3:4b' && c.keep_alive === 0), '翻转即 sweep 卸载: ' + JSON.stringify(genCalls))
-  // 场景 2：已清空 → 不重复发卸载
-  const n = genCalls.length
-  await sleep(30)
-  assert.equal(genCalls.length, n, '空载不发')
+test('S1 探针翻转与粘性保护期均不发驻留查询、卸载和加载', async () => {
+  const bus = createInferBus(), calls = []
+  bus._setFetch(async url => { calls.push(url); return {ok:false} })
+  bus.setLocal('http://127.0.0.1:11434/v1','qwen3:4b')
+  let raw = true
+  bus.setGameProbe(() => raw)
+  assert.equal(bus.gameHold(),true)
+  raw = false
+  await bus._sweepMemory(); await bus._heartbeatOnce()
+  assert.deepEqual(calls,[])
   bus.stop()
 })
 
@@ -87,4 +82,24 @@ test('未注入探针 = 恒 false（老行为不变）；探针抛错按粘性�
   bus.setGameProbe(() => { throw new Error('probe boom') }, { holdMs: 0 })
   assert.equal(bus.gameHold(), false, '抛错且无粘性 → false')
   bus.stop()
+})
+
+test('S1 manual game lasting past the last sample gets a full exit hold', async t => {
+  const bus = createInferBus()
+  t.after(() => bus.stop())
+  let clock = 123456789
+  t.mock.method(Date, 'now', () => clock)
+  bus.setGameProbe(() => false)
+  await bus.setGameMode(true)
+  clock += 2 * 60 * 60 * 1000
+  await bus.setGameMode(false)
+  const calls = []
+  const request = () => bus.guard(() => calls.push(clock))
+  await assert.rejects(request, /game-yield/)
+  clock += 600000 - 1
+  await assert.rejects(request, /game-yield/)
+  assert.deepEqual(calls, [])
+  clock++
+  await request()
+  assert.deepEqual(calls, [clock])
 })

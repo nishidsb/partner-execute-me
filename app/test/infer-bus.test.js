@@ -122,12 +122,13 @@ test('0.53.1 keep_alive 心跳：/api/generate 带 keep_alive 无 prompt；连�
   assert.strictEqual(n, 0, '非 :11434 端点不心跳')
 })
 
-test('0.54 游戏模式显存卸载：进=心跳停+sweep 全卸（keep_alive:0）；退=心跳复+重驻留；幂等', async () => {
+test('S1 进游戏停心跳，所有驻留请求为零，退出仍延迟恢复', async () => {
   const bus = createInferBus()
   const calls = []
   bus._setFetch(async (url, opts) => {
     const u = String(url)
-    // 0.54.3：进游戏改走 sweepMemory（先查 /api/ps 再逐个卸载）
+    if (u.endsWith('/api/ps')) calls.push({url:u})
+    // S1 进游戏不允许查询驻留状态
     if (u.endsWith('/api/ps')) {
       return { ok: true, status: 200, json: async () => ({ models: [
         { name: 'qwen3:27b', size_vram: 6 * 1073741824 },
@@ -141,13 +142,13 @@ test('0.54 游戏模式显存卸载：进=心跳停+sweep 全卸（keep_alive:0�
   await bus._heartbeatOnce()
   assert.ok(bus.status().keepAlive, '心跳在跑（模型驻留中）')
   const before = calls.length
-  // 进游戏：心跳停 + sweep 全卸（27b 与 4b 都让位）
+  // 进入游戏后禁止清扫和驻留
   const r1 = await bus.setGameMode(true)
   assert.strictEqual(r1.gameMode, true)
   assert.strictEqual(bus.status().keepAlive, false, '进游戏心跳停（否则 4min 后又被驻留回来）')
-  const unloads = calls.slice(before).filter((c) => c.url.endsWith('/api/generate'))
-  assert.ok(unloads.length >= 2, '27b 和 4b 都收到卸载请求')
-  assert.ok(unloads.every((c) => c.body.keep_alive === 0), 'keep_alive=0（卸载，不是驻留）')
+  await bus._sweepMemory()
+  await bus._heartbeatOnce()
+  assert.strictEqual(calls.length, before, '进游戏后无请求')
   // 幂等：重复进入不再发请求
   const n1 = calls.length
   await bus.setGameMode(true)
@@ -183,7 +184,7 @@ test('0.53.1 接线静态护栏：llm 三处/TTS/ASR/localLlm 推送', () => {
   const idx = R('../src/main/companion/index.js')
   // 0.53.4 修正：总线只有 run()/runSide()，acquire 是槽内部方法——0.53.1 的护栏
   // 曾断言 `acquire('tts')` 这个错误写法（真机每段合成即抛），现锁死正确接线
-  assert.ok(idx.includes("inferBus').singleton.run('tts'"), 'synthesizeOne 走 bus.run tts 槽')
+  assert.ok(idx.includes("require('./inferBus').singleton") && R('../src/main/companion/speechOrchestrator.js').includes("getInferBus().run('tts'"), 'synthesizeOne 走 bus.run tts 槽')
 
   const asr = R('../src/main/bili/asr-service.js')
   assert.ok(asr.includes("run(\n    'asr'") || asr.includes("singleton.run('asr'") || /run\(\s*'asr'/.test(asr), 'ASR transcribe 走 bus.run asr 槽')
@@ -260,7 +261,7 @@ test('0.54.2 接线静态护栏：探针注入/localLlm 冷加载闸/名单来�
   assert.ok(llm.includes('gameHold()'), 'localLlm.pick 有游戏冷加载闸（游戏期本地模型不存在）')
 })
 
-test('0.54.3 定时内存清理：白名单外已加载模型全部卸载（游戏期白名单为空）', async () => {
+test('0.54.3 定时内存清理：白名单外已加载模型全部卸载（游戏期不清扫）', async () => {
   const bus = createInferBus()
   const posts = []
   bus._setFetch(async (url, opts) => {
@@ -285,10 +286,10 @@ test('0.54.3 定时内存清理：白名单外已加载模型全部卸载（游�
   assert.ok(models.includes('qwen3.5:4b') && models.includes('nomic-embed'), '白名单外全卸')
   assert.ok(posts.every((p) => p.keep_alive === 0), '卸载走 keep_alive:0')
 
-  // 游戏期：白名单为空，27b 也卸
+  // 游戏期不发卸载请求
   posts.length = 0
   bus.setGameProbe(() => true)
   await bus._sweepMemory()
-  assert.ok(posts.some((p) => p.model === 'qwen3.8:27b'), '游戏期连主力也卸（显存全让位）')
+  assert.deepStrictEqual(posts, [], '游戏期禁止清扫')
   bus._reset()
 })

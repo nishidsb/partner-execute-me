@@ -10,6 +10,7 @@ const fs = require('fs')
 const path = require('path')
 const client = require('./client')
 const transcribe = require('./transcribe')
+const bus = require('../companion/inferBus').singleton
 
 const MODELS = transcribe.MODELS
 
@@ -377,6 +378,7 @@ function makeToolExec (home, cfg, cred, log, hooks = {}) {
   const commentOn = () => Boolean(cfg.autoComment && cfg.mentionName && cfg.dmMode !== 'only')
   const dmOn = () => (cfg.dmMode === 'only' || cfg.dmMode === 'both') && Number(cfg.dmUid) > 0
   return async function exec (name, args) {
+    if (bus.isGamePeriod()) return { ok: false, blocked: true, error: 'game-yield' }
     if (hooks.onTool) { try { hooks.onTool(name) } catch { } }
     try {
       switch (name) {
@@ -471,8 +473,10 @@ async function verifyOne (record, { cred, aidCache = new Map() }) {
   if (!meta) { out.how = '取视频信息失败'; out.note = '这条跳过（视频可能已删/不可见）'; return out }
   const jget = async (url) => {
     try {
-      const r = await fetch(url, { headers, signal: AbortSignal.timeout(15000) })
-      const t = await r.text()
+      const t = await bus.guard(async signal => {
+        const r = await fetch(url, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
+        return r.text()
+      })
       try { return JSON.parse(t) } catch { return { code: -999, message: 'not json' } }
     } catch (e) { return { code: -998, message: String(e && e.message ? e.message : e) } }
   }
@@ -524,6 +528,7 @@ async function verifyRecent (home, { max = 6, log = () => { } } = {}) {
   const aidCache = new Map()
   const checked = []
   for (const r of fresh) {
+    if (bus.isGamePeriod()) break
     const res = await verifyOne(r, { cred, aidCache })
     checked.push(res)
     state[String(r.rpid)] = { visible: res.visible, at: now, how: res.how, bv: r.bv, likes: res.likes ?? null }
@@ -594,6 +599,7 @@ function createDuty ({ home, getProvider, log: outerLog }) {
    * 当天已收藏过的 BV 跳过（state.faved 记账）；重复收藏 B站不报错，但少打一次接口。
    */
   const favToday = async (why = 'manual') => {
+    if (bus.isGamePeriod()) return {ok:false,error:'game-yield'}
     const fid = Number(cfg.favFolderId) || 0
     if (fid <= 0) return { ok: false, error: '还没选收藏夹（设置里先选一个）' }
     const cred = client.loadCredential(home)
@@ -681,6 +687,7 @@ function createDuty ({ home, getProvider, log: outerLog }) {
    * provider 由 init 注入（core 的 createProvider，跟聊天同一套厂商配置）。
    */
   const runOnce = async (why = 'manual') => {
+    if (bus.isGamePeriod()) return { started: false, error: 'game-yield' }
     if (running) return { started: false, error: '上一轮还没跑完', busy: true }
     loadCfg()
     const cred = client.loadCredential(home)
@@ -708,30 +715,36 @@ function createDuty ({ home, getProvider, log: outerLog }) {
     const texts = []
     let reply = ''
     try {
-      for (let round = 0; round <= MAX_ROUNDS; round++) {
-        const res = await provider.chat({ messages, tools: defs })
-        reply = String(res.content || '')
-        if (reply.trim()) texts.push(reply.trim())
-        const calls = (res.toolCalls && res.toolCalls.length) ? res.toolCalls : []
-        if (!calls.length) break
-        if (round === MAX_ROUNDS) { log('工具调用超过轮数上限，强制结束'); break }
-        messages.push({
-          role: 'assistant',
-          content: res.content || null,
-          tool_calls: calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }))
-        })
-        for (const tc of calls) {
-          let args = {}
-          try { args = JSON.parse(tc.arguments || '{}') } catch { /* 坏参 → 空参执行 */ }
-          const r = await exec(tc.name, args)
-          usedTools.push(tc.name)
-          const body = JSON.stringify(r).slice(0, 8000)
-          log(`[tool] ${tc.name} → ${body.slice(0, 140)}`)
-          messages.push({ role: 'tool', tool_call_id: tc.id, name: tc.name, content: body })
+      await bus.guard(async signal => {
+        for (let round = 0; round <= MAX_ROUNDS; round++) {
+          signal.throwIfAborted()
+          const res = await provider.chat({ messages, tools: defs, signal })
+          signal.throwIfAborted()
+          reply = String(res.content || '')
+          if (reply.trim()) texts.push(reply.trim())
+          const calls = (res.toolCalls && res.toolCalls.length) ? res.toolCalls : []
+          if (!calls.length) break
+          if (round === MAX_ROUNDS) { log('工具调用超过轮数上限，强制结束'); break }
+          messages.push({
+            role: 'assistant',
+            content: res.content || null,
+            tool_calls: calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }))
+          })
+          for (const tc of calls) {
+            let args = {}
+            try { args = JSON.parse(tc.arguments || '{}') } catch { /* 坏参 → 空参执行 */ }
+            signal.throwIfAborted()
+            const r = await exec(tc.name, args)
+            usedTools.push(tc.name)
+            const body = JSON.stringify(r).slice(0, 8000)
+            log(`[tool] ${tc.name} → ${body.slice(0, 140)}`)
+            messages.push({ role: 'tool', tool_call_id: tc.id, name: tc.name, content: body })
+          }
         }
-      }
+      })
     } catch (e) {
       log(`这一轮模型调用失败：${e && e.message ? e.message : e}`)
+      if (bus.isGamePeriod() || /human-return|user-(talking|voice)/.test(e?.message)) { running = false; return { started: true, ok: false, error: 'interrupted' } }
       reply = ''
     }
 
@@ -764,6 +777,7 @@ function createDuty ({ home, getProvider, log: outerLog }) {
 
   let verifying = false
   const runVerify = async (why = 'manual') => {
+    if (bus.isGamePeriod()) return {ok:false,error:'game-yield'}
     if (verifying) return { ok: false, error: '上一次复核还没跑完' }
     verifying = true
     try {
@@ -786,6 +800,7 @@ function createDuty ({ home, getProvider, log: outerLog }) {
    */
   const tick = () => {
     try {
+      if (bus.isGamePeriod()) return
       loadCfg()                       // 定时器活得比设置页久：每一跳都重读配置
       if (!cfg.peakValley) return
       const now = new Date()

@@ -229,20 +229,24 @@ function gatherSummary (name, now = Date.now()) {
 
 const GT_CN = 'https://www.garlandtools.cn'
 
+function fetchData (f, url, options, error) {
+  return require('../companion/inferBus').singleton.guard(async signal => {
+    const res = await f(url, { ...options, signal: AbortSignal.any([signal, options.signal]) })
+    if (!res.ok) throw new Error(error(res.status))
+    return res.json()
+  })
+}
+
 async function gtSearch (q, fetchImpl) {
   const f = fetchImpl || globalThis.fetch
   const url = GT_CN + '/api/search.php?text=' + encodeURIComponent(q) + '&lang=chs&type=item'
-  const res = await f(url, { headers: { 'User-Agent': 'RyzaAssistant/0.18 (FF14 companion)' }, signal: AbortSignal.timeout(12000) })
-  if (!res.ok) throw new Error('garlandtools.cn 搜索 HTTP ' + res.status)
-  return res.json()
+  return fetchData(f, url, { headers: { 'User-Agent': 'RyzaAssistant/0.18 (FF14 companion)' }, signal: AbortSignal.timeout(12000) }, status => 'garlandtools.cn 搜索 HTTP ' + status)
 }
 
 async function gtItem (id, fetchImpl) {
   const f = fetchImpl || globalThis.fetch
   const url = GT_CN + '/db/doc/item/chs/3/' + id + '.json'
-  const res = await f(url, { headers: { 'User-Agent': 'RyzaAssistant/0.18 (FF14 companion)' }, signal: AbortSignal.timeout(12000) })
-  if (!res.ok) throw new Error('garlandtools.cn 详情 HTTP ' + res.status)
-  return res.json()
+  return fetchData(f, url, { headers: { 'User-Agent': 'RyzaAssistant/0.18 (FF14 companion)' }, signal: AbortSignal.timeout(12000) }, status => 'garlandtools.cn 详情 HTTP ' + status)
 }
 
 /** 配方查询：搜索物品 → 详情 craft 表；材料中文名优先 partials，回退本地 items-zh */
@@ -278,9 +282,7 @@ async function fetchPrice (id, server, fetchImpl) {
   const f = fetchImpl || globalThis.fetch
   const world = encodeURIComponent((server || DEFAULT_SERVER).trim())
   const url = `https://universalis.app/api/v2/${world}/${id}?listings=5&entries=5`
-  const res = await f(url, { signal: AbortSignal.timeout(12000) })
-  if (!res.ok) throw new Error(`Universalis ${res.status}（服务器/物品可能无效）`)
-  return res.json()
+  return fetchData(f, url, { signal: AbortSignal.timeout(12000) }, status => 'Universalis ' + status)
 }
 
 function formatPrice (d, server) {
@@ -309,9 +311,7 @@ const setWikiFetch = (f) => { _wikiFetch = f }
 async function wikiSearch (query, fetchImpl) {
   const f = _wikiFetch || fetchImpl || globalThis.fetch
   const url = 'https://ff14.huijiwiki.com/api.php?action=query&list=search&format=json&srlimit=5&srsearch=' + encodeURIComponent(query)
-  const res = await f(url, { headers: { 'User-Agent': 'RyzaAssistant/0.12 (FF14 companion)' }, signal: AbortSignal.timeout(12000) })
-  if (!res.ok) throw new Error('wiki HTTP ' + res.status)
-  const d = await res.json()
+  const d = await fetchData(f, url, { headers: { 'User-Agent': 'RyzaAssistant/0.12 (FF14 companion)' }, signal: AbortSignal.timeout(12000) }, status => 'wiki HTTP ' + status)
   return (d.query && d.query.search || []).map((s) => ({ title: s.title, snippet: String(s.snippet || '').replace(/<[^>]+>/g, '') }))
 }
 
@@ -512,11 +512,9 @@ async function huntStatus (server, fetchImpl) {
   let lastErr
   for (const u of tries) {
     try {
-      const res = await f(u, { headers: { 'User-Agent': 'RyzaAssistant/0.18 (FF14 companion)' }, signal: AbortSignal.timeout(8000) })
-      if (!res.ok) { lastErr = new Error('HTTP ' + res.status); continue }
-      const d = await res.json()
+      const d = await fetchData(f, u, { headers: { 'User-Agent': 'RyzaAssistant/0.18 (FF14 companion)' }, signal: AbortSignal.timeout(8000) }, status => 'HTTP ' + status)
       return { ok: true, server: server || DEFAULT_SERVER, raw: d, text: '狩猎车次数据见 raw 字段（ffxivhunt.cn）' }
-    } catch (e) { lastErr = e }
+    } catch (e) { lastErr = e; if (/game-yield|human-return|user-(talking|voice)/.test(e.message)) break }
   }
   return { ok: false, error: '狩猎数据站（ffxivhunt.cn）暂时连不上：' + (lastErr && lastErr.message), hint: '过会儿再试，或直接看 https://www.ffxivhunt.cn/' }
 }

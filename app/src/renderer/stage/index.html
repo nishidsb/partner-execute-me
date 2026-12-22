@@ -14,7 +14,6 @@
     width: 372px; height: 292px;
     border-radius: 14px;
     background: rgba(24, 26, 34, 0.82);
-    backdrop-filter: blur(6px);
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
     display: flex; flex-direction: column;
@@ -79,10 +78,9 @@
     box-shadow: inset 0 0 24px rgba(180, 160, 120, .15);
   }
   /* daze */
-  #daze { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; opacity: .9; }
-  #daze .dz-icon { font-size: 34px; animation: breathe 3.5s ease-in-out infinite; }
-  @keyframes breathe { 0%,100% { transform: scale(1); opacity: .7 } 50% { transform: scale(1.12); opacity: 1 } }
-  #daze .dz-text { font-size: 12px; opacity: .75; }
+  #k-daze.on { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; opacity: .9; }
+  #k-daze .dz-icon { font-size: 34px; line-height: 1.3; }
+  #k-daze .dz-text { font-size: 12px; opacity: .75; }
   /* 底栏：她刚说的话 */
   #foot {
     flex: none; padding: 6px 12px 8px;
@@ -137,7 +135,7 @@
           <button id="point-done" class="primary">就这样</button>
         </div>
       </div>
-      <div class="kind" id="k-daze"><div class="dz-icon">💤</div><div class="dz-text">趴着打盹…</div></div>
+      <div class="kind on" id="k-daze"><div class="dz-icon" aria-hidden="true">☕</div><div class="dz-text">在这里陪你一会儿</div></div>
     </div>
     <div id="foot"></div>
   </div>
@@ -199,7 +197,8 @@
       } else if (sc.kind === 'write') {
         $('paper').textContent = ''
       } else if (sc.kind === 'daze') {
-        $('daze').querySelector('.dz-text').textContent = sc.text || '趴着打盹…'
+        $('k-daze').querySelector('.dz-icon').textContent = '💤'
+        $('k-daze').querySelector('.dz-text').textContent = sc.text || '趴着打盹…'
       }
     })
 

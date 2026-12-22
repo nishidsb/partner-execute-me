@@ -103,7 +103,7 @@ function writeJson (f, obj) {
    startedAt/updatedAt 以前不在字段表里，重放出来的投影没有开始时间与最近进展时间，
    startedAt 只能退化成 0 或 updatedAt，blockOf 因此说不出「这是什么时候的事」。
    roleId/workspace 是 C3 的身份：在途活动属于哪个角色/工作区，收尾时不许跟着全局当前角色跑。 */
-const EVENT_FIELDS = ['goal','sessionOutcome','workPlan','workedMs','workAt','returnEvent','completionEvidence','activityId', 'kind', 'status', 'reason', 'progress', 'nextStep', 'artifactRef', 'depth', 'sourceEventIds', 'pauseWhy', 'abandonWhy', 'offlineMs', 'finishedAt', 'startedAt', 'updatedAt', 'roleId', 'workspace', 'subject', 'step']
+const EVENT_FIELDS = ['deferredWriteId','goal','sessionOutcome','workPlan','workedMs','workAt','returnEvent','completionEvidence','activityId', 'kind', 'status', 'reason', 'progress', 'nextStep', 'artifactRef', 'depth', 'sourceEventIds', 'pauseWhy', 'abandonWhy', 'offlineMs', 'finishedAt', 'startedAt', 'updatedAt', 'roleId', 'workspace', 'subject', 'step']
 function appendLedger (dir, op, proj, at) {
   const f = ledgerFile(dir)
   if (!f) return false
@@ -272,6 +272,24 @@ function checkedClaimReview(p,{body=workBody(p),chunks=p.workPlan?.chunks,receip
   return review.validateAggregateReceipt(receipt,context)
  }catch{return null}
 }
+// Receipts are checkpoints only. Revalidate every window on resume, and
+// require the ordinary aggregate receipt before any phase or file is committed.
+function checkpointReview (id, {dir, now, receipts, revision, correction}) {
+  const p = getById(dir, id), plan = p?.workPlan
+  if (p?.status !== 'running' || p.kind !== 'write' || p.goal?.type === 'project' || plan?.version !== 2 ||
+      !artifactValid(p.artifactRef) || !Array.isArray(receipts) || !receipts.length) return null
+  if (correction && (plan.correctionAttempt?.status !== 'started' || plan.correctionAttempt.claimRevision !== revision ||
+      typeof correction !== 'string' || correction.length > 12000)) return null
+  const progress = { revision, artifact: p.artifactRef.sha256, receipts,
+    ...(correction && {correction, correctionSha256: digest(correction)}) }
+  if (Buffer.byteLength(JSON.stringify(progress)) > 256 * 1024) return null
+  p.workPlan.claimProgress = progress
+  if (!save(dir,p)) return null
+  const saved = current(dir)
+  if (saved?.activityId !== id || JSON.stringify(saved.workPlan?.claimProgress) !== JSON.stringify(progress)) return null
+  appendLedger(dir, 'review-checkpoint', saved, now)
+  return saved
+}
 // Adopt a source review for unchanged legacy inflight work without replaying a
 // completed editorial phase or rewriting its original source snapshot.
 function noteClaimReview(id,o={}){
@@ -283,7 +301,7 @@ function noteClaimReview(id,o={}){
  const phases=p.workPlan.phases||[],last=phases.at(-1)
  if(!last||last.outputSha256!==p.artifactRef.sha256)return null
  const sidecar={sourceReviewVersion:1,claimReview:o.claimReview,claimRevision:revision}
- p.workPlan={...p.workPlan,...sidecar,legacySourceReviewBlocked:!reviewed.ok,phases:phases.map((row,index)=>index===phases.length-1?{...row,...sidecar}:row)}
+ p.workPlan={...p.workPlan,claimProgress:null,...sidecar,legacySourceReviewBlocked:!reviewed.ok,phases:phases.map((row,index)=>index===phases.length-1?{...row,...sidecar}:row)}
  if(!save(o.dir,p))return null
  const saved=current(o.dir)
  if(saved?.workPlan?.claimReview?.receiptSha256!==o.claimReview.receiptSha256)return null
@@ -335,7 +353,7 @@ function attachPendingClaimReview(id,o={}){
  if(!o.claimReview&&!String(o.reviewFailure||'').trim())return null
  const sidecar={sourceReviewVersion:1,claimRevision:revision,claimReview:o.claimReview||null,claimReviewAttempted:true,
   ...(reviewed?.ok?{}:{status:'needs-review',reviewFailure:String(o.reviewFailure||reviewed?.reason||'source-review-unresolved').slice(0,2000)})}
- p.workPlan={...p.workPlan,sourceReviewVersion:1,claimRevision:revision-1,pendingPhase:{...pending,...sidecar}}
+ p.workPlan={...p.workPlan,claimProgress:null,sourceReviewVersion:1,claimRevision:revision-1,pendingPhase:{...pending,...sidecar}}
  if(!save(o.dir,p))return null
  const saved=current(o.dir),restored=saved?.workPlan?.pendingPhase
  if(restored?.afterSha256!==pending.afterSha256||restored.next!==next||restored.claimReviewAttempted!==true||restored.claimRevision!==revision||restored.claimReview?.receiptSha256!==o.claimReview?.receiptSha256)return null
@@ -353,6 +371,7 @@ function stageRevision(id,o={}){
  const contract=claimContract(p,o);if(!contract.valid)return null
  const sourceReviewVersion=contract.required?1:0
  if(sourceReviewVersion===1&&(o.claimRevision!==(p.workPlan.claimRevision??0)+1||!checkedClaimReview(p,{body:next,chunks,receipt:o.claimReview,revision:o.claimRevision})?.ok))return null
+ delete p.workPlan.claimProgress
  p.workPlan.pendingPhase={phase:'revise',beforeSha256:digest(body),afterSha256:digest(next),next,chunks,reason:String(o.reason).slice(0,2000),at,modelWaitMs:Math.max(0,Number(o.modelWaitMs)||0),activeMs:Math.max(0,Number(o.activeMs)||0),
   ...(sourceReviewVersion===1?{sourceReviewVersion,claimReview:o.claimReview,claimRevision:o.claimRevision}:{})}
  if(!save(o.dir,p))return null
@@ -407,7 +426,7 @@ function notePhase(id,o={}){
  const row={phase,inputSha256:inputSha,outputSha256:outputSha,at,activeMs,modelWaitMs:Math.max(0,Math.min(3600000,Number(o.modelWaitMs)||0)),nextAt,
   finding,noIssues:o.noIssues===true,reason,changed:o.changed===true,sourceSha256:String(o.sourceSha256||''),outsideSha256:p.kind==='write'?outsideDigest(body,chunks):'',checks:Array.isArray(o.checks)?o.checks.map(x=>String(x).slice(0,160)).slice(0,12):[],chunks:p.kind==='write'?chunks.map(c=>({from:c.from,to:c.to,sha256:c.sha256,chars:Number(c.chars)||0})):[],
   ...(sourceReviewVersion===1&&phase!=='draft'?{sourceReviewVersion,claimReview,claimRevision}:{})}
- const next={...p,nextStep:({draft:'稍后重读本次手记',reread:'依据重读结果修改或保留原稿',revise:'检查这篇手记并收尾',close:'稍后回来分享这篇手记',prepare:'按模拟食谱继续下一阶段',cook:'核对模拟做饭的收尾',complete:'稍后回来聊聊模拟活动'})[phase]||'',workPlan:{...p.workPlan,pendingPhase:null,phases:[...phases,row],chunks:row.chunks.length?row.chunks:p.workPlan.chunks,nextAt,
+ const next={...p,nextStep:({draft:'稍后重读本次手记',reread:'依据重读结果修改或保留原稿',revise:'检查这篇手记并收尾',close:'稍后回来分享这篇手记',prepare:'按模拟食谱继续下一阶段',cook:'核对模拟做饭的收尾',complete:'稍后回来聊聊模拟活动'})[phase]||'',workPlan:{...p.workPlan,claimProgress:null,pendingPhase:null,phases:[...phases,row],chunks:row.chunks.length?row.chunks:p.workPlan.chunks,nextAt,
   simulationMs:p.kind==='cook'?Math.min(p.workPlan.sampledDurationMs||0,(phases.length+1)*(p.workPlan.sampledDurationMs||0)/3):0,
   ...(sourceReviewVersion===1?{sourceReviewVersion,...(phase!=='draft'?{claimReview,claimRevision}:{})}:{})},workedMs:p.kind==='cook'?0:(Number(p.workedMs)||0)+activeMs,workAt:at,updatedAt:at,step:phase}
  if(phase==='complete'||phase==='close')next.workPlan.finishAfterAt=nextAt
@@ -506,6 +525,10 @@ function begin (opts) {
   p.goal=o.goal||{type:p.kind==='write'?'work-unit':p.kind==='cook'?'simulation':'activity'}
  const estimate=estimateWork({kind:p.kind,targetChars:o.targetChars,rand:o.rand})
  p.workPlan={...estimate,supervised:o.supervised===true,...(o.supervised===true&&p.goal?.type!=='project'?{version:2,phases:[],expectedActiveMs:0,expectedPacingMs:estimate.expectedMs,nextAt:0,simulationMs:0,sampledDurationMs:p.kind==='cook'?estimate.expectedActiveMs:0}:{})}
+  if (o.deferWrite && p.kind !== 'write' && prev?.roleId === p.roleId && prev.workspace === p.workspace) {
+    const id = prev.kind === 'write' && prev.status === 'paused' ? prev.activityId : prev.deferredWriteId
+    if (id) p.deferredWriteId = id
+  }
   p.status = 'running'
   p.progress = p.progress && p.progress.text ? p.progress : { text: String(o.initialText || '').slice(0, 300), at: t }
   p.sourceEventIds = p.sourceEventIds || []
@@ -620,6 +643,48 @@ function pause (id, opts) {
   if(!save(o.dir, next))return null
   appendLedger(o.dir, 'pause', next, t)
   return next
+}
+
+// Resolve an explicit pointer across bounded rotations. Reject damaged or
+// ambiguous history rather than taking an older version of a withdrawn draft.
+function archivedWrite (dir, id) {
+  const folder = dirOf(dir)
+  if (!folder) return null
+  try {
+    const files = fs.readdirSync(folder).filter(name => name === 'ledger.jsonl' || /^ledger\.old-.*\.jsonl$/.test(name))
+      .map(name => ({ name, stat: fs.lstatSync(path.join(folder, name)) }))
+      .sort((a,b) => (b.name === 'ledger.jsonl') - (a.name === 'ledger.jsonl') || b.stat.mtimeMs - a.stat.mtimeMs)
+    let remaining = 4 * 1024 * 1024
+    for (const { name, stat } of files.slice(0,4)) {
+      if (!stat.isFile() || stat.size > remaining) return null
+      remaining -= stat.size
+      const lines = fs.readFileSync(path.join(folder, name), 'utf8').split('\n')
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].trim()) continue
+        const row = JSON.parse(lines[i])
+        if (row.activityId === id) return row
+      }
+    }
+  } catch {}
+  return null
+}
+
+// A lightweight scene may temporarily own current.json. Only its explicit
+// pointer can resume the last paused write, never a scan for arbitrary drafts.
+function deferredWrite (dir, roleId, restore = false, now = Date.now()) {
+  const owner = current(dir)
+  if (!owner?.deferredWriteId || owner.workspace !== dir || owner.roleId !== roleId || owner.status === 'running') return null
+  const row = archivedWrite(dir, owner.deferredWriteId)
+  if (row?.kind !== 'write' || row.status !== 'paused' || row.workspace !== dir || row.roleId !== roleId) return null
+  const projection = Object.fromEntries(EVENT_FIELDS.filter(k => k in row).map(k => [k, row[k]]))
+  if (!restore) return projection
+  if (owner.status === 'done' && owner.returnEvent?.status === 'pending') {
+    if (!noteReturn(owner.activityId, { dir, status: 'cancelled', now })) return null
+    try { returnCancelSink?.(owner, { dir, now, why: 'activity-replaced' }) } catch {}
+  }
+  if (!save(dir, projection)) return null
+  appendLedger(dir, 'restore', projection, now)
+  return projection
 }
 
 function resume (id, opts) {
@@ -969,7 +1034,7 @@ function blockOf (proj, o) {
     '只说到上面这个程度，没做到的别声称做到了】\n· ' + parts.join('；')
 }
 
-module.exports = { generation, estimateWork, noteReturn, noteWritten, noteWork, checkpointWork, prepareWork, artifactSnapshot, artifactValid, completeEvidence, notePhase, noteClaimReview, noteReviewCandidate, attachPendingClaimReview, noteCorrectionAttempt, claimReviewContract:claimContract, readyPhase, stageRevision, workProjection, workDiscussion, discussionForActivity, workProjectionForActivity,
+module.exports = { generation, estimateWork, noteReturn, noteWritten, noteWork, checkpointWork, checkpointReview, prepareWork, artifactSnapshot, artifactValid, completeEvidence, notePhase, noteClaimReview, noteReviewCandidate, attachPendingClaimReview, noteCorrectionAttempt, claimReviewContract:claimContract, readyPhase, stageRevision, workProjection, workDiscussion, discussionForActivity, workProjectionForActivity,
   STALE_MS, KIND_LABEL, setWsDir, setFinishSink, setReturnCancelSink, current, recent, currentFile, ledgerFile,
-  begin, step, pause, resume, finish, reconcile, rebuildFromLedger, blockOf, dirOf, noteMaterialResult, materialHistory
+  begin, step, pause, resume, deferredWrite, finish, reconcile, rebuildFromLedger, blockOf, dirOf, noteMaterialResult, materialHistory
 }

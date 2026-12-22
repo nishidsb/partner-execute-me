@@ -12,6 +12,8 @@ const REGISTRY = { openai: openaiCompat, anthropic, gemini, mock, chatgpt }
  * fn(opts, err) → 用本地参数调 openaiCompat.chat 返回同形状结果；失败可抛原错。
  * 切换守卫：主人主动中断（signal.aborted）绝不切；流已吐字（onDelta 被调过）不切
  *（同一句话说两遍的风险）。 */
+let inferenceGuard = null
+export function setInferenceGuard (guard) { inferenceGuard = guard }
 let FALLBACK = null
 export function setChatFallback (fn) { FALLBACK = fn || null }
 
@@ -33,19 +35,23 @@ export function createProvider (providerCfg) {
     // （thinking 模式要求回传 reasoning_content），以前只能猜 config，猜错就整轮 400。
     baseUrl: providerCfg.baseUrl,
     model: providerCfg.model,
-    chat: async (opts) => {
-      let emitted = false
-      const wrapped = opts.onDelta ? (t) => { emitted = true; return opts.onDelta(t) } : undefined
+    chat (opts) {
+      return inferenceGuard ? inferenceGuard(signal => send({ ...opts, signal }),
+        { signal: opts.signal, background: opts.background !== false }) : send(opts)
+    }
+  }
+  async function send (opts) {
+    let emitted = false
+    const wrapped = opts.onDelta ? (t) => { emitted = true; return opts.onDelta(t) } : undefined
+    try {
+      return await rawChat({ ...opts, onDelta: wrapped })
+    } catch (err) {
+      if (!FALLBACK || (opts.signal && opts.signal.aborted) || emitted) throw err
       try {
-        return await rawChat({ ...opts, onDelta: wrapped })
-      } catch (err) {
-        if (!FALLBACK || (opts.signal && opts.signal.aborted) || emitted) throw err
-        try {
-          return await FALLBACK(opts, err)
-        } catch (fbErr) {
-          // 备胎也失败 → 抛原错（云端错误信息更有分诊价值）
-          throw err
-        }
+        return await FALLBACK(opts, err)
+      } catch (fbErr) {
+        // 备胎也失败 → 抛原错（云端错误信息更有分诊价值）
+        throw err
       }
     }
   }

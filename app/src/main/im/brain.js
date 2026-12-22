@@ -18,6 +18,7 @@ const { readableText } = require('../../shared/reply-text')
 /* 0.86.0（第二轮 A2）：QQ 也是真实聊天入口——他在 QQ 上说话时，
    她手上正在写的东西同样要让位，聊完同样要能续接。只 begin/end，不自己决定让位细节。 */
 const chatLife = require('../companion/chatLifecycle')
+const bus = require('../companion/inferBus').singleton
 
 /** FF14 专属角色模块（懒加载：数据包缺失时返回 null，退化为普通聊天） */
 let _ff14 = null
@@ -490,6 +491,7 @@ function createBrain ({ home, getProvider, getContext, send, callApi = null, syn
    *  0.18.0 M1：images（OpenAI 视觉格式 content 段）非空时最后一条 user 消息用多模态数组；
    *  历史只存文本（[图片] 占位来自 segmentsToText），端点不收图（400）自动降级纯文本重试。 */
   async function generate (ev, text, atMe, images = []) {
+    if (bus.isGamePeriod()) return ''
     const perm = permOf(cfg, ev)
     const provider = getProvider && getProvider()
     if (!provider) throw new Error('模型服务不可用')
@@ -739,6 +741,7 @@ function createBrain ({ home, getProvider, getContext, send, callApi = null, syn
   }
 
   async function execImTool (name, args, tctx) {
+    if (bus.isGamePeriod()) return { ok: false, error: 'game-yield' }
     // 0.18.0 M10：主人专属电脑工具（挂载时已验过 isOwner；这里再验一道防工具名滥用）
     if (name.startsWith('pc_')) {
       const cfgNow = loadCfg()
@@ -898,6 +901,7 @@ function createBrain ({ home, getProvider, getContext, send, callApi = null, syn
     if (!segs.length) return []
     const out = []
     for (const s of segs.slice(0, 8)) {
+      if (bus.isGamePeriod()) return []
       try {
         let src = s.url
         if (!src && s.file && callApi) {
@@ -908,9 +912,10 @@ function createBrain ({ home, getProvider, getContext, send, callApi = null, syn
         let buf = null
         if (/^file:\/\//i.test(src)) buf = fs.readFileSync(fileURLToPath(src))
         else if (/^https?:\/\//i.test(src)) {
-          const res = await fetch(src, { signal: AbortSignal.timeout(15000) })
-          if (!res.ok) continue
-          buf = Buffer.from(await res.arrayBuffer())
+          buf = await bus.guard(async signal => {
+            const res = await fetch(src, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
+            return res.ok ? Buffer.from(await res.arrayBuffer()) : null
+          })
         } else if (src && fs.existsSync(src)) buf = fs.readFileSync(src)
         if (!buf || buf.length < 1024 || buf.length > 4 * 1024 * 1024) continue
         out.push({ type: 'image_url', image_url: { url: `data:${sniffMime(buf)};base64,${buf.toString('base64')}` } })
@@ -966,7 +971,7 @@ function createBrain ({ home, getProvider, getContext, send, callApi = null, syn
   }
 
   /** OneBot 事件入口（onebot.onEvent 接这里） */  async function handleEvent (ev) {
-    if (!ev || ev.post_type !== 'message') return
+    if (!ev || ev.post_type !== 'message' || bus.isGamePeriod()) return
     if (ev.message_type !== 'group' && ev.message_type !== 'private') return
     // 配置现读：设置页/手改配置即时生效，不用重启（白名单、概率、限速都是判定时就要最新值）
     loadCfg()

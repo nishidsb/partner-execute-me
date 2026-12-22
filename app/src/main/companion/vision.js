@@ -51,7 +51,11 @@ function configure (o) {
 }
 
 /** GET /api/tags → 挑一个视觉模型。返回 { ok, model } | { ok:false, reason } */
-async function probe (force) {
+async function probe (force, signal) {
+  if (inferBus.isGamePeriod()) return {ok:false, reason:'game-yield'}
+  return inferBus.guard(s => probeRequest(force, s), {signal}).catch(() => ({ok:false,reason:'cancelled'}))
+}
+async function probeRequest (force, signal) {
   const now = Date.now()
   const settings = { ...cfg }
   // Desktop performance fix (2026-11-20): text and vision used different 4B runners.
@@ -67,7 +71,7 @@ async function probe (force) {
     return { ok: false, reason: 'ollama 不可达（刚试过）' }
   }
   try {
-    const r = await fetchImpl(settings.base + '/api/tags', { signal: AbortSignal.timeout(3000) })
+    const r = await fetchImpl(settings.base + '/api/tags', { signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) })
     if (!r.ok) throw new Error('HTTP ' + r.status)
     const j = await r.json()
     const names = (j.models || []).map((m) => String(m.name || ''))
@@ -106,13 +110,14 @@ async function probe (force) {
  */
 async function describe (image, question, opts) {
   try {
-    return await inferBus.run('llm', () => describeRequest(image, question, opts), { strict: true, maxWaitMs: 1500, signal: opts?.signal })
+    return await inferBus.run('llm', signal => describeRequest(image, question, { ...opts, signal }), { strict: true, maxWaitMs: 1500, signal: opts?.signal })
   } catch { return { ok: false, reason: '本地视觉资源忙，未发出请求' } }
 }
 
 async function describeRequest (image, question, opts) {
   const o = opts || {}
-  const p = await probe()
+  const p = await probe(false, o.signal)
+  if (o.signal?.aborted || inferBus.isGamePeriod()) return {ok:false,reason:'yield'}
   if (!p.ok) return p
   const url = /^data:image\//.test(String(image))
     ? String(image)
@@ -139,7 +144,7 @@ async function describeRequest (image, question, opts) {
     const r = await fetchImpl(cfg.base + '/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(o.timeoutMs || 120000),
+      signal: AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs || 120000)]),
       body: JSON.stringify(reqBody)
     })
     if (!r.ok) {

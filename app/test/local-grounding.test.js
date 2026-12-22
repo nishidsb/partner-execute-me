@@ -133,3 +133,11 @@ test('digital writing context does not authorize hand or fresh ink details; sour
   const observed = actorBundle('核验记录：现在的手腕还在小屏幕前悬着，墨迹刚落下新的段落。', 'physical-observation')
   assert.equal(grounding.validate(text, {mode:'personal-note', sourceBundle:observed, roleId:'r', workspace:'fixture'}).ok, true)
 })
+
+test('a digital note needs evidence for ink on the author’s fingers', () => {
+  const text = '我低头看着手指上那一道蓝色墨水，擦了好久才擦掉。'
+  const ctx = { mode:'personal-note', roleId:'r', workspace:'fixture' }
+  assert.equal(grounding.validate(text, ctx).claims[0].kind, 'unsupported-physical-gesture')
+  assert.equal(grounding.validate('我并没有手指上那一道蓝色墨水。', ctx).ok, true)
+  assert.equal(grounding.validate(text, { ...ctx, sourceBundle:actorBundle(text, 'physical-observation') }).ok, true)
+})

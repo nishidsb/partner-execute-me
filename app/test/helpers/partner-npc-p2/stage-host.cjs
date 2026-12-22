@@ -59,6 +59,8 @@ module.exports = function fixture (out, options = {}) {
     talkFreeNow: () => true, userAwakeNow: () => true,
     activeExpressionGate: () => busy ? { ok: false, why: 'busy' } : { ok: true },
     localSelfWorkAdmission: () => busy ? { ok: false, why: 'user-talking' } : { ok: true },
+    stageGate: () => busy ? {ok:false,why:'user-talking'} : {ok:true}, stageAway: () => false,
+    stageWriter: () => ({route:()=>({local:true}), open:()=>({write:provider})}),
     stage: new Proxy({}, { get: () => () => {} }), llm: {}, chatForTalk: provider,
     sayNarration: async text => { delivered.push({ text, role, workspace: ws }); return { displayed: true } },
     sleepPolicy: { block: () => '' }, nudgeRec: {},

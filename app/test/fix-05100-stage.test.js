@@ -110,19 +110,20 @@ function mkEnv (over = {}) {
   if (llmLine !== undefined) env.llmLine = llmLine
   const deps = {
     cfgGet: () => env.cfg,
+    roleId: () => 'test-stage',
     log: () => { },
     stage: env.stage,
     llm: {
       chatOnce: async () => env.llmLine,
       chatStreamWriting: async (args) => {
         calls.localWrites.push({ taskKind: args.taskKind, maxTokens: args.maxTokens, messages: args.messages })
-        if (args.onDelta) args.onDelta('テスト。')
-        return { content: 'テスト。今日は静かだった。' }
+        if (args.onDelta) args.onDelta('合成片段。')
+        return { content: '合成片段。我想把这一页留下来。' }
       },
       chatStreamAuto: async (args) => {
         calls.cloudWrites++
-        if (args.onDelta) args.onDelta('テスト。')
-        return 'テスト。今日は静かだった。'
+        if (args.onDelta) args.onDelta('合成片段。')
+        return '合成片段。我想把这一页留下来。'
       }
     },
     llmCfg: () => ({ baseUrl: 'http://x', apiKey: 'k', model: 'm', replyLang: 'ja' }),
@@ -153,14 +154,8 @@ function mkEnv (over = {}) {
 }
 
 test('0.51.0 bili 场景：真实数据上屏 + 自语限量 + 记账', async () => {
-  const { inst, env, tmp } = mkEnv()
-  const origRnd = Math.random
-  Math.random = () => 0.1 // → bili
-  try {
-    await inst.runSession()
-  } finally {
-    Math.random = origRnd
-  }
+  const { inst, env, tmp } = mkEnv({ pickScene: () => 'bili' })
+  await inst.runSession()
   assert.strictEqual(env.calls.scenes[0].kind, 'bili', 'bili 场景骨架')
   assert.strictEqual(env.calls.scenes[0].items.length, 6, '第一屏 6 条真实热门')
   assert.ok(env.calls.scenes.some((s) => s.items.some((v) => v.sel)), '有挑中的视频高亮')
@@ -190,7 +185,7 @@ test('0.51.0 write 场景：本地模型流式写字 + 真实落盘', async () =
   assert.ok(env.calls.appends.length >= 1, '逐字上屏至少一次')
   const note = path.join(env.space, '小屏幕手记.md')
   assert.ok(fs.existsSync(note), '小屏幕手记真实落盘')
-  assert.ok(fs.readFileSync(note, 'utf8').includes('テスト'), '流式产出内容在盘上')
+  assert.ok(fs.readFileSync(note, 'utf8').includes('合成片段'), '流式产出内容在盘上')
 })
 
 test('0.51.0 深夜：只打盹、零自语', async () => {
@@ -206,20 +201,23 @@ test('0.51.0 深夜：只打盹、零自语', async () => {
   assert.strictEqual(env.calls.says.length, 0, '深夜不说话')
 })
 
-test('0.51.0 闸门：busy/晚安静默/autonomy 会场/每日上限/冷却', async () => {
+test('0.51.0 闸门：busy/晚安静默/autonomy 会场/在场自语上限/冷却', async () => {
   for (const gate of ['isBusy', 'sleepQuiet', 'autonomyBusy']) {
     const { inst } = mkEnv({ [gate]: () => true })
     await inst.tick()
     assert.strictEqual(inst.status().running, false, gate + ' 时不起场')
   }
-  // 每日上限：DAILY_MAX=8
+  // 第九场仍展示，自语不再增加。
   const { inst, env } = mkEnv({ pickScene: () => 'daze' })   // 最便宜的一场
   for (let i = 0; i < 8; i++) { env.clock += 30 * 60 * 1000; await inst.runSession() }
   const before = inst.status().today
   assert.strictEqual(before, 8, '8 场记账')
-  env.clock += 30 * 60 * 1000
-  await inst.tick()
-  assert.strictEqual(inst.status().running, false, '到量不再起场')
+  env.clock = inst.status().nextAt + 1
+  const said = env.calls.says.length
+  inst.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.strictEqual(inst.status().today, 9, '到量仍完成轻活动')
+  assert.strictEqual(env.calls.says.length, said, '自语次数不增加')
   // 冷却：runSession 后 nextAt 在未来，tick 不起场
   const { inst: inst2, env: env2 } = mkEnv({ pickScene: () => 'daze' })
   await inst2.runSession()
@@ -240,12 +238,12 @@ test('0.52.3 write 场景：真实记忆/最近聊天/旧手记必须进提示�
       '【你们最近真实聊过的（写进小本本的只能是这里真实发生的事）】\n主人：浏览器修好了\n她：那就好',
     tastes: () => [{ what: '修好东西之后的踏实感' }],
     llm: {
-      chatOnce: async () => 'テスト。',
+      chatOnce: async () => '合成片段。',
       chatStreamWriting: async (args) => {
         prompt = args.messages.map((m) => m.content).join('\n')
         env.calls.localWrites.push({taskKind:args.taskKind,maxTokens:args.maxTokens})
-        if (args.onDelta) args.onDelta('テスト。')
-        return { content: 'テスト。' }
+        if (args.onDelta) args.onDelta('合成片段。')
+        return { content: '合成片段。' }
       },
       chatStreamAuto: async (args) => {
         throw new Error('writing must never use cloud/autofallback route')
@@ -261,17 +259,17 @@ test('0.52.3 write 场景：真实记忆/最近聊天/旧手记必须进提示�
   assert.ok(prompt.includes('修好了浏览器'), '记忆内容必须真实带上')
   assert.ok(prompt.includes('主人：') || prompt.includes('她：'), '最近聊天注入')
   assert.ok(prompt.includes('11-09 21:00'), '旧手记必须带上（日记连续性）')
-  assert.ok(prompt.includes('不许编'), '反编造铁律在提示词里')
-  assert.ok(prompt.includes('简体中文') && prompt.includes('禁止日语'), '0.52.4 小本本必须钉死中文（人设是日语说话，不钉会跟着写日文）')
-  assert.ok(prompt.includes('小本本里最近写过的话'), '旧手记注入有引导语')
+  assert.match(prompt,/没有材料支持的具体经历、身体动作和环境细节不要编造/)
+  assert.match(prompt,/全文简体中文/)
+  assert.match(prompt,/引用材料：只证明原话或原文，不证明作者亲历/)
   // 落盘不受影响
   const note = fs.readFileSync(path.join(env.space, '小屏幕手记.md'), 'utf8')
-  assert.ok(note.includes('テスト'), '新条目照常追加落盘')
+  assert.ok(note.includes('合成片段'), '新条目照常追加落盘')
   assert.equal(env.calls.localWrites[0].taskKind,'writing')
   assert.equal(env.calls.cloudWrites,0,'写作不得触发chatStreamAuto云端回退')
 })
 
-test('角色写随笔无论free开关如何都只走local4b写作lane；本地不可用不回退云端', async () => {
+test('注入本地单通道的写作场次，不允许绕过预算走自动云端回退', async () => {
   let cloudCalls=0,localCalls=0,cloudCfgReads=0
   const {inst,env}=mkEnv({
     cfg:{stageOn:true,stageVoiceOn:true,talkFreeOn:false},

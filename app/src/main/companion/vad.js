@@ -49,15 +49,17 @@ function resetForTest () {
   log = () => { }
 }
 
-async function downloadModel () {
+async function downloadModel (signal) {
   if (modelPath && fs.existsSync(modelPath)) return { ok: true }
   if (!modelPath) return { ok: false, reason: '模型路径没配置' }
   fs.mkdirSync(path.dirname(modelPath), { recursive: true })
   for (const url of MODEL_URLS) {
     try {
-      const res = await fetch(url)
+      signal.throwIfAborted()
+      const res = await fetch(url, { signal })
       if (!res.ok) continue
       const ab = await res.arrayBuffer()
+      signal.throwIfAborted()
       if (ab.byteLength < 512 * 1024) continue // silero_vad.onnx 约 1.7~2.2MB，太小说明下到的是错误页
       const tmp = modelPath + '.part'
       fs.writeFileSync(tmp, Buffer.from(ab))
@@ -72,10 +74,13 @@ async function downloadModel () {
 }
 
 async function ensure () {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,reason:'game-yield'}
   if (vad) return { ok: true }
   if (probing) return probing
-  probing = (async () => {
-    if (fs.existsSync(modelPath) || (await downloadModel()).ok) {
+  probing = require('./inferBus').singleton.guard(async signal => {
+    const model = await downloadModel(signal)
+    signal.throwIfAborted()
+    if (model.ok) {
       try {
         const sherpa = require('sherpa-onnx-node')
         vad = new sherpa.Vad({
@@ -97,9 +102,8 @@ async function ensure () {
         return { ok: false, reason: 'VAD 引擎加载失败：' + (e && e.message).slice(0, 80) }
       }
     }
-    const r = await downloadModel()
-    return r.ok ? { ok: true } : r
-  })()
+    return model
+  }, {background:false}).catch(() => ({ok:false,reason:'cancelled'}))
   const r = await probing
   probing = null
   return r
@@ -124,6 +128,7 @@ function resampleLinear (samples, from, to) {
  * 纯内存、算完即弃；引擎没就绪返回 ok:false（闸不生效，诚实降级）。
  */
 function speechRatio (samples, sr) {
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,reason:'game-yield'}
   if (!samples || !samples.length) return { ok: false, reason: '没有音频' }
   if (!vad) return { ok: false, reason: 'VAD 引擎没就绪' }
   try {

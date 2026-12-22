@@ -24,7 +24,7 @@ const KEEPALIVE_TTL = '45m'
  * 多模型轮换的代价就是堆积——27b 驻留 45m、小模型用过默认滑出 5min、嵌入类常驻，
  * 全加起来显存/内存就被吃穿了（真机实锤：27b 总占用 18.4GB 里显存只装下 6.6GB，
  * 其余全压内存）。清理器每 30min 查 /api/ps（Ollama 已加载清单，带 size_vram），
- * 白名单外全部 keep_alive:0 卸载：非游戏期只留主力，游戏期全清。
+ * 白名单外全部 keep_alive:0 卸载：非游戏期只留主力，游戏期禁止查询及清扫。
  * 正在生成的请求不受影响（keep_alive 只管空闲驻留时长，Ollama 生成完才卸）。 */
 const SWEEP_INTERVAL_MS = 30 * 60 * 1000
 
@@ -125,49 +125,50 @@ function createInferBus () {
   const GAME_EXIT_RESIDENT_MS = 10 * 60 * 1000
   let resumeTimer = null
 
-  /* 0.78.3 探针粘性 + 游戏守望清理：真机实锤（2026-11-17 15:44~15:58）游戏每 1~2 分钟掉一次
-   * 全屏（NORMAL 窗口），原始探针在窗口里抖成 false → localLlm pick('auto') 放行 → 挂机活动/
-   * 碎碎念搭话重新加载模型（keep_alive 45m 钉死）→ llama-server 全场吃 ~7GB 内存。
-   * 粘性：一旦判真保持 gameHoldMs（真值刷新计时），hold 内 gameHold/isGamePeriod/心跳 skip
-   * 恒为 true；60s 游戏守望在 hold 期间把已加载模型 sweep 干净（无受害者零成本）。
-   * hold 到期自动停守望。gameAuto 行为层（缩小/挪窝）不受影响——这里只管推理让位。 */
+  // Sticky protection covers short focus drops. Entering it performs no I/O.
   const GAME_SESSION_HOLD_MS = 10 * 60 * 1000
   let gameHoldMs = GAME_SESSION_HOLD_MS
   let gameSticky = { on: false, at: 0 }
-  let gameWatchTimer = null
-  let gameSweepBusy = false
-  function startGameWatch () {
-    if (gameWatchTimer) return
-    gameWatchTimer = setInterval(() => {
-      let on = false
-      try { on = probeSticky() } catch { return }
-      if (!on || gameSweepBusy) return
-      gameSweepBusy = true
-      sweepMemory().catch(() => { }).finally(() => { gameSweepBusy = false })
-    }, 60 * 1000)
-    if (gameWatchTimer.unref) gameWatchTimer.unref()   // 不吊进程（防饿死定时器老坑同款）
+  let blocked = false
+  const pending = new Set()
+  const gameListeners = new Set()
+  function cancel (reason, all = false) {
+    for (const job of [...pending]) {
+      if (all || job.background) job.ctrl.abort(new Error(reason))
+    }
+  }
+  function observeInput (source, onHuman) {
+    let seq = source.snapshot().humanSeq
+    return source.on('snapshot', s => {
+      if (s.humanSeq <= seq || !Number.isSafeInteger(s.humanSeq)) return
+      seq = s.humanSeq
+      cancel('human-return')
+      onHuman?.()
+    })
   }
   function probeSticky () {
-    if (!gameProbe) return false
     let raw = false
-    try { raw = !!gameProbe() } catch { raw = false }
+    try { raw = !!gameProbe?.() } catch { }
     const now = Date.now()
-    if (raw) {
-      const first = !gameSticky.on
-      gameSticky = { on: true, at: now }
-      if (!gameWatchTimer) startGameWatch()
-      if (first && !gameSweepBusy) {
-        gameSweepBusy = true
-        sweepMemory().catch(() => { }).finally(() => { gameSweepBusy = false })
-      }
-      return true
-    }
-    if (gameSticky.on && now - gameSticky.at < gameHoldMs) return true
-    if (gameSticky.on) {
-      gameSticky = { on: false, at: 0 }
-      if (gameWatchTimer) { clearInterval(gameWatchTimer); gameWatchTimer = null }
-    }
-    return false
+    if (raw) gameSticky = { on: true, at: now }
+    else if (gameSticky.on && now - gameSticky.at >= gameHoldMs) gameSticky.on = false
+    return gameSticky.on
+  }
+  // A lease starts before any queue wait and ends after the response body. Link
+  // cancellation both to the owner and to foreground events, including cloud I/O.
+  async function guard (fn, { signal, background = true } = {}) {
+    if (isGamePeriod()) throw Error('game-yield')
+    signal?.throwIfAborted?.()
+    if (signal?.aborted) throw Error('cancelled')
+    const job = { ctrl: new AbortController(), background }
+    const linked = signal ? AbortSignal.any([signal, job.ctrl.signal]) : job.ctrl.signal
+    pending.add(job)
+    try {
+      const result = await fn(linked)
+      linked.throwIfAborted()
+      if (isGamePeriod()) throw Error('game-yield')
+      return result
+    } finally { pending.delete(job) }
   }
 
   function pumpSide () {
@@ -177,22 +178,33 @@ function createInferBus () {
 
   /** 0.54.3 此刻是否游戏让位期（人工 gameMode 或 0.78.3 粘性探针判定） */
   function isGamePeriod () {
-    if (gameMode) return true
-    return probeSticky()
+    const on = gameMode || probeSticky()
+    if (on !== blocked) {
+      blocked = on
+      if (on) {
+        cancel('game-yield', true)
+        for (const fn of gameListeners) { try { fn() } catch {} }
+      }
+    }
+    return on
   }
 
   /** 0.54.3 定时内存清理：查 /api/ps，白名单外已加载模型全部 keep_alive:0 卸载 */
   async function sweepMemory () {
+    if (isGamePeriod()) return
+    return guard(sweep)
+  }
+  async function sweep (signal) {
     const url = String(local.url || '')
     if (!url || !local.model || !url.includes(':11434')) return
     const root = url.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
     const res = await fetchImpl(root + '/api/ps', {
-      signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
     })
     if (!res.ok) return
     const j = await res.json()
     const loaded = (j && j.models) || []
-    const keep = new Set(isGamePeriod() ? [] : [local.model])   // 游戏期白名单为空：全部让位
+    const keep = new Set([local.model])
     let freed = 0
     const victims = []
     for (const m of loaded) {
@@ -202,18 +214,19 @@ function createInferBus () {
     }
     if (!victims.length) return
     for (const name of victims) {
+      if (signal.aborted || isGamePeriod()) return
       try {
         await fetchImpl(root + '/api/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ model: name, keep_alive: 0 }),
-          signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined
+          signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
         })
       } catch (e) {
         log('[inferBus] 内存清理卸载 ' + name + ' 失败（下轮再试）: ' + String(e && e.message).slice(0, 60))
       }
     }
-    log('[inferBus] 内存清理：卸载 ' + victims.join('、') + '（释放约 ' + (Math.round(freed / 1073741824 * 10) / 10) + 'GB 显存' + (isGamePeriod() ? '，游戏期全部让位' : '，只留主力 ' + local.model) + '）')
+    log('[inferBus] 内存清理：卸载 ' + victims.join('、') + '（释放约 ' + (Math.round(freed / 1073741824 * 10) / 10) + 'GB 显存' + '，只留主力 ' + local.model + '）')
   }
 
   function startSweeper () {
@@ -225,24 +238,31 @@ function createInferBus () {
     if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null }
   }
 
-  async function waitSideClear (maxWaitMs) {
-    if (sideActive === 0) return
-    await new Promise((resolve) => {
-      const t = setTimeout(resolve, Math.max(1000, maxWaitMs)) // 超时放行
-      sideWaiters.push(() => { clearTimeout(t); resolve() })
+  async function waitSideClear (maxWaitMs, signal) {
+    if (sideActive === 0 || signal?.aborted) return
+    await new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', finish)
+        sideWaiters = sideWaiters.filter(fn => fn !== finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, Math.max(1000, maxWaitMs))
+      sideWaiters.push(finish)
+      signal?.addEventListener('abort', finish, { once: true })
     })
   }
 
   /** keep_alive 心跳：仅 Ollama 原生口（/v1 结尾剥成根）；连续 2 次失败自动停 */
   async function heartbeatOnce () {
+    if (isGamePeriod()) return
+    return guard(heartbeat)
+  }
+  async function heartbeat (signal) {
     if (autoVision) return // automatic vision never creates a keep-alive or overlaps one
     const url = String(local.url || '')
     if (!url || !local.model || !url.includes(':11434')) return
-    // 0.54.2 游戏闸：他在玩游戏时不驻留（驻留 ping = 强制加载模型 = 抢显存）。跳过不算失败。
-    // 0.73.1 补 gameMode：手动开的游戏模式探针不一定为真，心跳也不得把模型驻留回去
-    // 0.78.3 改用粘性探针：NORMAL 抖动窗口内不再漏 ping
-    if (gameMode) return
-    if (probeSticky()) return
+    if (isGamePeriod() || signal.aborted) return
     const root = url.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
     computeActive++
     try {
@@ -250,11 +270,12 @@ function createInferBus () {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: local.model, keep_alive: KEEPALIVE_TTL }),
-        signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
       })
       if (!res.ok) throw new Error('HTTP ' + res.status)
       kaFails = 0
     } catch (e) {
+      if (signal.aborted) return
       if (++kaFails >= 2) {
         log('[inferBus] keep_alive 心跳连续失败（' + String(e && e.message).slice(0, 60) + '），自动停（非 Ollama 端点?）')
         if (kaTimer) { clearInterval(kaTimer); kaTimer = null }
@@ -262,14 +283,55 @@ function createInferBus () {
     } finally { computeActive-- }
   }
 
+  async function runInSlot (kind, fn, opts) {
+    if (!await waitUntil(() => !autoVision, { maxWaitMs: opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, signal: opts.signal })) throw Error('inferBus automatic vision reserved')
+    if (kind === 'llm') await waitSideClear(opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, opts.signal)
+    const h = await slot.acquire(kind, opts)
+    if (opts.signal.aborted || isGamePeriod()) { h.release(); throw Error('cancelled') }
+    if (autoVision) {
+      h.release()
+      if (!await waitUntil(() => !autoVision, { maxWaitMs: opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, signal: opts.signal })) throw Error('inferBus automatic vision reserved')
+      return runInSlot(kind, fn, opts)
+    }
+    if (h.bypass) log('[inferBus] ' + kind + ' 等槽超 ' + Math.round((opts.maxWaitMs || MAX_WAIT_MS_DEFAULT) / 1000) + 's，放行并发（防饿死）')
+    if (!h.ok && !h.bypass) throw Error('inferBus ' + (h.reason || 'resource-timeout'))
+    computeActive++
+    try { return await fn(opts.signal) } finally { computeActive--; try { h.release() } catch { } }
+  }
+
+  async function runVision (fn, opts) {
+    if(backgroundStopUnknown)return{ok:false,reason:'background-stop-unconfirmed',backendStopped:true,otherBackendStopped:false}
+    if (autoVision) return { ok: false, reason: 'single-flight', backendStopped: true }
+    if (isGamePeriod() || opts.signal?.aborted || opts.allowed?.() === false) return { ok: false, reason: 'yield', backendStopped: true }
+    autoVision = true
+    let h
+    try {
+      if (!await waitUntil(() => computeActive === 0 && sideActive === 0, opts)) return { ok: false, reason: 'resource-timeout', backendStopped: true }
+      h = await slot.acquire('vision-auto', { ...opts, strict: true })
+      if (!h.ok) return { ok: false, reason: h.reason, backendStopped: true }
+      if (!await waitUntil(() => computeActive === 0 && sideActive === 0, opts)) return { ok: false, reason: 'resource-timeout', backendStopped: true }
+      if (isGamePeriod() || opts.signal?.aborted || opts.allowed?.() === false) return { ok: false, reason: 'yield', backendStopped: true }
+      return await fn(opts.signal)
+    } finally { h?.release(); autoVision = false }
+  }
+
   const bus = {
+    guard, observeInput,
+    cancelBackground: reason => cancel(reason || 'user-talking'),
+    onGame (fn) { gameListeners.add(fn); return () => gameListeners.delete(fn) },
     /** localLlm 推送本地端点状态（url/model 变化时调） */
     setLocal (url, model) {
       const u = String(url || '').trim()
       const m = String(model || '').trim()
       if (u === local.url && m === local.model) return
       local = { url: u, model: m }
-      if (u && m && !kaTimer) {
+      if (!u || !m) {
+        stopSweeper()
+        clearInterval(kaTimer); kaTimer = null
+        clearTimeout(resumeTimer); resumeTimer = null
+        return
+      }
+      if (!gameMode && !kaTimer && !resumeTimer) {
         kaTimer = setInterval(() => { heartbeatOnce().catch(() => { }) }, KEEPALIVE_INTERVAL_MS)
         if (kaTimer.unref) kaTimer.unref()
         log('[inferBus] keep_alive 心跳启动（每 4min 驻留 ' + m + '）')
@@ -279,104 +341,54 @@ function createInferBus () {
 
     /** GPU 大活：tts/asr/llm 进互斥槽；llm 另外等 side 小活清空 */
     async run (kind, fn, opts = {}) {
-      if (!await waitUntil(() => !autoVision, { maxWaitMs: opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, signal: opts.signal })) throw Error('inferBus automatic vision reserved')
-      if (kind === 'llm') await waitSideClear(opts.maxWaitMs || MAX_WAIT_MS_DEFAULT)
-      const h = await slot.acquire(kind, opts)
-      if (autoVision) {
-        h.release()
-        if (!await waitUntil(() => !autoVision, { maxWaitMs: opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, signal: opts.signal })) throw Error('inferBus automatic vision reserved')
-        return bus.run(kind, fn, opts)
-      }
-      if (h.bypass) log('[inferBus] ' + kind + ' 等槽超 ' + Math.round((opts.maxWaitMs || MAX_WAIT_MS_DEFAULT) / 1000) + 's，放行并发（防饿死）')
-      if (!h.ok && !h.bypass) throw Error('inferBus ' + (h.reason || 'resource-timeout'))
-      computeActive++
-      try { return await fn() } finally { computeActive--; try { h.release() } catch { } }
+      return guard(signal => runInSlot(kind, fn, { ...opts, signal }), { ...opts, background: opts.background ?? kind === 'llm' })
     },
 
-    /** 旁路小活（8s 预算判读）：不进槽立即跑；大活会等它清空 */
-    async runSide (fn) {
-      while (autoVision) {
-        if (!await waitUntil(() => !autoVision, { maxWaitMs: MAX_WAIT_MS_DEFAULT })) throw Error('inferBus automatic vision reserved')
-      }
-      sideActive++
-      try { return await fn() } finally {
-        sideActive--
-        pumpSide()
-      }
+    async runSide (fn, opts = {}) {
+      return guard(async signal => {
+        while (autoVision) {
+          if (!await waitUntil(() => !autoVision, { maxWaitMs: MAX_WAIT_MS_DEFAULT, signal })) throw Error('inferBus automatic vision reserved')
+        }
+        signal.throwIfAborted()
+        sideActive++
+        try { return await fn(signal) } finally { sideActive--; pumpSide() }
+      }, opts)
     },
 
-    /** Actual auto-vision request, including local probes, has one strict slot.
-     * A timeout/abort NEVER calls fn concurrently. The caller drops late output.
-     * Client abort is not proof the backend stopped (reported by desktopVision).
-     */
     async runAutoVision (fn, opts = {}) {
-      if(backgroundStopUnknown)return{ok:false,reason:'background-stop-unconfirmed',backendStopped:true,otherBackendStopped:false}
-      if (autoVision) return { ok: false, reason: 'single-flight', backendStopped: true }
-      const policy = require('./desktopVisionTrial')
-      const a = opts.trialApproval
-      const cpuGameTrial = policy.validateEntry(a) && policy.gameAllowed(a, { desktopAwarenessGameCpuTrial: a.gameCpuOptIn })
-      if ((isGamePeriod() && !cpuGameTrial) || opts.signal?.aborted || opts.allowed?.() === false) return { ok: false, reason: 'yield', backendStopped: true }
-      autoVision = true
-      let h
+      if (isGamePeriod() || opts.signal?.aborted) return { ok: false, reason: 'yield', backendStopped: true }
+      let started = false
       try {
-        if (!await waitUntil(() => computeActive === 0 && sideActive === 0, opts)) return { ok: false, reason: 'resource-timeout', backendStopped: true }
-        h = await slot.acquire('vision-auto', { ...opts, strict: true })
-        if (!h.ok) return { ok: false, reason: h.reason, backendStopped: true }
-        if (!await waitUntil(() => computeActive === 0 && sideActive === 0, opts)) return { ok: false, reason: 'resource-timeout', backendStopped: true }
-        if ((isGamePeriod() && !cpuGameTrial) || opts.signal?.aborted || opts.allowed?.() === false) return { ok: false, reason: 'yield', backendStopped: true }
-        return await fn()
-      } finally { h?.release(); autoVision = false }
+        return await guard(signal => runVision(s => { started = true; return fn(s) }, { ...opts, signal }), opts)
+      } catch (error) {
+        if (isGamePeriod() || opts.signal?.aborted || error.message === 'human-return') return { ok: false, reason: 'yield', backendStopped: !started }
+        throw error
+      }
     },
 
     isGamePeriod,
-
-    /** FEATURE_054 ② GPU 让位（2026-11-10 主人拍板「调用本地时不可影响我玩游戏」）：
-     *  进入游戏 → 心跳暂停 + keep_alive:0 把模型从显存卸掉（27b 驻留占的显存直接吃
-     *  游戏帧数，比算力更狠——所以不是「游戏时不推理」就够，得卸干净）；
-     *  退出 → 心跳恢复 + 立即驻留一次（不等 4 分钟）。
-     *  ⚠️ 待真机 nvidia-smi 对照：卸载/重驻留耗时与显存回收是否干净。 */
     async setGameMode (on) {
-      const want = !!on
-      if (want === gameMode) return { gameMode, noop: true }
-      gameMode = want
-      const url = String(local.url || '')
-      const canOllama = !!(url && local.model && url.includes(':11434'))
-      const root = url.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
-      const poke = (keepAlive) => fetchImpl(root + '/api/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: local.model, keep_alive: keepAlive }),
-        signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined
-      })
-      if (want) {
-        if (kaTimer) { clearInterval(kaTimer); kaTimer = null }   // 心跳先停：否则 4 分钟后模型又被驻留回来
-        if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null }   // 0.73.1 再进游戏：取消延迟重驻留
-        // 0.54.3 进游戏 = 立即全清（游戏期白名单为空）：不只卸 27b，用过的 4b/嵌入类一并让位
-        try { await sweepMemory() } catch (e) {
-          log('[inferBus] 游戏模式显存清理失败（不阻塞游戏）: ' + String(e && e.message).slice(0, 80))
-        }
-      } else {
-        kaFails = 0
-        // 0.73.1 延迟重驻留：不再立即恢复心跳+驻留（游戏期显存抖动根因），10 分钟无回场才恢复
-        if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null }
-        if (local.url && local.model) {
-          resumeTimer = setTimeout(async () => {
-            resumeTimer = null
-            if (gameMode) return                                    // 期间又进游戏了：不驻留
-            kaFails = 0
-            if (!kaTimer) {
-              kaTimer = setInterval(() => { heartbeatOnce().catch(() => { }) }, KEEPALIVE_INTERVAL_MS)
-              if (kaTimer.unref) kaTimer.unref()
-            }
-            const root2 = String(local.url || '').replace(/\/v1\/?$/, '').replace(/\/+$/, '')
-            if (root2.includes(':11434')) {
-              try { await poke(KEEPALIVE_TTL) } catch { }
-            }
-            log('[inferBus] 游戏退出确认（10 分钟无回场）：keep_alive 心跳恢复，模型重新驻留')
-          }, GAME_EXIT_RESIDENT_MS)
-          if (resumeTimer.unref) resumeTimer.unref()
-        }
-        log('[inferBus] 游戏模式退出：10 分钟内不回场才恢复模型驻留（防显存抖动）')
+      if (!!on === gameMode) return { gameMode, noop: true }
+      // Mode transitions can span hours without a fresh foreground event.
+      // Start the same protection window at the real exit, not the entry.
+      if (gameMode && !on) gameSticky = { on: true, at: Date.now() }
+      gameMode = !!on
+      isGamePeriod()
+      clearTimeout(resumeTimer); resumeTimer = null
+      if (gameMode) {
+        clearInterval(kaTimer); kaTimer = null
+      } else if (local.url && local.model) {
+        resumeTimer = setTimeout(() => {
+          resumeTimer = null
+          if (gameMode || !local.url || !local.model) return
+          kaFails = 0
+          if (!kaTimer) {
+            kaTimer = setInterval(() => { heartbeatOnce().catch(() => {}) }, KEEPALIVE_INTERVAL_MS)
+            kaTimer.unref?.()
+          }
+          heartbeatOnce().catch(() => {})
+        }, GAME_EXIT_RESIDENT_MS)
+        resumeTimer.unref?.()
       }
       return { gameMode }
     },
@@ -388,11 +400,10 @@ function createInferBus () {
       if (opts && Number(opts.holdMs) >= 0) gameHoldMs = Number(opts.holdMs)
       else gameHoldMs = GAME_SESSION_HOLD_MS
       gameSticky = { on: false, at: 0 }
-      if (gameWatchTimer) { clearInterval(gameWatchTimer); gameWatchTimer = null }
     },
     /** 0.54.2 游戏态查询（localLlm 冷加载闸用；探针未注入 = 不在游戏；0.78.3 粘性判定） */
     gameHold () {
-      return probeSticky()
+      return isGamePeriod()
     },
 
     setBackgroundStopUnknown (on) { backgroundStopUnknown=!!on },
@@ -400,12 +411,16 @@ function createInferBus () {
     /** 0.55.0 退出时收干净：内存清理定时器 + keep_alive 心跳。
      *  不收的话关了程序还可能 ping 一次把模型重新驻留回显存（正要关机时最没必要的一件事）。 */
     stop () {
+      cancel('stopped', true)
       stopSweeper()
-      if (gameWatchTimer) { clearInterval(gameWatchTimer); gameWatchTimer = null }
       if (kaTimer) { clearInterval(kaTimer); kaTimer = null }
       if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null }
     },
-    _reset () { if (kaTimer) { clearInterval(kaTimer); kaTimer = null } if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null } if (gameWatchTimer) { clearInterval(gameWatchTimer); gameWatchTimer = null } sideActive = 0; sideWaiters = []; kaFails = 0; gameMode = false; gameProbe = null; gameSticky = { on: false, at: 0 }; gameHoldMs = GAME_SESSION_HOLD_MS; gameSweepBusy = false },
+    _reset () {
+      bus.stop(); sideActive = 0; sideWaiters = []; kaFails = 0; gameMode = false; gameProbe = null
+      blocked = false; gameSticky = { on: false, at: 0 }; gameHoldMs = GAME_SESSION_HOLD_MS
+      local = { url: '', model: '' }; gameListeners.clear()
+    },
     _heartbeatOnce: heartbeatOnce,
     _sweepMemory: sweepMemory,
     _setFetch: setFetch

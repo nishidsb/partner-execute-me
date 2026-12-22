@@ -410,6 +410,7 @@ function createChatter (deps) {
 
   /** 0.46.0 一次决策：说不说、说几句。返回 { silent, lines }。 */
   async function decide (traceId = activeTrace) {
+    if (deps.gameOn?.()) return { silent: true, lines: [], reason: 'game', traceId }
     /* 0.58.2 免预算模式走本地模型：此时云端的 apiBaseUrl/apiModel 在不在都不重要
        （主人的本地模型在线就够了），别拿云端配置当「能不能开口」的前提。 */
     let free = false
@@ -610,9 +611,10 @@ function createChatter (deps) {
     if (stopped || deciding) return
     deciding = true
     const epoch = lifecycleEpoch
-    const current = () => !stopped && lifecycleEpoch === epoch
+    const current = () => !stopped && lifecycleEpoch === epoch && !deps.gameOn?.()
     activeTrace = tracePrefix + ':' + (++traceSeq)
     try {
+      if (!current()) return
       const k = todayKey()
       if (k !== dayKey) { dayKey = k; count = 0 }
       // 0.62.0 时钟可注入（测试深夜跑不再因真实时钟挂掉），默认真实时间

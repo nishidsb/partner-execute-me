@@ -28,17 +28,18 @@ const sitePkgsOf = (home) => process.platform === 'win32'
   ? path.join(home, '.venv', 'Lib', 'site-packages')
   : path.join(home, '.venv', 'lib')
 
-const run = (cmd, args, { timeout = 15000, env } = {}) => new Promise((resolve) => {
+const run = (cmd, args, { timeout = 15000, env, signal } = {}) => new Promise((resolve) => {
   let out = ''
-  let done = false
-  const finish = (r) => { if (!done) { done = true; resolve(r) } }
+  let done = false, timer
+  const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r) } }
   try {
-    const p = spawn(cmd, args, { windowsHide: true, env: { ...process.env, ...(env || {}) } })
+    signal?.throwIfAborted()
+    const p = spawn(cmd, args, { windowsHide: true, signal, env: { ...process.env, ...(env || {}) } })
     p.stdout.on('data', (c) => { out += c })
     p.stderr.on('data', (c) => { out += c })
     p.on('error', (e) => finish({ code: -1, out: out + String(e.message) }))
     p.on('close', (code) => finish({ code, out }))
-    setTimeout(() => { try { p.kill() } catch { } finish({ code: -2, out: out + '\n[timeout]' }) }, timeout)
+    timer = setTimeout(() => { try { p.kill() } catch { } finish({ code: -2, out: out + '\n[timeout]' }) }, timeout)
   } catch (e) { finish({ code: -1, out: String(e && e.message ? e.message : e) }) }
 })
 
@@ -131,7 +132,10 @@ function asrSetup (home, { pythonPath = '', log = () => { } } = {}) {
  * asr.py 打包后躺在 asar 里 ⇒ 先拷到家目录再跑。
  * 返回 { ok, text, durationSec } 或 { ok:false, error }（错误给人看，也让模型能读懂原因）。
  */
-async function transcribeBvid (home, bvid, cred, { model = 'small', log = () => { } } = {}) {
+async function transcribeBvid (home, bvid, cred, options) {
+  return require('../companion/inferBus').singleton.guard(signal => transcribeVideo(home, bvid, cred, options, signal))
+}
+async function transcribeVideo (home, bvid, cred, { model = 'small', log = () => { } } = {}, signal) {
   const st = asrStatus(home)
   if (st.installing) return { ok: false, error: '本地转写环境正在安装（看 ' + st.logFile + '），装好再用' }
   if (!st.depsReady || !st.ytDlpReady) {
@@ -156,7 +160,7 @@ async function transcribeBvid (home, bvid, cred, { model = 'small', log = () => 
       '--add-headers', `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36`,
       '--add-headers', 'Referer: https://www.bilibili.com/',
       `https://www.bilibili.com/video/${bvid}`
-    ], { timeout: 600000 })
+    ], { timeout: 600000, signal })
     const dlOk = fs.existsSync(audio) && fs.statSync(audio).size > 10000
     if (!dlOk) {
       const tail = String(dl.out || '').trim().split('\n').slice(-3).join(' ').slice(0, 300)
@@ -164,7 +168,7 @@ async function transcribeBvid (home, bvid, cred, { model = 'small', log = () => 
     }
     log(`[asr] ${bvid} 音频 ${(fs.statSync(audio).size / 1048576).toFixed(1)}MB，开始转写`)
     const r = await run(venvPythonOf(home), [script, audio, String(model)], {
-      timeout: 15 * 60_000,
+      timeout: 15 * 60_000, signal,
       env: { HF_ENDPOINT: HF_MIRROR }
     })
     const lines = String(r.out || '').trim().split('\n').filter(Boolean)
@@ -187,7 +191,10 @@ async function transcribeBvid (home, bvid, cred, { model = 'small', log = () => 
  * 转写一个本地音频文件（2.1 语音输入复用：麦克风录音直接喂 faster-whisper）。
  * 返回 { ok, text, durationSec } 或 { ok:false, error }。
  */
-async function transcribeAudioFile (home, filePath, { model = 'small', language = 'auto', log = () => { } } = {}) {
+async function transcribeAudioFile (home, filePath, options) {
+  return require('../companion/inferBus').singleton.guard(signal => transcribeFile(home, filePath, options, signal), { background: false })
+}
+async function transcribeFile (home, filePath, { model = 'small', language = 'auto', log = () => { } } = {}, signal) {
   const st = asrStatus(home)
   if (st.installing) return { ok: false, error: '本地转写环境正在安装，装好再用' }
   if (!st.depsReady) return { ok: false, error: '本地转写环境还没装好：设置页「刷B站」里点「建本地转写环境」' }
@@ -202,7 +209,7 @@ async function transcribeAudioFile (home, filePath, { model = 'small', language 
     // 第三个参数 = 语言（auto/zh/ja/en…）：不传就只能靠自动检测，中文短句常被误判成英语
     // HF_HUB_DISABLE_XET：新版 huggingface_hub 走 Xet 协议，国内镜像 401 → 换模型就下不动
     const r = await run(venvPythonOf(home), [script, filePath, String(model), String(language || 'auto')], {
-      timeout: 120000,
+      timeout: 120000, signal,
       env: { HF_ENDPOINT: HF_MIRROR, HF_HUB_DISABLE_XET: '1' }
     })
     const lines = String(r.out || '').trim().split('\n').filter(Boolean)

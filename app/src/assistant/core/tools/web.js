@@ -101,14 +101,20 @@ export function checkUrl (raw) {
 
 /* ---------------- 抓取（带超时、大小与编码处理） ---------------- */
 
+let retrievalGuard = null
+export function setRetrievalGuard (guard) { retrievalGuard = guard }
 async function fetchText (url, init = {}, timeoutMs = FETCH_TIMEOUT) {
+  const request = signal => readResponse(url, init, timeoutMs, signal)
+  return retrievalGuard ? retrievalGuard(request, { signal: init.signal, background: false }) : request(init.signal)
+}
+async function readResponse (url, init, timeoutMs, signal) {
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), Math.max(3000, Number(timeoutMs) || FETCH_TIMEOUT))
   try {
     const res = await fetch(url, {
       ...init,
       redirect: 'follow',
-      signal: ac.signal,
+      signal: signal ? AbortSignal.any([ac.signal, signal]) : ac.signal,
       headers: { 'user-agent': UA, 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8', ...(init.headers || {}) }
     })
     const ct = res.headers.get('content-type') || ''

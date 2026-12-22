@@ -21,12 +21,12 @@ test('70% trial is separately opt-in; exact 70 passes, 67.5 fails; no latency ve
   assert.equal(vision.approved().ok, false)
   assert.equal(vision.resolveApproval({ desktopAwarenessTrialOn: true, desktopAwarenessTrialId: 'missing' }).ok, false)
 })
-test('strict bus retains default game 0; only validated owned CPU opt-in reaches work', async () => {
+test('strict bus retains default game 0; including validated owned CPU opt-in', async () => {
   const bus = createInferBus(), a = approval(); let calls = 0
   bus.setGameProbe(() => true, { holdMs: 0 })
   for (const opts of [{}, { trialApproval: { ...a, threads: 4 } }, { trialApproval: { ...a, gameCpuOptIn: false } }]) await bus.runAutoVision(() => ++calls, opts)
   assert.equal(calls, 0)
-  await bus.runAutoVision(() => ++calls, { trialApproval: a }); assert.equal(calls, 1)
+  await bus.runAutoVision(() => ++calls, { trialApproval: a }); assert.equal(calls, 0)
   bus._reset()
 })
 test('fusion retains raw errors separately, withdraws dark/own/corrected and never claims reading from a frame', () => {
@@ -41,13 +41,15 @@ test('existing human sequence schedules bounded changes; identical frame submits
   const a = create({ cfgGet: () => cfg, approval: () => approval(), role: () => 'r', now: () => t,
     capture: async o => { captures++; assert.equal(o.maxEdge, 512); return { image: 'data:image/png;base64,AA==', hash: '00000000ffffffff' } },
     visual: async (image, o) => { calls++; o.onRequest(); return { ok: true, trial: true, value: { scene: 'game', phase: 'editing' }, backendStopped: true } } })
-  const tick = (ms = 1000) => { t += ms; a.sample({ at: t, fg: { name: 'starrail', hwnd: '1' }, input: { available: true, humanIdleMs: 1, humanSeq: seq }, gameMode: true }) }
+  let game = false
+  const tick = (ms = 1000) => { t += ms; a.sample({ at: t, fg: { name: game ? 'starrail' : 'code', hwnd: '1' }, input: { available: true, humanIdleMs: 1, humanSeq: seq }, gameMode: game }) }
   tick(); tick(); await a.drain(); assert.equal(calls, 1)
   for (let i = 0; i < 5; i++) { seq++; tick(); await a.drain() } assert.equal(captures, 1)
   seq++; tick(30000); await a.drain(); assert.equal(captures, 2); assert.equal(calls, 1)
   assert.match(a.block({ proactive: true }), /visible-content-only/)
   assert.doesNotMatch(a.block({ proactive: true }), /"phase":"(?:reading|editing|menu)"/)
   a.onUserText('不是游戏，你看错屏幕了'); assert.ok(!a.block({ userText: '屏幕' }).includes('local-vision'))
+  game = true; seq++; tick(31000); tick(); await a.drain(); assert.equal(captures, 2); assert.equal(calls, 1)
   cfg.desktopAwarenessGameCpuTrial = false; seq++; tick(); await a.drain(); assert.equal(calls, 1)
   a.stop()
 })

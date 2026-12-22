@@ -47,6 +47,8 @@ function destroy (why) {
   const cur = svc
   svc = null
   if (!cur) return
+  clearTimeout(cur.readyTimer)
+  if (!cur.ready) cur.rejectReady?.(new Error(why || '转写服务已关闭'))
   try { clearTimeout(cur.idleTimer) } catch { }
   // 排队的请求必须当场返回失败，否则它们要等到自己的 90 秒超时才醒
   for (const w of cur.pending) {
@@ -73,6 +75,7 @@ function handleLine (line) {
   try { msg = JSON.parse(line) } catch { return } // 模型下载进度之类的噪声行，忽略
   if (msg.ready) {
     cur.ready = true
+    clearTimeout(cur.readyTimer)
     for (const w of cur.readyWaiters) { try { w() } catch { } }
     cur.readyWaiters = []
     return
@@ -89,6 +92,7 @@ function handleLine (line) {
 }
 
 function ensureProc (home, model) {
+  if (require('../companion/inferBus').singleton.isGamePeriod()) return Promise.reject(Error('game-yield'))
   const key = home + '|' + model
   if (svc && svc.key === key && svc.alive) return Promise.resolve(svc)
   if (svc) destroy('换模型/换目录')
@@ -111,6 +115,7 @@ function ensureProc (home, model) {
   svc = cur
 
   const onData = (chunk) => {
+    if (svc !== cur) return
     cur.outBuf += chunk.toString('utf8')
     let idx
     while ((idx = cur.outBuf.indexOf('\n')) >= 0) {
@@ -125,7 +130,7 @@ function ensureProc (home, model) {
     const s = c.toString('utf8').trim()
     if (s && /error|Traceback|失败/i.test(s)) console.warn('[asr-svc]', s.slice(0, 300))
   })
-  proc.on('error', (e) => { cur.alive = false; destroy('进程启动失败：' + e.message) })
+  proc.on('error', (e) => { cur.alive = false; if (svc === cur) destroy('进程启动失败：' + e.message) })
   proc.on('close', () => {
     cur.alive = false
     if (svc === cur) destroy('转写进程已退出')
@@ -133,7 +138,8 @@ function ensureProc (home, model) {
 
   const readyPromise = new Promise((resolve, reject) => {
     cur.readyWaiters.push(resolve)
-    setTimeout(() => {
+    cur.rejectReady = reject
+    cur.readyTimer = setTimeout(() => {
       if (cur.ready) return
       destroy('转写服务启动超时')
       reject(new Error('转写服务启动超时（首次加载模型较慢）'))
@@ -143,9 +149,11 @@ function ensureProc (home, model) {
 }
 
 /** 发一条请求（内部串行，保证一问一答不串号） */
-function request (home, model, filePath, language) {
+function request (home, model, filePath, language, signal) {
   chain = chain.then(async () => {
+    signal.throwIfAborted()
     const cur = await ensureProc(home, model)
+    signal.throwIfAborted()
     return await new Promise((resolve) => {
       const timer = setTimeout(() => {
         const i = cur.pending.findIndex((x) => x.timer === timer)
@@ -176,7 +184,12 @@ function request (home, model, filePath, language) {
 async function transcribe (home, filePath, { model = 'small', language = 'auto' } = {}) {
   const r = await require('../companion/inferBus').singleton.run(
     'asr',
-    () => request(home, model, filePath, language),
+    async signal => {
+      const stop = () => destroy('game-yield')
+      signal.addEventListener('abort', stop, { once: true })
+      try { return await request(home, model, filePath, language, signal) }
+      finally { signal.removeEventListener('abort', stop) }
+    },
     { maxWaitMs: 90 * 1000 }
   )
   if (!r || !r.ok) return { ok: false, error: (r && r.error) || '本地转写服务不可用' }
