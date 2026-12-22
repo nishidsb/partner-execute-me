@@ -414,10 +414,19 @@ function lifeBlocksNow (roleId, userText, context = {}) {
     }
   } catch { }
   let roleAwayActive = false
+  let warmth = ''
+  // H1.7：直接聊天也读取被打断后的扫兴余温；只读同一 needs 账本，沿用
+  // owner 的纯衰减与原语气块，不调用会推进/落盘的 state()。
   try {
-    const warmth = selfMod.chatMoodBlock(ws)
-    if (warmth) blocks.moodWarmth = warmth
+    const needsMod = require('./needs')
+    const shade = needsMod.moodBlockOf(needsMod.gainOf(needsMod.loadState(ws, now), now, {}))
+    if (shade) warmth = shade
   } catch { }
+  try {
+    const selfShade = selfMod.chatMoodBlock(ws)
+    if (selfShade) warmth = warmth ? warmth + '\n' + selfShade : selfShade
+  } catch { }
+  if (warmth) blocks.moodWarmth = warmth
   let careAllowed = false, focusAllowed = false
   // These live singletons belong to the active workspace. An inactive Session
   // can read its persisted life, but must not inherit another role's live state.
@@ -1635,6 +1644,7 @@ function systemPrompt (char, userText) {
     const gb = g ? g.promptBlock() : ''
     if (gb) sections.push({ key: 'goals', priority: 52, text: gb })
     const life = lifeBlocksNow(char.id, userText)
+    if (life.moodWarmth) sections.push({ key: 'moodWarmth', priority: 82, text: life.moodWarmth })
     if (life.desktopActivity) sections.push({ key: 'desktopActivity', priority: 55, text: life.desktopActivity })
     if (life.ownActivity) sections.push({ key: 'ownActivity', priority: 54, text: life.ownActivity })
     if (life.sharedExperience) sections.push({ key: 'sharedExperience', priority: 53, text: life.sharedExperience })
