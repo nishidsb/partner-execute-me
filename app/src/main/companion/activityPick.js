@@ -262,6 +262,9 @@ function needsClose (p) {
  *   now / isNight / gaming / current / history / lastKinds / project / newMaterialFiles / rand
  *   vitalityGate（0.94.0 T 线一）：vitality.gateOf 产出的 {mode,kind,why,label}，
  *   mode=light 时本函数直接返回轻活动（负荷/停滞优先于恢复与项目）。
+ *   afterglow（H1.5）：afterglow.build 产出的余温偏向。settle=先一小段轻歇再回去；
+ *   open=不临时起意换新花样（跳过 explore，踏实做原本喜欢的/近期投入的）。
+ *   环境与负荷检查点在它之前，余温不能推翻夜里/全屏/过载。
  * @returns {{kind:string, tier:number, why:string, resumeFrom:object|null, label:string}}
  */
 function pick (o) {
@@ -299,6 +302,20 @@ function pick (o) {
       why: gate.why || 'fatigue-checkpoint',
       resumeFrom: null,
       label: gate.label || '先歇一歇'
+    }
+  }
+
+  /* H1.5 余温：心里那点不痛快还没散 → 这一场先短歇，不硬撑着接项目/恢复。
+     只借一场；歇完由 needs.rest 退掉扫兴，下一场按原顺序接着做。 */
+  const ag = x.afterglow && typeof x.afterglow === 'object' ? x.afterglow : null
+  if (ag && ag.mode === 'settle') {
+    return {
+      kind: 'daze',
+      tier: 1,
+      why: 'afterglow-settle',
+      resumeFrom: null,
+      afterglow: 'settle',
+      label: String(ag.label || '刚才那点劲还没缓过来，先安静歇一小会儿')
     }
   }
 
@@ -368,7 +385,8 @@ function pick (o) {
   const itKind = it && allowed(it.kind) && !(Array.isArray(x.materials) && it.kind === 'files') ? String(it.kind) : ''
   const itRepeated = itKind ? repeatCount(x.lastKinds, itKind) >= 2 : false
   const exploreRate = satisfied ? 0.35 : (itKind ? 0.18 : EXPLORE_RATE)
-  const exploreHit = rand() < exploreRate
+  /* H1.5：刚被安抚过的余温里不临时起意去换新花样（open 时跳过 explore 掷骰）。 */
+  const exploreHit = !(ag && ag.mode === 'open') && rand() < exploreRate
   if (exploreHit) {
     const done = new Set((Array.isArray(x.lastKinds) ? x.lastKinds : []).map(String))
     /* 先挑「最近没怎么做过」的；都被做过也还能挑重复最少的那个（不再是死路） */

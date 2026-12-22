@@ -1035,12 +1035,13 @@ function snubStreakNow (wsDir, now) {
 
 /* ---------------- 0.35.0 整体负反馈：她收到的「评价」 ---------------- */
 
-/** 有效的整体负反馈值：按小时自然消退（不写盘，读时现算） */
-function effDispleasure (st) {
+/** 有效的整体负反馈值：按小时自然消退（不写盘，读时现算）。nowMs 可注入以便只读投影复用同一衰减。 */
+function effDispleasure (st, nowMs) {
   const base = Number(st && st.displeasure) || 0
   if (base <= 0) return 0
   const at = Number(st && st.displeasureAt) || 0
-  const hours = at ? Math.max(0, (Date.now() - at) / 3600e3) : 0
+  const t = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()
+  const hours = at ? Math.max(0, (t - at) / 3600e3) : 0
   return Math.max(0, base - hours * rebuke.DECAY_PER_HOUR)
 }
 
@@ -1080,12 +1081,13 @@ function relieveDispleasure (wsDir, weight) {
 }
 
 /** 主人来了：立刻松一点，但恢复要慢（一摸就满血等于负反馈不存在） */
-/** 触摸烦躁的有效值：随时间自然消退（每小时 -0.3，摸个几分钟自己就好了） */
-function effAnnoyed (st) {
+/** 触摸烦躁的有效值：随时间自然消退（每小时 -0.3，摸个几分钟自己就好了）。nowMs 可注入。 */
+function effAnnoyed (st, nowMs) {
   const base = Number(st && st.annoyed) || 0
   if (base <= 0) return 0
   const at = Number(st && st.annoyedAt) || 0
-  const hours = at ? Math.max(0, (Date.now() - at) / 3600e3) : 0
+  const t = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()
+  const hours = at ? Math.max(0, (t - at) / 3600e3) : 0
   return Math.max(0, Math.min(1, base - hours * 0.3))
 }
 

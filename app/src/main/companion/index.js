@@ -4465,6 +4465,8 @@ function startStage () {
     // 0.82.0 活动投影：小屏的进度写进「她在做什么」那一份权威状态
     activity,
     goals: () => getGoals(),
+    /* H1.5：轻歇完成后的扫兴余温结算走既有 needs owner（不新建状态账本）。 */
+    needs: getNeeds(),
     /* 0.87.0 主线 A1：小屏写字场要围绕**同一件具体的事**推进（跨天项目），
        不再每场往手记追加一段互不相干的随笔。 */
     projects: () => { try { return getProjects() } catch { return null } },

@@ -206,6 +206,16 @@ function moodBlockOf (state) {
 }
 
 /**
+ * H1.5 歇完一场的结算（纯函数）：时间照常推进，只有被打断留下的
+ * 「扫兴残量」清零；三股压力和别的字段都不动——歇一场不是出门做完事，
+ * 不假装无聊/好奇被消耗。没有残余时与 gainOf 结果一致。
+ */
+function restOf (state, now) {
+  const base = gainOf(state, now, {})
+  return Object.assign({}, base, { deflated: 0 })
+}
+
+/**
  * 低心情语气块（0.62.4 P0-3 跨轮持久化）：self.mood（0~1）低迷时的语气底色。
  * 与 deflated（瞬时扫兴，分钟级）互补——这是跨天级别的低气压，念出来要淡、钝，
  * 不指名原因。心情不低就不出声。
@@ -420,6 +430,13 @@ function create (deps) {
         (receipt.committed ? '' : '（未持久化：' + (receipt.error || receipt.reason) + '）'))
       return expose(state, receipt)
     },
+    /** H1.5：一场轻歇真的完成 → 只退掉被打断的扫兴残量（原 owner 落盘，幂等）。 */
+    rest () {
+      const entry = ensure()
+      const candidate = restOf(entry.state, now())
+      const receipt = commit(entry, candidate, true)
+      return expose(entry.state, receipt)
+    },
     /** Retry the existing snapshot, never repeat the interaction's discharge. */
     retry () {
       const entry = ensure()
@@ -437,6 +454,6 @@ function create (deps) {
 
 module.exports = {
   CAP, GAIN_PER_HOUR, MAX_CATCHUP_H, COOLDOWN_MIN_SCALE, DEFLATED_ON_INTERRUPT, DEFLATED_FADE_PER_HOUR,
-  newState, gainOf, pressureOf, dominantOf, cooldownScaleOf, goalBlockOf, urgeOf, moodBlockOf, lowMoodBlockOf, dischargeOf,
+  newState, gainOf, pressureOf, dominantOf, cooldownScaleOf, goalBlockOf, urgeOf, moodBlockOf, lowMoodBlockOf, dischargeOf, restOf,
   loadState, saveState, saveStateReceipt, create
 }

@@ -23,6 +23,7 @@ const writingProvenance = require('./writingProvenance')
 const writingClaimReview = require('./writingClaimReview')
 const activityPick = require('./activityPick')   // 0.84.0 阶段 4：活动选择唯一入口
 const vitality = require('./vitality')           // 0.94.0 T 线一：负荷/恢复/进展连续状态（时间推动她的生活）
+const afterglow = require('./afterglow')         // H1.5：情绪/压力余温只读投影 → 下一场偏向与轻歇时长
 const subject = require('./subject')             // 0.87.0 主线 A1：她在做的是「哪一件具体的事」
 const projectWrite = require('./projectWrite')   // 0.87.0 主线 A2：项目写作场的阶段动作
 const workfile = require('./workfile')           // 0.88.0 R1：模型可见范围 vs 允许修改范围
@@ -1385,7 +1386,9 @@ function create (deps) {
   async function sceneDaze (ctx) {
     stage.scene({ kind: 'daze', title: '趴着打盹', text: night() ? '夜深了…趴着眯一会' : '发会儿呆' })
     stage.thinking('')
-    if (!(await snooze(rnd(90, 150) * 1000))) { ctx.interrupted = ctx.interrupted || 'user-talking'; ctx.pausedNote = ctx.pausedNote || '这一场做到一半被叫停（没有落盘的新东西，下一次重新开）'; return '' }
+    /* H1.5：余温未散（afterglow-settle）时只歇一小会儿；其余与原先 90~150s 完全一致。 */
+    const span = afterglow.dazeRange(ctx.afterglow)
+    if (!(await snooze(rnd(span[0], span[1]) * 1000))) { ctx.interrupted = ctx.interrupted || 'user-talking'; ctx.pausedNote = ctx.pausedNote || '这一场做到一半被叫停（没有落盘的新东西，下一次重新开）'; return '' }
     return night() ? '夜里趴着眯了一会儿' : '发了会儿呆'
   }
 
@@ -1482,6 +1485,9 @@ function create (deps) {
     const space = (() => { try { return spaceDir() } catch { return '' } })()
     const materials = isNight || gaming || vitalityGate ? [] : readableMaterials(space)
     const materialResults = (materials.length && actRaw.materialHistory?.({ dir: dir || actDir() })) || { rows: hist, coveredSince: 0 }
+    /* H1.5：这一场开始前读一次余温（只读，不落盘）。读不到/损坏 → null → 原行为。 */
+    let trace = null
+    try { trace = afterglow.build({ wsDir: dir || actDir(), now: now() }) } catch { }
     return activityPick.pick({
       now: now(),
       isNight: !!isNight,
@@ -1499,6 +1505,7 @@ function create (deps) {
       goals: (() => { try { return materials.length ? deps.goals?.()?.listRaw() || [] : [] } catch { return [] } })(),
       tastes: (() => { try { return deps.tastes?.() || [] } catch { return [] } })(),
       vitalityGate,
+      afterglow: trace,
       rand
     })
   }
@@ -1634,7 +1641,8 @@ function create (deps) {
       waitMs: 0, /* 0.94.1 F03：模型/网络/IO 等待累计——等待不是有效投入 */
       intervalMs:0,phaseStartMono:monoNow(),
       dir: sess.dir, space: sess.space, ws: sess.ws, roleId: sess.roleId,
-      material: plan.material || null
+      material: plan.material || null,
+      afterglow: String(plan.afterglow || '')   // H1.5：只有余温偏向真正改了这一场才带（如 afterglow-settle）
     }
     ctx.writingGate = () => workScopeAllowed(ctx)
     const t0Mono = performance.now() // Legacy rest scenes retain their duration accounting.
@@ -1721,6 +1729,9 @@ function create (deps) {
           journal({ kind: 'stage', scene, line: summary })
           log('[stage] 场景完成: ' + summary.slice(0, 80))
           st.today++
+          /* H1.5：这一场真的歇完了 → 由 needs 原 owner 退掉被打断的扫兴残量（结果反过来改变状态）。
+             只认真正完成的 daze：被打断/失败/空转都不结算；且只在角色仍在原工作区时记回原 owner。 */
+          if (scene === 'daze' && ctx.dir === actDir()) { try { deps.needs?.rest?.() } catch { } }
         }else{ctx.failed='activity-save-failed';log('[stage] 完成记录未保存，不登记完成')}
       } else if (ctx.interrupted || (ctx.incomplete&&!ctx.failed) || (st.epoch || 0) !== myEpoch) {
         ctx.interrupted=ctx.interrupted||(ctx.incomplete?'work-unit-pending':'role-switch')
