@@ -782,10 +782,17 @@ test('H1.4 F01: an explicit past-to-current correction with an omitted object ca
   const out = relation.build({ wsDir: w.ws, roleId: w.role, userText: '要喝咖啡吗？', memory })
   const coffee = out.themes.find((x) => x.conceptIds.includes('coffee'))
   assert.ok(coffee, JSON.stringify(out.themes))
-  assert.notEqual(coffee.state, 'formed', JSON.stringify(coffee))
+  assert.equal(coffee.state, 'current', JSON.stringify(coffee))
+  assert.equal(coffee.polarity, -1, JSON.stringify(coffee))
   assert.deepEqual(new Set(coffee.rows.map((r) => r.polarity)), new Set([1, -1]))
+  assert.ok(coffee.rows.some((r) => r.superseded === true && r.polarity === 1), JSON.stringify(coffee.rows))
+  assert.ok(coffee.rows.some((r) => r.superseded !== true && r.polarity === -1), JSON.stringify(coffee.rows))
   assert.ok(!out.block.includes('[已形成·2次]'), out.block)
+  assert.ok(out.block.includes('[当前·不喜欢]'), out.block)
+  assert.ok(!out.block.includes('[待确认·相反]'), out.block)
   assert.ok(!out.hint.includes('已经形成'), out.hint)
+  assert.ok(out.hint.includes('明确改口'), out.hint)
+  assert.ok(!out.hint.includes('先别当定论'), out.hint)
   assert.ok(out.block.includes(correction), out.block)
 
   // Follow the production path and inspect the actual provider request. The
@@ -813,7 +820,9 @@ test('H1.4 F01: an explicit past-to-current correction with an omitted object ca
     assert.ok(system.includes(correction), system)
     assert.ok(!system.includes('[已形成·2次]'), system)
     assert.ok(!system.includes('可以自然顾及这条已经形成'), system)
-    assert.ok(system.includes('[待确认·相反]'), system)
+    assert.ok(system.includes('[当前·不喜欢]'), system)
+    assert.ok(!system.includes('[待确认·相反]'), system)
+    assert.ok(system.includes('明确改口'), system)
     assert.equal(requests[0].at(-1).role, 'user')
   } finally { mod.setLifeBlocks(null) }
 })
@@ -830,7 +839,17 @@ test('H1.4 F01 paired controls: current agreement still forms and explicit oppos
     { id: 'b', date: '2026-12-20', text: '他以前喜欢喝咖啡，现在可能不喜欢了' }
   ]).find((x) => x.conceptIds.includes('coffee'))
   assert.ok(uncertainCorrection && uncertainCorrection.state === 'tentative', JSON.stringify(uncertainCorrection))
+  assert.equal(uncertainCorrection.polarity, 0, JSON.stringify(uncertainCorrection))
   assert.ok(uncertainCorrection.rows.some((r) => r.uncertain), JSON.stringify(uncertainCorrection))
+  assert.ok(uncertainCorrection.rows.every((r) => r.superseded !== true), JSON.stringify(uncertainCorrection.rows))
+
+  const laterAgreement = relation.clusterGroups([
+    { id: 'a', date: '2026-12-20', text: '他喜欢喝咖啡' },
+    { id: 'b', date: '2026-12-20', text: '他以前喜欢喝咖啡，现在不喜欢了' },
+    { id: 'c', date: '2026-12-20', text: '他现在喜欢喝咖啡' }
+  ]).find((x) => x.conceptIds.includes('coffee'))
+  assert.ok(laterAgreement && laterAgreement.state === 'conflict', JSON.stringify(laterAgreement))
+  assert.deepEqual(new Set(laterAgreement.rows.filter((r) => !r.superseded).map((r) => r.polarity)), new Set([1, -1]))
 
   const positive = [
     { id: 'a', date: '2026-12-20', text: '他喜欢喝咖啡' },
@@ -846,4 +865,23 @@ test('H1.4 F01 paired controls: current agreement still forms and explicit oppos
   ]).find((x) => x.conceptIds.includes('coffee'))
   assert.ok(conflict && conflict.state === 'conflict', JSON.stringify(conflict))
   assert.deepEqual(new Set(conflict.rows.map((r) => r.polarity)), new Set([1, -1]))
+})
+
+test('H1.4 F01 correction revocation restores the historical source without rewriting it', (t) => {
+  const w = world(t)
+  const first = '他喜欢喝咖啡'
+  const correction = '他以前喜欢喝咖啡，现在不喜欢了'
+  assert.equal(w.apply({ note: first }).ok, true)
+  assert.equal(w.apply({ note: correction }).ok, true)
+  const current = relation.build({ wsDir: w.ws, roleId: w.role, userText: '要喝咖啡吗？', memory })
+  assert.equal(current.themes.find((x) => x.conceptIds.includes('coffee')).state, 'current')
+
+  const removed = w.apply({ remove: '以前喜欢' })
+  assert.equal(removed.ok, true)
+  assert.equal(removed.removed, 1)
+  const after = relation.build({ wsDir: w.ws, roleId: w.role, userText: '要喝咖啡吗？', memory })
+  const coffee = after.themes.find((x) => x.conceptIds.includes('coffee'))
+  assert.ok(coffee && coffee.state === 'tentative' && coffee.polarity === 1, JSON.stringify(after.themes))
+  assert.ok(after.block.includes(first), after.block)
+  assert.ok(!after.block.includes(correction), after.block)
 })

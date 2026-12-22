@@ -17,8 +17,8 @@
  * bigram fallback for unknown topics. Evidence is attributed to the object of
  * the attitude in its local clause; multi-object observations may support more
  * than one theme, and grouping is canonical rather than insertion-dependent.
- * Opposite polarities in one theme are kept as "conflict" rather than silently
- * choosing a side.
+ * Opposite polarities in one theme are kept as "conflict" unless a reliable
+ * current correction explicitly supersedes the earlier positive evidence.
  */
 const path = require('node:path')
 
@@ -404,13 +404,14 @@ function attributeThemes (text) {
     }
   }
   const memberships = new Map()
-  const add = (span, analysis) => {
+  const add = (span, analysis, flags = {}) => {
     let m = memberships.get(span.id)
     if (!m) {
-      m = { conceptId: span.id, label: span.label, signs: new Set(), surfaces: new Set(), uncertain: false }
+      m = { conceptId: span.id, label: span.label, signs: new Set(), surfaces: new Set(), uncertain: false, currentCorrection: false }
       memberships.set(span.id, m)
     }
     if (analysis.uncertain) m.uncertain = true
+    if (flags.currentCorrection === true) m.currentCorrection = true
     if (!analysis.uncertain && analysis.polarity > 0) m.signs.add(1)
     else if (!analysis.uncertain && analysis.polarity < 0) m.signs.add(-1)
     m.surfaces.add(span.surface)
@@ -434,7 +435,7 @@ function attributeThemes (text) {
         add(span, a)
       }
       const linked = correctionLinks.get(i)
-      if (linked) add(linked, { ...a, polarity: -1, uncertain: false })
+      if (linked) add(linked, { ...a, polarity: -1, uncertain: false }, { currentCorrection: true })
     }
   } else {
     for (const span of rawDetails.spans) {
@@ -452,6 +453,7 @@ function attributeThemes (text) {
       label: m.label,
       polarity,
       uncertain,
+      currentCorrection: m.currentCorrection === true,
       cues: [...m.surfaces].slice(0, 6)
     })
   }
@@ -500,33 +502,47 @@ function compareRows (a, b) {
 }
 
 function summarize (group, allItems) {
-  const rows = group.items.slice().sort(compareRows)
+  const sourceRows = group.items.slice()
+  for (let i = 0; i < sourceRows.length; i++) {
+    const correction = sourceRows[i]
+    if (!correction.currentCorrection || correction.uncertain || correction.polarity >= 0) continue
+    for (let j = 0; j < i; j++) {
+      const prior = sourceRows[j]
+      if (prior.polarity > 0 && !prior.uncertain && !prior.currentCorrection) prior.superseded = true
+    }
+  }
+  const rows = sourceRows.sort(compareRows)
   if (!rows.length) return null
-  const pos = rows.filter((r) => r.polarity > 0).length
-  const neg = rows.filter((r) => r.polarity < 0).length
-  const uncertainRows = rows.filter((r) => r.uncertain).length
-  const distinct = new Set(rows.map((r) => r.id)).size
+  const activeRows = rows.filter((r) => !r.superseded)
+  const pos = activeRows.filter((r) => r.polarity > 0).length
+  const neg = activeRows.filter((r) => r.polarity < 0).length
+  const uncertainRows = activeRows.filter((r) => r.uncertain).length
+  const currentRows = activeRows.filter((r) => r.currentCorrection === true && !r.uncertain && r.polarity < 0)
+  const distinct = new Set(activeRows.map((r) => r.id)).size
+  const isCurrent = currentRows.length > 0 && uncertainRows === 0 && pos === 0
   let state = 'tentative'
-  if (pos > 0 && neg > 0) state = 'conflict'
+  if (isCurrent) state = 'current'
+  else if (pos > 0 && neg > 0) state = 'conflict'
   else if (uncertainRows > 0) state = 'tentative'
   else if (distinct >= 2 && (pos > 0 || neg > 0)) state = 'formed'
   else if (distinct >= 2) state = 'formed'
-  const latest = rows[rows.length - 1]
-  const first = rows[0]
+  const latest = isCurrent ? currentRows[currentRows.length - 1] : activeRows[activeRows.length - 1]
+  const first = activeRows[0]
   const concepts = (group.concepts || []).map((c) => c.label)
   const conceptIds = (group.concepts || []).map((c) => c.id)
   const cues = []
-  for (const r of rows) for (const c of (r.localCues || topicCues(r.text))) if (!cues.includes(c) && cues.length < 6) cues.push(c)
+  for (const r of activeRows) for (const c of (r.localCues || topicCues(r.text))) if (!cues.includes(c) && cues.length < 6) cues.push(c)
   for (const label of concepts) if (!cues.includes(label) && cues.length < 6) cues.push(label)
   return {
     state,
-    count: rows.length,
+    count: activeRows.length,
     distinct,
     uncertain: uncertainRows > 0,
+    polarity: isCurrent ? currentRows[currentRows.length - 1].polarity : (uncertainRows > 0 ? 0 : (pos > 0 && neg === 0 ? 1 : (neg > 0 && pos === 0 ? -1 : 0))),
     firstDate: first.date,
     lastDate: latest.date,
     text: latest.text,
-    rows: rows.map((r) => ({ date: r.date, text: r.text, polarity: r.polarity, uncertain: !!r.uncertain })),
+    rows: rows.map((r) => ({ date: r.date, text: r.text, polarity: r.polarity, uncertain: !!r.uncertain, superseded: r.superseded === true })),
     cues,
     concepts,
     conceptIds
@@ -534,11 +550,17 @@ function summarize (group, allItems) {
 }
 
 function formatTheme (theme) {
+  const activeRows = theme.rows.filter((r) => !r.superseded)
   const range = theme.firstDate === theme.lastDate ? theme.firstDate : (theme.firstDate + '~' + theme.lastDate)
-  if (theme.state === 'conflict') return '- [待确认·相反] ' + theme.rows.map((r) => '「' + r.text.slice(0, 60) + '」').slice(-2).join(' / ') + '（' + range + '）'
+  if (theme.state === 'current') {
+    const evidence = []
+    for (const r of activeRows) if (!evidence.includes(r.text)) evidence.push(r.text)
+    return '- [当前·不喜欢] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
+  }
+  if (theme.state === 'conflict') return '- [待确认·相反] ' + activeRows.map((r) => '「' + r.text.slice(0, 60) + '」').slice(-2).join(' / ') + '（' + range + '）'
   if (theme.state === 'formed') {
     const evidence = []
-    for (const r of theme.rows) if (!evidence.includes(r.text)) evidence.push(r.text)
+    for (const r of activeRows) if (!evidence.includes(r.text)) evidence.push(r.text)
     return '- [已形成·' + theme.count + '次] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
   }
   if (theme.uncertain) return '- [待核实·别当定论] ' + theme.text.slice(0, 76) + '（' + theme.lastDate + '）'
@@ -561,14 +583,15 @@ function relevantHint (themes, userText) {
     const hits = lexical + conceptual
     return { t, hits }
   }).filter((x) => x.hits > 0).sort((a, b) => {
-    const rank = { conflict: 3, formed: 2, tentative: 1 }
+    const rank = { current: 4, conflict: 3, formed: 2, tentative: 1 }
     return (rank[b.t.state] - rank[a.t.state]) || (b.hits - a.hits)
   }).slice(0, 2)
   if (!scored.length) return ''
   const parts = []
   for (const { t } of scored) {
     if (parts.join('；').length >= HINT_LIMIT - 12) break
-    if (t.state === 'conflict') parts.push('关于这条他给过相反说法，先别当定论，自然确认一下')
+    if (t.state === 'current') parts.push('这条印象已明确改口，按当前状态理解，旧偏好仅作历史')
+    else if (t.state === 'conflict') parts.push('关于这条他给过相反说法，先别当定论，自然确认一下')
     else if (t.state === 'formed') parts.push('可以自然顾及这条已经形成的观察（但允许他哪天改主意）')
     else if (t.uncertain) parts.push('关于这条你还没把握，别当定论，也别专门提起')
     else parts.push('这只是你一次观察，别当定论，也别专门提起')
@@ -633,6 +656,7 @@ function clusterGroups (items) {
         id: entry.id,
         polarity: m.polarity,
         uncertain: m.uncertain,
+        currentCorrection: m.currentCorrection === true,
         localCues: m.cues
       })
     }
