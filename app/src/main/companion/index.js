@@ -297,6 +297,12 @@ function goalList (context) {
 function preoccBlock (now, userText) {
   const t = now || Date.now()
   const o = { now: t }
+  const direct = userText != null
+  const topic = require('../../shared/conversationFocus.cjs')
+  const mode = direct && topic.intent(userText)
+  // Continuations use only the bound source selected by lifeBlocksNow.
+  // Do not let a project keyword in a dismissal reopen the topic here.
+  if (mode === 'drop' || mode === 'return') return ''
   /* 0.82.0 活动投影优先（任务书阶段 2）：她手上具体在做什么、做到哪、下一步——
      小屏写作和自主活动写进同一份投影，聊天/心事/自语都读它，不再各说各的。
      旧行为（autonomy running 布尔）只在投影缺失时兜底。 */
@@ -309,8 +315,9 @@ function preoccBlock (now, userText) {
     /* 0.88.0 R6 话题相关门：他这句跟手头的事无关时，项目素材不进聊天上下文。
        4B 实锤「在场即使用」——「别硬提」的措辞护栏压不住小模型，聊午饭也硬塞《窗台上的灰》。
        不是封口：通用问法（稿子/写到哪/那篇…）或标题任一词出现，门都开（subject.relates）。 */
-    let related = true
-    if (userText) {
+    let related = !direct
+    if (userText && topic.canDiscuss(mode, userText, p) &&
+        (!p || ((!p.workspace || p.workspace === curWsDir) && (!p.roleId || p.roleId === character.get()?.id) && p.updatedAt <= t))) {
       try {
         const pj = getProjects()
         const ap = (pj && pj.active) ? pj.active() : null
@@ -322,7 +329,7 @@ function preoccBlock (now, userText) {
   if (!actBlock) {
     try { const st = autonomyInst ? autonomyInst.status() : null; o.running = !!(st && st.running) } catch { }
   }
-  if (!o.skipNarration) {
+  if (!direct && !o.skipNarration) {
     try { o.narration = inner.narrationRecent(3, 2 * 3600 * 1000, { src: 'autonomy' }) } catch { }
   }
   try { o.carry = autonomy.readCarry(curWsDir) } catch { }
@@ -332,7 +339,7 @@ function preoccBlock (now, userText) {
      它不是待办清单，也绝不催问——措辞里写死了「最多提一件、不提也不记仇」。
      即时反应类（回来/离开）不进这里，它们有自己的出口（nudgeTimer / pendingBlock 短窗）。 */
   let pending = ''
-  try { pending = expression.pendingBlock({ now: t, max: 2 }) } catch { }
+  try { pending = expression.pendingBlock({ now: t, max: 2, includeActivity: !direct }) } catch { }
   return [actBlock, pre, pending].filter(Boolean).join('\n')
 }
 
@@ -361,7 +368,7 @@ function lifeBlocksNow (roleId, userText, context = {}) {
     const warmth = selfMod.chatMoodBlock(ws)
     if (warmth) blocks.moodWarmth = warmth
   } catch { }
-  let careAllowed = false
+  let careAllowed = false, focusAllowed = false
   // These live singletons belong to the active workspace. An inactive Session
   // can read its persisted life, but must not inherit another role's live state.
   if (scope.active && nudgeRec && nudgeRec.workspace === ws) {
@@ -392,6 +399,7 @@ function lifeBlocksNow (roleId, userText, context = {}) {
       if (lb) blocks.lifeNarrative = lb
       if (proj.suppressDeskActivity) delete blocks.desktopActivity
       careAllowed = !userSleepActive && proj.stage !== 'away'
+      focusAllowed = careAllowed && proj.dailyPhase !== 'asleep'
     }
   } catch { }
   try {
@@ -424,7 +432,9 @@ function lifeBlocksNow (roleId, userText, context = {}) {
     } catch { }
   }
   try {
-    Object.assign(blocks, require('./continuityContext').select({ workspace: ws, roleId: id, query: userText, spaceDir: dpSpaceDir(ws), now }))
+    const focus = focusAllowed && context.focus?.workspace === ws && context.focus.roleId === id
+      ? context.focus : null
+    Object.assign(blocks, require('./continuityContext').select({ workspace: ws, roleId: id, query: userText, spaceDir: dpSpaceDir(ws), now, focus }))
   } catch { }
   const days = dailyState.daysTogether(ch.createdAt, now)
   if (days > 0) {
@@ -1092,12 +1102,15 @@ require('./chatWiring').create({
 })
 
 /** 给对话上下文的一行（只在有事实可讲时返回：写东西/忙自己的事/在休息） */
-function attentionLineNow () {
+function attentionLineNow (userText) {
   try {
     const f = attentionFacts()
     const r = attn.refresh(f)     // 同一个写入者，但不加戏（这里只是想知道「此刻是什么」）
     if (!r) return ''
     if (!['tooling', 'writing', 'resting'].includes(r.state)) return ''
+    // A chat gets progress from the scoped activity selection. The independent
+    // body-state refresh must not reinsert it after a topic change or dismissal.
+    if (userText != null && r.state !== 'resting') return ''
     return attention.describe(r, { activity: f.activity })
   } catch { return '' }
 }
@@ -7053,7 +7066,7 @@ function voiceClips () {
 
 module.exports = { activeCompanionshipStatus, activeCompanionshipControl, desktopVisionLiveStatus, desktopVisionControl, createWindow, registerIpc, wsNow: () => curWsDir, stop, bootPet, setOverlayBroadcast, setFullscreenSync, setOverlayFrameSource, lookAtSelf, switchChar, getWindow: () => win, imSynthesize, userProfileText, alarmAdd, alarmList, alarmCancel, goalAdd, goalProgress, goalClose, goalList, onUserSpoke, noteExchange, dreamRun, studyStart, studyStop, studyStatus, studyTool, studyActive: () => study.active(studySess), setStudyTrayRefresh: (fn) => { studyOnTrayRefresh = fn }, setObsPortGetter, setImApi, qqSendNow, qqReachPrompt, syncRemote, ttsSpeak: speakWithCurrentConfig, qqNote, desktopHistoryTail, noteGameSession, listActionWords, voiceClips, moodNow: () => { try { const m = Number(selfMod.getState(curWsDir).mood); return Number.isFinite(m) ? m : null } catch { return null } }, preoccNow: (now, userText) => { try { return preoccBlock(now, userText) } catch { return '' } }, projectsNow: () => { try { return getProjects() || null } catch { return null } },
   // 0.84.0 阶段 4：她此刻的注意力（只回有事实的那几种：在写/在忙/在休息）
-  attentionLineNow: () => { try { return attentionLineNow() } catch { return '' } },
+  attentionLineNow: userText => { try { return attentionLineNow(userText) } catch { return '' } },
   /* 0.88.1 R8-4：状态变更后清缓存（换角色 / 进游戏 / 睡下）。不做这一步的话，
      上一个角色「正在说」的快照会跟到下一个角色身上，动作出口按错状态裁决。 */
   attentionReset: () => { try { attentionReset() } catch { } },

@@ -613,7 +613,10 @@ function pendingBlock (o) {
   const x = o || {}
   const now = ts(x.now)
   const max = Math.max(1, Number(x.max) || 2)
-  const list = due({ dir: x.dir, now, kinds: ['activity-done', 'unanswered', 'leave'], limit: max })
+  // Direct chat reads the relevant activity from its owner. A pending share
+  // still belongs to the autonomous outlet and is neither claimed nor dropped.
+  const kinds = x.includeActivity === false ? ['unanswered', 'leave'] : ['activity-done', 'unanswered', 'leave']
+  const list = due({ dir: x.dir, now, kinds, limit: max })
   if (!list.length) return ''
   const lines = list.map((c) => {
     if (c.kind === 'activity-done') {

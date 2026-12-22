@@ -67,6 +67,33 @@ test('wait_and_return keeps the originating role, scope, and user question throu
   }
 })
 
+test('clearing history retires an in-flight tool before it can append a receipt to a newer turn', async () => {
+  const { Session, defer, dir } = await setup('clear-tool')
+  const entered = deferred(), wait = deferred()
+  defer.setDeferBridge(payload => { entered.resolve(payload); return wait.promise })
+  try {
+    const session = new Session({ id: 'role-a', name: 'A', persona: 'A', tools: ['wait_and_return'] })
+    let calls = 0
+    session.provider.chat = async () => ++calls === 1
+      ? { content: '', toolCalls: [{ id: 'old', name: 'wait_and_return', arguments: JSON.stringify({ say: '我看看', task: '旧稿' }) }] }
+      : { content: '新消息收到了。', toolCalls: [] }
+    const old = session.send('查一下旧稿')
+    const payload = await entered.promise
+    session.clearHistory()
+    assert.equal(payload.isCurrent(), false)
+    await session.send('今天阳光真好')
+    wait.resolve({ ok: true, task: '旧稿', seconds: 90 })
+    assert.equal((await old).reason, 'history-cleared')
+    assert.equal(calls, 2)
+    assert.deepEqual(session.history.map(m => m.content), ['今天阳光真好', '新消息收到了。'])
+    assert.deepEqual(session.loadHistory(), session.history)
+  } finally {
+    wait.resolve({ ok: false })
+    defer.setDeferBridge(null)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('usage telemetry stores only the actual role-filtered tool payload size beside provider cache usage', async () => {
   const { Session, dir, config } = await setup('tool-payload-usage')
   try {

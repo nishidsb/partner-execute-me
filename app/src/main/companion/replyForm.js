@@ -25,6 +25,7 @@
  */
 
 const FORMS = ['listen', 'body', 'ack', 'brief', 'talk', 'task']
+const conversationFocus = require('../../shared/conversationFocus.cjs')
 
 /* 纯反应：笑、省略号、单个问号/感叹号 —— 这些话没有内容需要接 */
 const BODY_RE = /^(哈+|嘿+|呵+|草|笑死|……|\.{3,}|[?？!！]{1,3}|[。.])$/u
@@ -65,6 +66,9 @@ function classify (o) {
   }
   /* 对她的东西的批评/评价 → talk：要给理由，不许轻应一声 */
   if (OPINION_RE.test(t)) return { form: 'talk', why: 'opinion', brief: false }
+  // A request to resume a discussion needs the normal chat lifecycle even
+  // when the user wrote only a few characters without a question mark.
+  if (conversationFocus.intent(t) === 'return') return { form: 'talk', why: 'continue-topic', brief: false }
   if (!q && t.length <= 10) return { form: 'ack', why: 'short', brief: true }
   if (q) return { form: 'talk', why: 'question', brief: false }
   if (t.length >= 25) return { form: 'talk', why: 'long-share', brief: false }

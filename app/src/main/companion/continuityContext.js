@@ -5,15 +5,24 @@ const path = require('node:path')
 const activity = require('./activity')
 const subject = require('./subject')
 const userEvents = require('./userEvents')
+const conversationFocus = require('../../shared/conversationFocus.cjs')
 const TOPICS = { cook: /饭|菜|煮|料理|炊/, meal: /饭|吃|食/, errand: /快递|外卖|拿|取|买|荷物/,
   shower: /洗澡|澡|シャワー|風呂/, walk: /散步|走走|散歩/, work: /工作|学习|上班|开会|考试|仕事|試験/ }
-function select ({ workspace, roleId, query = '', spaceDir, now = Date.now() } = {}) {
+function select ({ workspace, roleId, query = '', spaceDir, now = Date.now(), focus } = {}) {
   if (!workspace || !roleId || !query) return { ownActivity: '', sharedExperience: '' }
   let ownActivity = '', sharedExperience = ''
   const p = activity.current(workspace)
+  const mode = conversationFocus.intent(query)
+  const eligible = focus && focus.roleId === roleId && focus.workspace === workspace &&
+    p?.roleId === roleId && p.workspace === workspace && typeof p.activityId === 'string' &&
+    p.activityId.length > 0 && p.activityId.length <= 120 && Number.isFinite(p.updatedAt) &&
+    p.updatedAt > 0 && p.updatedAt <= now && now - p.updatedAt <= activity.STALE_MS &&
+    ['running', 'paused', 'done'].includes(p.status)
+  const same = eligible && focus.previous === p.activityId
+  const related = mode === 'return' ? same : conversationFocus.canDiscuss(mode, query, p) &&
+    subject.relates(query, subject.snapshot({ activity: p, now }))
   if (p && (!p.roleId || p.roleId === roleId) && (!p.workspace || p.workspace === workspace) &&
-    p.updatedAt <= now && now - p.updatedAt <= 7 * 86400000 &&
-    subject.relates(query, subject.snapshot({ activity: p, now }))) {
+    p.updatedAt <= now && now - p.updatedAt <= 7 * 86400000 && related) {
     let artifact = null
     if (p.artifactRef?.path) {
       try { const st = fs.statSync(p.artifactRef.path); if (st.isFile() && st.size) artifact = { name: path.basename(p.artifactRef.path), bytes: st.size } } catch {}
@@ -37,6 +46,10 @@ function select ({ workspace, roleId, query = '', spaceDir, now = Date.now() } =
   }
   const choice=require('./sharedChoiceContext').block({workspace,roleId,query,spaceDir,now})
   sharedExperience=[sharedExperience,choice].filter(Boolean).join('\n')
-  return { ownActivity, sharedExperience }
+  const result = { ownActivity, sharedExperience }
+  // Carry an opaque reference only, never a copy of an earlier query, prompt
+  // or progress. Unknown old ownership is insufficient for indirect recall.
+  if (eligible && (ownActivity || same)) result.activityRef = { id: p.activityId, held: !ownActivity }
+  return result
 }
 module.exports = { select }

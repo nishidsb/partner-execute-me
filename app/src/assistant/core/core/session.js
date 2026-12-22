@@ -10,6 +10,7 @@ import { createProvider } from '../models/index.js'
 import { memory } from '../memory/memoryStore.js'
 import memorySource from '../../../shared/memorySource.cjs'
 import personalUserReport from '../../../shared/personalUserReport.cjs'
+import conversationFocus from '../../../shared/conversationFocus.cjs'
 // S4：PARTNER.md 单文件长期记忆（整份注入 + git 快照）
 import { partner } from '../memory/partner.js'
 import * as tools from '../tools/registry.js'
@@ -282,6 +283,8 @@ export class Session {
     this.role = role
     this.reloadProvider()
     this.history = this.loadHistory()
+    this.historyEpoch = 0
+    this.conversationFocus = conversationFocus.create()
     this._recallCoolUntil = 0
     this._recallTurn = 0
     this._recallSpark = ''
@@ -349,6 +352,9 @@ export class Session {
   }
 
   clearHistory () {
+    this.historyEpoch++
+    this.conversationFocus.clear()
+    this._notices = []
     this.history = []
     this.saveHistory()
   }
@@ -830,9 +836,11 @@ export class Session {
    * 主流程：用户一句话 → 回复。
    * @returns {{content, toolResults, ms}}
    */
-  async send (userText, { onDelta, onTool, confirmFn, replyLang, policy, vision = true, images = [],allowListen=false,outputFilter=t=>t, turnScope = null, turnUserText = userText, isCurrent } = {}) {
+  async send (userText, { onDelta, onTool, confirmFn, replyLang, policy, vision = true, images = [],allowListen=false,outputFilter=t=>t, turnScope = null, turnUserText = userText, isCurrent, focusChannel } = {}) {
     memory.projectText(this.role.id, '') // A failed projection cannot append history or submit a provider request.
-    const turnIsCurrent = typeof isCurrent === 'function' ? isCurrent : () => true
+    const epoch = this.historyEpoch
+    const cleared = () => epoch !== this.historyEpoch
+    const turnIsCurrent = () => !cleared() && (typeof isCurrent !== 'function' || isCurrent())
     const staleTurnError = () => Object.assign(new Error('role-switched'), { code: 'TURN_STALE' })
     const started = Date.now()
     const userRevision = memory.observeUser(this.role.id, String(userText), {source:"user:chat"})
@@ -841,8 +849,18 @@ export class Session {
     // retries and safe empty-response completion. The next send reads anew.
     const prevUserAt = Number(this.history.filter(m => m.role === 'user' && !m.internal).at(-1)?.at) || 0
     const memoryCandidates = careMemoryCandidates(this.role.id, prevUserAt, started)
-    const lifeSnapshot = structuredClone(takeLifeBlocks(this.role.id, userText, { prevUserAt, memoryCandidates }))
     const turnId=randomUUID(),responses=[],requestFacts=[]
+    // Only a live host conversation participates. Deferred jobs and previews
+    // cannot select a topic. Selection metadata stays outside provider payloads.
+    const direct = focusChannel && turnScope?.roleId === this.role.id && turnScope.workspace && turnIsCurrent()
+    const hasImages = Array.isArray(images) && images.length > 0
+    if (direct && hasImages) this.conversationFocus.clear()
+    const focus = direct && !hasImages ? this.conversationFocus.select(userText, turnScope, focusChannel, started) : null
+    const lifeSnapshot = structuredClone(takeLifeBlocks(this.role.id, userText, { prevUserAt, memoryCandidates, focus }))
+    if (focus) {
+      this.conversationFocus.observe(focus, lifeSnapshot?.activityRef, turnScope, focusChannel, turnId, started)
+      if (lifeSnapshot) delete lifeSnapshot.activityRef
+    }
     const touchFactsSnapshot=String(lifeSnapshot?.touchFacts||'').slice(0,6000)
     let completionUsed=false,initialReason=null
     const observeResponse=(r,phase)=>{
@@ -1021,7 +1039,7 @@ export class Session {
     let abortNote = null // 1.7 连续工具失败时的用户可见说明
     let lastSay = '' // 本轮 pet_say 说出口的话（她要是在气泡里说完、最后没留文本，聊天窗拿这句兜底）
     const heldSays = [] // 0.46.29 pet_say 并流：本轮暂存的所有 pet_say 台词，收尾时并入正文
-    const staleResult = () => ({ content: '', toolResults, ms: Date.now() - started, stale: true, reason: 'role-switched' })
+    const staleResult = () => ({ content: '', toolResults, ms: Date.now() - started, stale: true, reason: cleared() ? 'history-cleared' : 'role-switched' })
 
     /* 0.45.95 thinking 端点的兜底闸门。
      *
@@ -1043,6 +1061,7 @@ export class Session {
         if (!turnIsCurrent()) throw staleTurnError()
         return response
       } catch (err) {
+        if (cleared()) throw staleTurnError()
         if (err && err.code === 'TURN_STALE') throw err
         const msg = String((err && err.message) || '')
         // 400 一律兜底一次：不只是 reasoning_content——图片、工具形态、网关转写都可能被拒。
@@ -1099,7 +1118,7 @@ export class Session {
               try {
                 fin = observeResponse(await chatOnce({ messages: messages(), tools: [], onDelta: null }),'tool-limit-completion')
               } finally {
-                this.history.length = before // 这条系统提示只用于这次收尾，不进长期历史
+                if (!cleared()) this.history.length = before // 仅撤回同一份历史上的收尾提示
               }
               const finText = String(parseTextToolCalls((fin && fin.content) || '').content || (fin && fin.content) || '').trim()
               if (finText) reply = finText
@@ -1189,6 +1208,7 @@ export class Session {
                 clearTimeout(timer)
               }
             })()
+            if (cleared()) throw staleTurnError()
             // 图片单独拎出来：tool 消息里只留文字（否则几百 KB 的 dataURL 直接进上下文）
             const { value, images } = stripImages(r.result)
             const succeeded = toolSucceeded({ ...r, result: value })
@@ -1198,6 +1218,7 @@ export class Session {
             resultStr = wrapToolResult(tc.name, succeeded, JSON.stringify(value))
             this._toolFailStreak = succeeded ? 0 : (this._toolFailStreak || 0) + 1
           } catch (err) {
+            if (cleared()) throw staleTurnError()
             toolTurnStale = err.code === 'TURN_STALE'
             toolResults.push({ name: tc.name, ok: false, error: err.message, ...(err.code ? { code: err.code } : {}) })
             resultStr = wrapToolResult(tc.name, false, '错误: ' + err.message)
@@ -1224,6 +1245,7 @@ export class Session {
     try {
       await runLoop()
     } catch (err) {
+      if (cleared()) return staleResult()
       if (err && err.code === 'TURN_STALE') {
         this.saveHistory()
         return staleResult()
@@ -1244,6 +1266,7 @@ export class Session {
         try {
           await runLoop()
         } catch (e2) {
+          if (cleared()) return staleResult()
           if (e2 && e2.code === 'TURN_STALE') { this.saveHistory(); return staleResult() }
           this.history.pop() // 用户的这轮不入历史（失败重试不污染）
           this.saveHistory()
@@ -1255,6 +1278,7 @@ export class Session {
         try {
           await runLoop()
         } catch (e2) {
+          if (cleared()) return staleResult()
           if (e2 && e2.code === 'TURN_STALE') { this.saveHistory(); return staleResult() }
           this.history.pop()
           this.saveHistory()
@@ -1266,9 +1290,12 @@ export class Session {
         throw err
       }
     } finally {
-      this._shot = null
-      this._shots = null
+      if (this._memorySourceContext === memorySourceContext) {
+        this._shot = null
+        this._shots = null
+      }
     }
+    if (cleared()) return staleResult()
     // 1.7：工具连续失败 → 把原因直接附在回复里（用户不能只看到转圈）
     if (abortNote) reply = (reply ? reply + '\n\n' : '') + '⚠ ' + abortNote
     // 0.46.29 pet_say 并流收尾：本轮暂存的 pet_say 台词在此统一处理——
@@ -1349,6 +1376,7 @@ export class Session {
         delivery=replyDelivery.classify(raw,{cleaned:filtered,allowListen,reasoningChars:String(fin?.reasoning||'').length,toolCount:fin?.toolCalls?.length||0,transport:fin?.transport})
         reply=filtered
       }catch{delivery={status:'failed',reason:'completion-failed'}}
+      if (cleared()) return staleResult()
     }
     if(delivery.status==='failed'){
       this.saveHistory();const diagnostics=diagnose(delivery)
@@ -1369,6 +1397,7 @@ export class Session {
           if (res2.content && !langMismatch(res2.content, lang)) reply = res2.content
           this.history.pop(); this.history.pop() // 纠错轮不入长期历史
         } catch (e) {
+          if (cleared()) return staleResult()
           this.history.pop(); this.history.pop()
           if (e && e.code === 'TURN_STALE') return staleResult()
           logger.warn('[guard] 纠正重试失败，保留原回复:', e.message)

@@ -273,6 +273,76 @@ test('new message and role A→B→A discard old plan, done and delayed captions
   assert.deepEqual(view.shown, ['新字幕'])
 })
 
+const historyCleared = { historyCleared: true, silent: true, content: '', display: '' }
+
+test('history clearing releases the overlay before a delta; late microphone replies cannot release a new send', async () => {
+  const view = renderer(), old = deferred()
+  view.ctx.petVoiceSendSeq = 0
+  view.ctx.window.aura.petChatSend = () => old.promise
+  vm.runInContext(fn(pet, 'sendPetVoice') + '\nsendPetVoice("old")', view.ctx)
+  view.callbacks.done(historyCleared)
+  assert.equal(view.ctx.generating, false)
+  view.reset(scope({ seq: 42 }))
+  old.resolve({ stale: true, ok: false })
+  await tick()
+  assert.equal(view.ctx.generating, true)
+  view.callbacks.done({ ...scope({ seq: 42 }), silent: true })
+  assert.equal(view.ctx.generating, false)
+})
+
+test('history clearing during subtitle translation retires the plan, its receipt and the caption', async () => {
+  const view = renderer(), frames = []
+  view.ctx.requestAnimationFrame = callback => frames.push(callback)
+  const p = plan({ questionReceipt: { turnId: 'turn-a' } })
+  view.reset(scope())
+  view.callbacks.plan(p)
+  view.open(0, '旧字幕')
+  assert.equal(view.ctx.bubble.hidden, false)
+  view.callbacks.done(historyCleared)
+  assert.equal(view.ctx.generating, false)
+  assert.equal(view.ctx.bubble.hidden, true)
+  view.callbacks.plan(p)
+  view.callbacks.done({ ...p, display: '迟到字幕' })
+  assert.equal(view.voices.length, 1)
+  view.reset(scope({ seq: 42 }))
+  view.open(0, '再次迟到')
+  view.finish(0)
+  await tick()
+  for (const draw of frames) draw()
+  assert.deepEqual(view.receipts.map(r => r.phase), ['playback-started'])
+  assert.deepEqual(view.shown, ['旧字幕'])
+  assert.equal(view.ctx.generating, true)
+  view.callbacks.done({ ...scope({ seq: 42 }), content: '新正文' })
+  assert.equal(view.voices.length, 2)
+  view.finish(1)
+})
+
+test('history clearing leaves autonomous speech alone and retires streamed chat text', () => {
+  const view = renderer({ voice: false })
+  view.reset(scope())
+  view.callbacks.delta({ seq: 41, text: '写了一半' })
+  view.callbacks.done(historyCleared)
+  assert.equal(view.ctx.bubble.hidden, true)
+  vm.runInContext("cancelSpeechPlayback(); speechRequestId = 'autonomous'; bubbleShow('自主发言')", view.ctx)
+  view.callbacks.done(historyCleared)
+  assert.equal(view.ctx.bubble.hidden, false)
+  assert.equal(view.ctx.bubble.textContent, '自主发言')
+  assert.deepEqual(view.cancellations, [])
+})
+
+test('history clearing releases the companion composer and removes the unfinished reply', () => {
+  const panel = fs.readFileSync(path.join(root, 'src/renderer/companion/app.js'), 'utf8')
+  const start = panel.indexOf('  A.onDone('), end = panel.indexOf('  A.onError(', start)
+  let done, removed = false, reset = false, busy = true
+  const ctx = vm.createContext({ A: { onDone: fn => { done = fn } }, setBusy: b => { busy = b },
+    $: () => null, lastDeltaSeq: 41, pendingAi: { remove: () => { removed = true } }, aiTyper: { reset: () => { reset = true } } })
+  vm.runInContext(panel.slice(start, end), ctx)
+  done(historyCleared)
+  assert.ok(removed && reset && !busy)
+  assert.equal(ctx.pendingAi, null)
+  assert.equal(ctx.lastDeltaSeq, null)
+})
+
 test('not hosted, readReply off and quiet plans cannot reveal missed speech after becoming voice enabled', async () => {
   for (const options of [{ hosted: false }, { voice: false }, { quiet: true }]) {
     const view = renderer(options); view.reset(scope()); const p = plan(); view.callbacks.plan(p)
@@ -510,9 +580,10 @@ test('a reply that used tools stays done-only and never receives a final-text sp
   assert.equal(h.events.filter(e => e.channel === 'assistant:done').length, 1)
 })
 
-test('valid same-role request epoch invalidates a previous host continuation; empty input does not', () => {
+test('new messages and history clearing invalidate a previous host continuation; empty input does not', () => {
   const entry = host.slice(host.indexOf('async function handleSend ('), host.indexOf('  const isVoice = voice === true', host.indexOf('async function handleSend (')))
-  const ctx = vm.createContext({ ready: true, roleGeneration: 2, replySendGeneration: 0,
+  const session = { historyEpoch: 0 }
+  const ctx = vm.createContext({ ready: true, roleGeneration: 2, replySendGeneration: 0, getSession: () => ({ session }),
     cfgMod: { getConfig: () => ({ currentRole: 'a' }) }, workspaceDirFor: id => '/workspace/' + id,
     require: () => ({ createTurnScope: (id, resolve, generation) => ({ roleId: id, workspace: resolve(id), generation, isCurrent: (current, gen) => current === id && gen === generation }) }) })
   vm.runInContext(entry + '\nreturn turnIsCurrent\n}\nglobalThis.begin = handleSend', ctx)
@@ -520,5 +591,7 @@ test('valid same-role request epoch invalidates a previous host continuation; em
     const first = await ctx.begin(null, 'first'); assert.equal(first(), true)
     const empty = await ctx.begin(null, ''); assert.equal(empty.ok, false); assert.equal(first(), true)
     const second = await ctx.begin(null, 'second'); assert.equal(first(), false); assert.equal(second(), true)
+    session.historyEpoch++
+    assert.equal(second(), false)
   })()
 })

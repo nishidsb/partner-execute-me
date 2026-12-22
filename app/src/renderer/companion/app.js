@@ -163,9 +163,16 @@ function reportAssistantDisplayed (ticket, node, expected) {
   })
 }
 
-  A.onDone(({ content, display, toolResults, questionReceipt }) => {
+  A.onDone(({ content, display, toolResults, questionReceipt, historyCleared }) => {
     setBusy(false)
     const chip = $('cpToolChip'); if (chip) chip.hidden = true
+    if (historyCleared) {
+      aiTyper.reset()
+      pendingAi?.remove()
+      pendingAi = null
+      lastDeltaSeq = null
+      return
+    }
     // display = 字幕（设置里「显示字幕」的语言），content = 台词原文（朗读用）
     const shown = display || content
     let receiptNode = pendingAi

@@ -792,14 +792,19 @@ function langSettings () {
 async function handleSend (_e, text, images, voice, channel = 'desktop') {
   if (!ready) return { ok: false, error: '助手核心未就绪' }
   const turnScope = require('./turnScope').createTurnScope(cfgMod.getConfig().currentRole, workspaceDirFor, roleGeneration)
-  const turnIsCurrent = () => sendGeneration === replySendGeneration && turnScope.isCurrent(cfgMod.getConfig().currentRole, roleGeneration)
-  const staleTurn = () => ({ ok: false, stale: true, reason: 'role-switched' })
   const t = String(text || '').trim()
   const imgs = (Array.isArray(images) ? images : [])
     .filter((u) => typeof u === 'string' && /^data:image\/(png|jpeg|gif|webp);base64,/.test(u) && u.length <= 11 * 1024 * 1024)
     .slice(0, 8) // 1.10：≤8 张，dataURL 本体 ≤11MB（原图约 8MB）
   if (!t && !imgs.length) return { ok: false, error: '内容为空' }
   const sendGeneration = ++replySendGeneration
+  // Capture before draft resolution and voice triage. Both can finish after
+  // a clear, even before Session.send has had a chance to observe the input.
+  const { session } = getSession(turnScope.roleId)
+  const historyEpoch = session.historyEpoch
+  const turnIsCurrent = () => historyEpoch === session.historyEpoch && sendGeneration === replySendGeneration &&
+    turnScope.isCurrent(cfgMod.getConfig().currentRole, roleGeneration)
+  const staleTurn = () => ({ ok: false, stale: true, reason: historyEpoch !== session.historyEpoch ? 'history-cleared' : 'role-switched' })
   const isVoice = voice === true // 0.49.0 语音消息：她在旁边听到的，不是打字
   // 0.63.0 P1-4：他中途又开口 = 「去而复返」排程取消（人回来了，直接正常回他）
   try { cancelDefer('他先开口了') } catch { }
@@ -831,7 +836,6 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     }
   } catch { }
   try { require('../companion/ttsTiming').noteUserSubmit(turnScope.roleId) } catch { }
-  const { session } = getSession(turnScope.roleId)
   /* 0.93.0（JR 任务书 B2）：文本「选第二版」只在唯一有效取舍中解析成决策（带采用），
      「B 挺好」仍是评价不解析；无取舍时这条消息就是普通消息，零副作用。 */
   try {
@@ -863,7 +867,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
       }
       log('[assistant] 取舍文本决策: ' + cres.action + ' pick=' + (cres.pick || '-') + ' by=' + (cres.decidedBy || '?'))
     }
-  } catch { }
+  } catch { if (!turnIsCurrent()) return staleTurn() }
   /* 0.93.0（JR 任务书 A1/A2）：聊天块注入——他指选的段落（一次性、改稿即失效）、
      她上一轮指认的承接、开着的取舍邀请（每个取舍只注入一次）、上轮指认失败的如实说明。 */
   try {
@@ -899,7 +903,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
         if (v === 'ack') { try { require('../petBridge').bcastCmd({ kind: 'softack' }) } catch { } }
         return { ok: true, silent: true }
       }
-    } catch { /* 分诊链路任何异常 → 走原路（现状=全量回话），宁可多回不可漏答 */ }
+    } catch { if (!turnIsCurrent()) return staleTurn() } // 仅当前轮可回退到全量回话
   }
   const lifeProj = (() => {
     try { return require('../companion').lifeNarrativeNow(t) } catch { return null }
@@ -914,7 +918,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     // 0.84.0 阶段 4：身体与注意力一致——她正写着东西/忙着自己的事/在休息时，
     // 话要对得上（不许一边说「我在写手记」一边其实已经停下；也不许把休息说成在忙）。
     try {
-      const at = require('../companion').attentionLineNow()
+      const at = require('../companion').attentionLineNow(t)
       if (at) session.pushNotice('（' + at + '）')
     } catch { }
   }
@@ -1056,6 +1060,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
       (name) => bcastAll('assistant:tool', { seq, name })
     )
     const r = await session.send(t, {
+      focusChannel: isVoice && channel === 'desktop' ? 'voice' : channel,
       onDelta: safeStream.push,
       onTool: toolEvent,
       turnScope,
@@ -1271,6 +1276,9 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     // 「意图和回复一起交付」：结构化标记（已在出口剥下）优先，中日双语 NL 兜底；
     // seq = 本轮 assistant:done 的轮次身份，companion 侧按它对账（重复/迟到轮拒绝）。
     if (!silentReply && r.content) {
+      if (r.delivery?.status === 'delivered' && r.delivery.reason === 'text' && turnIsCurrent()) {
+        session.conversationFocus?.delivered(r.turnId, Date.now())
+      }
       try {
         require('../companion').noteAssistantReply(r.content, {
           display,
@@ -1424,7 +1432,14 @@ function registerIpc () {
   })
   ipcMain.handle('assistant:clear-history', () => {
     const { session } = getSession()
-    session.clearHistory()
+    try {
+      session.clearHistory()
+    } finally {
+      // clearHistory invalidates in-flight work even if saving the empty log
+      // fails. Unwind the existing composers now, never from a late response.
+      questionReceipts.invalidate()
+      bcastAll('assistant:done', { historyCleared: true, silent: true, content: '', display: '' })
+    }
     return { ok: true }
   })
   ipcMain.handle('assistant:memory-list', (_e, roleId) => memory.list(roleId || cfgMod.getConfig().currentRole))

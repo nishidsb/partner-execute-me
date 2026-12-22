@@ -3653,8 +3653,9 @@ function setupChat () {
     function reportQuestion (ticket, phase, text) {
       if (!ticket || typeof window.aura.replyDelivery !== 'function' || !petHosted) return
       if (phase === 'playback-started') { Promise.resolve(window.aura.replyDelivery({ ...ticket, phase, unitText: text })).catch(() => {}); return }
+      const owner = asstScope
       requestAnimationFrame(() => {
-        if (!petHosted || document.visibilityState !== 'visible' || !bubble.isConnected || bubble.hidden || String(bubble.textContent || '') !== String(text)) return
+        if (owner !== asstScope || !petHosted || document.visibilityState !== 'visible' || !bubble.isConnected || bubble.hidden || String(bubble.textContent || '') !== String(text)) return
         const rect = bubble.getBoundingClientRect()
         if (rect.width > 0 && rect.height > 0) Promise.resolve(window.aura.replyDelivery({ ...ticket, phase: 'displayed' })).catch(() => {})
       })
@@ -3716,7 +3717,7 @@ function setupChat () {
           speechPlan: true, singleParagraph: true, noTextFallback: true, isCurrentSpeechPlan,
           captionText: text => active.display || text,
           onCaptionControl: refresh => { active.refresh = refresh },
-          onPlayingUnit: text => { active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
+          onPlayingUnit: text => { if (!active.live || !isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(plan?.questionReceipt, 'playback-started', text) },
           onDisplayed: text => { if (String(text) === String(active.display || content)) reportQuestion(plan?.questionReceipt, 'displayed', text) }
         })).finally(() => {
           active.live = false
@@ -3731,6 +3732,7 @@ function setupChat () {
     assistantSpeechCancel = () => { speechPlanController?.revoke(); if (pendingSpeechSubtitle) pendingSpeechSubtitle.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle); pendingSpeechSubtitle = null; clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(asstScope); if (typeof resetGaze === 'function') resetGaze(); statusClear() }
     if (window.aura.onAssistantSpeechPlan) window.aura.onAssistantSpeechPlan(plan => speechPlanController?.offer(plan))
     window.aura.onAssistantDelta(({ seq, text, reset, turnId, roleId, workspace, generation, canThink: allowThinking }) => {
+      if (asstScope?.historyCleared && !reset) return
       if (reset || seq !== asstSeq) {
         generating = true
         if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle)
@@ -3753,18 +3755,39 @@ function setupChat () {
         }
         // 0.49.0 等待期不显示「…」；<listen>（她决定不接话）也不显示
         if (asstBuf.trim() === '<listen>') { bubbleKeep(1); return }
-        if (asstBuf && (!readReply || isQuiet())) bubbleShow(asstBuf)
+        if (asstBuf && (!readReply || isQuiet())) { bubbleShow(asstBuf); asstScope.bubbleSeq = bubbleSeq }
         return
       }
       asstBuf += String(text || '')
       if (asstBuf.trim() === '<listen>') { clearThinkTimer(); bubbleKeep(1); return } // 0.49.0 她决定不接话
-      if (!readReply || isQuiet()) bubbleShow(asstBuf)
+      if (!readReply || isQuiet()) { bubbleShow(asstBuf); asstScope.bubbleSeq = bubbleSeq }
     })
     // 工具调用 → 状态气泡按 kind 显示（不再直接贴工具名）
     window.aura.onAssistantTool(({ name }) => {
       statusSet(TOOL_KIND[name] || 'work', name)
     })
-    window.aura.onAssistantDone(({ seq, turnId, roleId, workspace, generation, content, display, external, silent, speechPlan, questionReceipt }) => {
+    window.aura.onAssistantDone(({ seq, turnId, roleId, workspace, generation, content, display, external, silent, speechPlan, questionReceipt, historyCleared }) => {
+      // A history clear has no turn ID. Retire this chat before the usual scope
+      // checks, including sends still waiting for their first delta or triage.
+      if (historyCleared) {
+        if (typeof petVoiceSendSeq !== 'undefined') petVoiceSendSeq++
+        generating = false
+        if (pendingSpeechSubtitle || asstScope?.bubbleSeq === bubbleSeq) {
+          bubbleSeq++ // no late text fallback from a cancelled voice
+          clearTimeout(bubbleTimer)
+          bubble.hidden = true
+          holdBubble = false
+          syncRoamHold()
+        }
+        // Autonomous speech revokes the chat plan before taking the player.
+        if (pendingSpeechSubtitle?.live) cancelSpeechPlayback()
+        else assistantSpeechCancel()
+        asstScope = { historyCleared: true }
+        asstSeq = null
+        asstBuf = asstDoneTurnId = ''
+        return
+      }
+      if (typeof asstScope !== 'undefined' && asstScope?.historyCleared) return
       // 主动台词（看屏陪伴/时间观念/闹钟）已经由 pet_say 播过气泡与朗读，
       // 这里再渲染一遍就是同一句话念两次（双声道）——只让聊天窗记账
       if (external) return
@@ -3808,6 +3831,7 @@ function setupChat () {
       } else statusClear()
     })
     window.aura.onAssistantError(({ seq, message }) => {
+      if (asstScope?.historyCleared) return
       if (seq != null && asstSeq != null && seq !== asstSeq) return
       cancelSpeechPlayback()
       if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle)
