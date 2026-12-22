@@ -1004,6 +1004,9 @@ function discussionForActivity(scope={}){
  return proj?workDiscussion(proj,{roleId:scope.roleId,workspace:scope.dir}):null
 }
 
+/* H1.6-putdown：主动放下后的固定说明（只读投影用，不含旧进度正文）。 */
+const PUT_DOWN_LINE = '那份稿子连着几场都没写成，后来就先放下了；写下的还在原处，今天不硬写，这不代表写完了'
+
 /**
  * 拼成第一人称的事实块（给聊天心事/自语注入）。
  * 空串 = 此刻没有站得住的活动（过期/没有），调用方直接跳过。
@@ -1021,8 +1024,10 @@ function blockOf (proj, o) {
   const failureLine = failReason
     ? '这次没写成：' + failReason + '。这不代表这次写出了新内容，别把这次说成做完了' + (retryNote ? '；' + retryNote : '')
     : ''
+  /* H1.6-putdown：主动放下（连续失败后）那一刻起也如实记得为什么放下，不假装没发生、不冒充完成。 */
+  const putDownLine = proj.status === 'abandoned' && proj.kind === 'write' && proj.goal?.type !== 'project' && proj.abandonWhy === 'repeated-failures' ? PUT_DOWN_LINE : ''
   const work=workProjection(proj)
-  if(work){const discussion=require('./workDiscussion').render(workDiscussion(proj));return '【你的数字作品活动——完成回返通过统一表达候选确认】\n· '+work.text+(work.nextStep?'；下一步：'+work.nextStep:'')+'\n'+work.boundary+(failureLine?'\n· '+failureLine:'')+(discussion?'\n'+discussion:'')}
+  if(work){const discussion=require('./workDiscussion').render(workDiscussion(proj));return '【你的数字作品活动——完成回返通过统一表达候选确认】\n· '+work.text+(work.nextStep?'；下一步：'+work.nextStep:'')+'\n'+work.boundary+(failureLine?'\n· '+failureLine:'')+(putDownLine?'\n· '+putDownLine:'')+(discussion?'\n'+discussion:'')}
   const label = KIND_LABEL[proj.kind] || String(proj.kind || '忙自己的事')
   const prog = (proj.progress && String(proj.progress.text || '').trim()) || ''
   const next = String(proj.nextStep || '').trim()
@@ -1048,13 +1053,25 @@ function blockOf (proj, o) {
   if (prog) parts.push(prog)
   if (next && proj.status !== 'done') parts.push('还没做完，下一步：' + next)
   if (failureLine) parts.push(failureLine)
+  if (putDownLine) parts.push(putDownLine)
   if (art && !prog.includes(art)) parts.push('东西在「' + art + '」')
   if (depth) parts.push(depth.replace(/^（|）$/g, ''))
   return '【你自己的生活——可以从确实做过的事自然接话；完成回返通过统一表达候选一次性确认，' +
     '只说到上面这个程度，没做到的别声称做到了】\n· ' + parts.join('；')
 }
 
+/* H1.6-putdown：主动放下后 current 可能已被轻歇或别的活动占用；这段只读回忆只在
+   主人主动问起且话题相关时由 preoccBlock 放入生活投影，只输出固定句子，不含旧进度正文。 */
+function putDownBlock (pd, o) {
+  if (!pd || !pd.activityId || pd.kind !== 'write' || pd.status !== 'abandoned' || pd.abandonWhy !== 'repeated-failures') return ''
+  if (pd.goal && pd.goal.type === 'project') return ''
+  const t = Number((o && o.now) || Date.now())
+  const at = Number(pd.updatedAt) || 0
+  if (!at || at > t || t - at > STALE_MS) return ''
+  return '【你自己的生活——被问起时仍记得刚放下的事，只说到这个程度】\n· ' + PUT_DOWN_LINE
+}
+
 module.exports = { generation, estimateWork, noteReturn, noteWritten, noteWork, checkpointWork, checkpointReview, prepareWork, artifactSnapshot, artifactValid, completeEvidence, notePhase, noteClaimReview, noteReviewCandidate, attachPendingClaimReview, noteCorrectionAttempt, claimReviewContract:claimContract, readyPhase, stageRevision, workProjection, workDiscussion, discussionForActivity, workProjectionForActivity,
-  STALE_MS, KIND_LABEL, FAILURE_WHY_LABEL, setWsDir, setFinishSink, setReturnCancelSink, current, recent, currentFile, ledgerFile,
+  STALE_MS, KIND_LABEL, FAILURE_WHY_LABEL, PUT_DOWN_LINE, putDownBlock, setWsDir, setFinishSink, setReturnCancelSink, current, recent, currentFile, ledgerFile,
   begin, step, pause, resume, deferredWrite, finish, reconcile, rebuildFromLedger, blockOf, dirOf, noteMaterialResult, materialHistory
 }

@@ -360,6 +360,18 @@ function preoccBlock (now, userText) {
       } catch { }
       actBlock = activity.blockOf(anchor, { now: t, retryNote })
     }
+    /* H1.6-putdown：主动放下后 current 已被轻歇/别的活动占用时，主人问起且话题相关仍能如实记起那份放下的稿子。
+       只读一次有界账本，不写盘；current 仍在运行、仍是任意 write、或原投影非空时不覆盖。 */
+    if (!actBlock && direct && (!p || (p.status !== 'running' && p.kind !== 'write')) && (!anchor || anchor.kind !== 'write')) {
+      try {
+        const pd = require('./attemptFeedback').putDownOf({ wsDir: curWsDir, roleId: curRoleId(), now: t })
+        if (pd && topic.canDiscuss(mode, userText, pd)) {
+          const pj2 = getProjects()
+          const ap2 = (pj2 && pj2.active) ? pj2.active() : null
+          if (subjectMod.relates(userText, subjectMod.snapshot({ project: ap2, now: t }))) actBlock = activity.putDownBlock(pd, { now: t })
+        }
+      } catch { }
+    }
   } catch { }
   if (!actBlock) {
     try { const st = autonomyInst ? autonomyInst.status() : null; o.running = !!(st && st.running) } catch { }

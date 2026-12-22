@@ -29,6 +29,7 @@ const LIGHT_BACKOFF_MS = 2 * 60 * 60 * 1000   // streak 2：放 2 小时
 const SHELVE_MS = 24 * 60 * 60 * 1000         // streak ≥3：放 24 小时
 const ABANDON_STREAK = 5                      // 同一份普通手记连续失败第 5 次：明确先放下（项目稿不自动放弃）
 const ABANDON_LABEL = '连着几场都没写成，这份稿子先放下；写下的还在原处，今天不硬写了'
+const PUTDOWN_TTL_MS = 12 * 60 * 60 * 1000    // H1.6-putdown：放下后 12 小时内被问起仍如实记得（与活动投影同一时效）
 const MAX_FILES = 4
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_ROWS = 400
@@ -57,11 +58,11 @@ const DUE_NOTES = {
 }
 
 /**
- * 只读现有活动账本里某个 activityId 的 finish 行（按时间升序）。
+ * 只读现有活动账本里的 finish 行（按时间升序）；activityId 为空时取全部 finish 行。
  * 缺失/读不到返回 []（无证据）；遇到损坏行返回 null（保守按无证据，不猜）。
  */
-function finishRows (wsDir, activityId) {
-  if (!wsDir || !activityId) return []
+function collectFinishRows (wsDir, activityId) {
+  if (!wsDir) return []
   let folder = ''
   try { folder = activity.dirOf(wsDir) } catch { return [] }
   if (!folder) return []
@@ -91,12 +92,45 @@ function finishRows (wsDir, activityId) {
       if (!line.trim()) continue
       let row = null
       try { row = JSON.parse(line) } catch { return null }
-      if (!row || typeof row !== 'object' || row.op !== 'finish' || row.activityId !== activityId) continue
+      if (!row || typeof row !== 'object' || row.op !== 'finish') continue
+      if (activityId && row.activityId !== activityId) continue
       rows.push(row)
     }
   }
   rows.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0))
   return rows.slice(-MAX_ROWS)
+}
+
+function finishRows (wsDir, activityId) {
+  if (!activityId) return []
+  return collectFinishRows(wsDir, activityId)
+}
+
+/**
+ * H1.6-putdown：她最近一次写作收尾若正是「连续失败后先放下」（H1.6-giveup 落账的
+ * abandoned/repeated-failures 普通稿），在 12 小时内返回只读投影供相关话题回忆；
+ * 之后任何新的写作收尾都会让位。损坏/回拨/身份不符/项目稿一律 null，不猜。
+ */
+function putDownOf ({ wsDir, roleId, now } = {}) {
+  const dir = String(wsDir || '')
+  const t = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  if (!dir) return null
+  const rows = collectFinishRows(dir, '')
+  if (!rows) return null
+  let lastWrite = null
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (String(rows[i].kind || '') === 'write') { lastWrite = rows[i]; break }
+  }
+  if (!lastWrite || lastWrite.status !== 'abandoned' || lastWrite.abandonWhy !== 'repeated-failures') return null
+  if (lastWrite.goal?.type === 'project') return null
+  if (roleId && lastWrite.roleId !== roleId) return null
+  if (String(lastWrite.workspace || '') !== dir) return null
+  const at = Number(lastWrite.at) || 0
+  if (!at || at > t || t - at > PUTDOWN_TTL_MS) return null
+  const id = String(lastWrite.activityId || '')
+  if (!id) return null
+  return { activityId: id, kind: 'write', status: 'abandoned', abandonWhy: 'repeated-failures',
+    roleId: lastWrite.roleId, workspace: lastWrite.workspace, updatedAt: at, at }
 }
 
 /**
@@ -165,6 +199,6 @@ function build (opts = {}) {
 }
 
 module.exports = {
-  RETRY_WAIT_MS, LIGHT_BACKOFF_MS, SHELVE_MS, ABANDON_STREAK, ABANDON_LABEL, MAX_FILES, MAX_BYTES, MAX_ROWS, RETRYABLE_FAILURES,
-  DUE_NOTES, finishRows, streakOf, build
+  RETRY_WAIT_MS, LIGHT_BACKOFF_MS, SHELVE_MS, ABANDON_STREAK, ABANDON_LABEL, PUTDOWN_TTL_MS, MAX_FILES, MAX_BYTES, MAX_ROWS, RETRYABLE_FAILURES,
+  DUE_NOTES, finishRows, streakOf, build, putDownOf
 }
