@@ -1,0 +1,293 @@
+{
+  "description": "Sealed local source snapshots mapped to public sanitized tag targets. Public commits differ because privacy sanitization and app/ prefix change bytes. Older dated mapping files remain historical records.",
+  "commits": [
+    {
+      "localCommit": "c5b01df9eefac3cece70522a618b4caa5f78f48b",
+      "publicCommit": "d121c015597b8d579a0d8c719a56365f2c7c42b1"
+    },
+    {
+      "localCommit": "8ff8e7c430837a23e7712a23dded4c5cbc261302",
+      "publicCommit": "79554b961982b0f3a940be025e38b781ac68f9c6"
+    },
+    {
+      "localCommit": "423d1bfcbc2eb6c4881416f0fba014a69a9d8924",
+      "publicCommit": "ca98f2f9d9c3fda38529c6f0e83897ad9a819964"
+    },
+    {
+      "localCommit": "38c807c6ec37aafe3c7416375fb96336948c0f8d",
+      "publicCommit": "613a3ff1e4f13f4a255e728533e7c81f309d92b0"
+    },
+    {
+      "localCommit": "0ee0ac07057e4445f735df633d732f78407f61cd",
+      "publicCommit": "96f1cf8600150ed10f2105ec9ffa35bcca2f490d"
+    },
+    {
+      "localCommit": "45e3949aa9b0f765947532b53ecc8e8e5b3ab0ea",
+      "publicCommit": "97533c583a9fabb762af54a9db74f2a9e9ac5f86"
+    },
+    {
+      "localCommit": "ae044fd63578110ba781c9fd0224bf8607adb1e8",
+      "publicCommit": "d737445ccde16cbf898dd33ebc1c6e835feb53c2"
+    },
+    {
+      "localCommit": "4f838377f834ea33d29c985586a4a64e3c1e88fe",
+      "publicCommit": "19e8ca5f3c37e4cdca3d922758f31a211cacec60"
+    },
+    {
+      "localCommit": "1139b2fdfb517d7a2df5c03dd425f488611d43c7",
+      "publicCommit": "8aa84e85bc05f5c5b813bcc006eb13a4c96cb5f6"
+    },
+    {
+      "localCommit": "d05cc2777bf7a709dfece3e1314f6cc0272545d1",
+      "publicCommit": "f945705af725c4d7d9cb6ea3d4f285bf15e689c1"
+    },
+    {
+      "localCommit": "2315a65991df8df948bb84b3cace1e42d416ce5b",
+      "publicCommit": "bfc20a7fed93518f9bcbef7328bb4ee9036b5f16"
+    },
+    {
+      "localCommit": "df40052c1bbd73714e852097d82af2fdc9e6aba2",
+      "publicCommit": "1f3c0c34b53199eed4d49eefea080c697252a762"
+    },
+    {
+      "localCommit": "5558ba9caf8fcd33dc07d7f3c663877c3b5d97ce",
+      "publicCommit": "405cd57c9fabc0d894ba3205c5b61d81339af0c3"
+    },
+    {
+      "localCommit": "f653edf423df460f2d0f954b5fabafee08a9652c",
+      "publicCommit": "e9d6163aa0ecf067dfabd749c3a696757d309829"
+    },
+    {
+      "localCommit": "f2c2a1eda254855d18859cfca1b8455711028d1c",
+      "publicCommit": "78b598f46f5b1da2fe51a2e7df7645fd6adf0762"
+    },
+    {
+      "localCommit": "fbea3e16216acac57178844fd358ac5357d117e8",
+      "publicCommit": "cbfbf610f406d7dd10f5be17767121efa3786d47"
+    },
+    {
+      "localCommit": "177d805a45c2a3bc53bd89b4d0327207c357c69d",
+      "publicCommit": "bc2dfeeeea9acd04c637382962395c191c388773"
+    },
+    {
+      "localCommit": "63f2e6e374055d844d19288727dcad853ae955e4",
+      "publicCommit": "b34f419a6c2905f4b0dc613f7d5a9ca064155872"
+    },
+    {
+      "localCommit": "67b04d60023bbf2b3db4963f053b9c7f9a30b62d",
+      "publicCommit": "f196277573dd45a5e8bbc77ba889d45c0dbaccf3"
+    },
+    {
+      "localCommit": "3bbba7ee53221f515219acf1695283c8b6a76a3e",
+      "publicCommit": "d9791d03d1c0457deedcf4743f93738deb70094b"
+    },
+    {
+      "localCommit": "f2d7737550ab44d18d45d81f28fc62196ca25164",
+      "publicCommit": "b5d12afa0c605f8b208e2846e30b7ea2ea0f7748"
+    },
+    {
+      "localCommit": "6d6dcaf87156b4e28ea9907fe6949d55adb2feb8",
+      "publicCommit": "649368be3b94628b5439f57307253e7e898ce69c"
+    },
+    {
+      "localCommit": "199ba180bb7001420421b80c70920b25e5278614",
+      "publicCommit": "7bfb21b414baf3c9ca100493e9372b7ce02a34a0"
+    },
+    {
+      "localCommit": "4242829e9168c31de097ed0e86d65a38a90e020b",
+      "publicCommit": "dad016b5f3e4afcb581e8fd6c4d1d8523330763a"
+    },
+    {
+      "localCommit": "10da820ee5bd32dfa0aeeeec1dc5bf8864cb3e61",
+      "publicCommit": "7d264002c73115f3cc73af3d398dac9d09b3e236"
+    },
+    {
+      "localCommit": "5e354b3c44e1f1fe459237be918d1561e86d88c2",
+      "publicCommit": "73a23b58c5285148c27979c80387e436f2faceac"
+    },
+    {
+      "localCommit": "4abecb4031013b5c721ce5204fc95a2128320db0",
+      "publicCommit": "64966ae876661484aa7b664ae401388a3cea4ab3"
+    },
+    {
+      "localCommit": "0f9c36bac0a4ce4f03b7944410748e0f698ff207",
+      "publicCommit": "935c67bcd535f49363c9876adf68bc45f4d6d0ad"
+    },
+    {
+      "localCommit": "e56a41330bada03ef71e20e9b1b3e8570a60a0e3",
+      "publicCommit": "0a8d76f6834e250aca6e4e5ef2913d36bbb284ad"
+    },
+    {
+      "localCommit": "03d2851fb86fa7191ebb6a46e806a1c2284e1b8f",
+      "publicCommit": "405270040ad8f782c5dde0f157b846094f7d9db6"
+    },
+    {
+      "localCommit": "eb19f804ef2ac8745073f85d8b5955ac006402fb",
+      "publicCommit": "aa01b38731eacb6dc1f9f58c1cf2ecfabceb88bf"
+    },
+    {
+      "localCommit": "228d0945321b9ab11a09cde4f3c86c3fb3cb1172",
+      "publicCommit": "d2acda13538ff18a00d7b55b7f8e2e2b9f7ce3fe"
+    },
+    {
+      "localCommit": "a400b5dfca42f8ac244662a0c8ef4b12b900068e",
+      "publicCommit": "57948e5c3be93359dba722df5e2458656fed321f"
+    },
+    {
+      "localCommit": "164acaf0a3a0d38302252f4e5e826e70b72e4438",
+      "publicCommit": "86f1c006f9967abc8b6feb976f31f74ac326e640"
+    },
+    {
+      "localCommit": "239d632cb70368e85d8fa13e642dfed88f4ca7bd",
+      "publicCommit": "14c7235f0d839e05358f8d84b8cae61928df9b77"
+    },
+    {
+      "localCommit": "f46dafbdebce252751db665aa785f91695f378df",
+      "publicCommit": "c24cd6c92993944b0c08ca105e5fc4f0f13fb0df"
+    },
+    {
+      "localCommit": "23a949ad06419fdf9b5666b5c2cb077f50514093",
+      "publicCommit": "11734ba3e5bc31d98899baabcd794ddd242c4380"
+    },
+    {
+      "localCommit": "da2a43ae5005317e0755818e0c1d104eb178c5c4",
+      "publicCommit": "a6cab2908599c88c6959baa61d2246c247e7a190"
+    },
+    {
+      "localCommit": "219196c3ca18e4b3fbd1079e790c914d2ece4a20",
+      "publicCommit": "134715b637d2e406920c0c0b2c833dde1a041c77"
+    },
+    {
+      "localCommit": "d274e6ac2a216c56531fc0118d3443c86a166b46",
+      "publicCommit": "bf048a0236ce978b116d2c2c5aaf4d166d1b46b9"
+    },
+    {
+      "localCommit": "4ca9a14b835e86c2b9048663f43917dc49af7aa9",
+      "publicCommit": "a9341a60d69206ac2ab7c4e2c20c1f5ffc487ece"
+    },
+    {
+      "localCommit": "30b47137cf6e98c17daaab4ca3f88ca85613708c",
+      "publicCommit": "f2c421ca8fc6a8a72461d1be3dd689b60815eacb"
+    },
+    {
+      "localCommit": "8069ded88c87b0b3e80fdd4d4d7682858e94bbf2",
+      "publicCommit": "927a550e56e0bd87a6f1d0d6a6ac0793b9891556"
+    },
+    {
+      "localCommit": "fbb724e6bbfa1e42724aba1c53a48b263bc2d319",
+      "publicCommit": "38eb91a81d7744368098d02590fa93a87ac1e4a1"
+    },
+    {
+      "localCommit": "874d89feb9058061d7237f1c04222e35fcb088d4",
+      "publicCommit": "85a521d14b76f3b9255cc906bf33318a24021dbc"
+    },
+    {
+      "localCommit": "5323184113ea780a55ccddc88e102692acee0b00",
+      "publicCommit": "7059975f8b3011b0a883bc31ff98b09210b232dd"
+    },
+    {
+      "localCommit": "9cd80929fabe25b93be66878c7502c56e0886cbf",
+      "publicCommit": "1bde5af620f80528393f3da655fd4b622d2c6ad5"
+    },
+    {
+      "localCommit": "7fd6a74e3b790dc755f315c252d316c420cb5bde",
+      "publicCommit": "a94e90c779eae35986948cf5cccd4179ae9a6da2"
+    },
+    {
+      "localCommit": "4e30dfdde85fb992835d48cc1595c407fd33e166",
+      "publicCommit": "ca3df73d64962f61ad4e6a034450336ae3178702"
+    },
+    {
+      "localCommit": "60c64e93cb82d6d6e6acc8abd8d949193ade1dfd",
+      "publicCommit": "8ecce062d8a4c3449bc650d8289d431b53a0c4c0"
+    },
+    {
+      "localCommit": "f1760b279ecb8579f498a5c27f4ed26c575318ec",
+      "publicCommit": "82be9a833016f4eb7dfa8e908cec9f0a94765eaf"
+    },
+    {
+      "localCommit": "eaa8fc0f3e9f98a401127645ca4a7ce3e01d58f7",
+      "publicCommit": "5eca1b69c80dfe7a70427e6f870039fcb8e158c2"
+    },
+    {
+      "localCommit": "2ab9b597c72c95a13837fdfc38fcb3beebaac13d",
+      "publicCommit": "6c552c0e86d89659832db8a501152a44ecd57522"
+    },
+    {
+      "localCommit": "b4a0cf799f347191ee98c665ac9b797064422f8f",
+      "publicCommit": "ff4618fcc6a9328f4769e6dc80d358e009478eef"
+    },
+    {
+      "localCommit": "28b47f58cb8cea0314d3104306a876026c744950",
+      "publicCommit": "a3f7b3e732235abcdc3ba027289eb3515566c2d3"
+    },
+    {
+      "localCommit": "0cf0383fe7685ccd0510189dfeddc375f8836b10",
+      "publicCommit": "dedc6ba926fc8f80b46c9499689d5f079eb7b763"
+    },
+    {
+      "localCommit": "e9533eb1a87a8fea14433b2fe9148422d71d4621",
+      "publicCommit": "5732785c76da5eafdc534ff6579c197d68d63e59"
+    },
+    {
+      "localCommit": "3cfae7864de500b70cb17612cd37c7cbeeaea2fa",
+      "publicCommit": "cc680bb5e12760e8b9d840a1f07ec74c58758339"
+    },
+    {
+      "localCommit": "58797e7cda59602e5f0a1799c93de24053f97f98",
+      "publicCommit": "60cb21f7a157240eaa1e278d908bee361ede71c3"
+    },
+    {
+      "localCommit": "13931bc22baf7e7293a4ab9dfbf2d419f207661d",
+      "publicCommit": "4981b11c2ed9f626238d89fb2b4e4fa048e45e98"
+    },
+    {
+      "localCommit": "ba2bd03d820a5d04a2607e09c2e5d8cdf177adf5",
+      "publicCommit": "0964cdebe868955c7619babca3a57342a311ba22"
+    },
+    {
+      "localCommit": "d85d2757b4089eb130ae089a63e6def41e531267",
+      "publicCommit": "9c5d11eacfb3456b6df16a9ead99892f093149cb"
+    },
+    {
+      "localCommit": "818b9d71605fe19e3bc67db8cbb3c7111cf22398",
+      "publicCommit": "559a92efa791c8ee1deb4648ffa8bb0f6d48d6e7"
+    },
+    {
+      "localCommit": "2421d9bf77fae5ed191e275f11a8002fdc5988b6",
+      "publicCommit": "a46456a08f384ae2ac0175b3649bbf7c3105d0e5"
+    },
+    {
+      "localCommit": "c72519ebb1f942a5e3fb7d639ff342839160293f",
+      "publicCommit": "59979c09fcae89ee0b9e87984c0ba826936f4d90"
+    },
+    {
+      "localCommit": "e90c83c555e4bf0cc455b9b8dc43b637a48c04f1",
+      "publicCommit": "13f3a0b4fdd92df174106615ff531900136327cd"
+    },
+    {
+      "localCommit": "6d4ba899e77079c20b8f6a3caa883853b2532f11",
+      "publicCommit": "b629d71e50f76281c61ba090761f2d3dc58b5030"
+    },
+    {
+      "localCommit": "a48213f3203640fe9afbfc1c8a1ce36c5b1fb91d",
+      "publicCommit": "94c9660a895c6992a44bbc7d3f105d81baecf817"
+    },
+    {
+      "localCommit": "f5fec1ca006b1b64228447da7d1f3a10d8ea975b",
+      "publicCommit": "33b0b505a44e3d922ec688142ab67d7a2c99b115"
+    },
+    {
+      "localCommit": "66208a5c3a899a610f9a11a9303677a9bb1f9b1e",
+      "publicCommit": "826ec6553f86b6e9b28a7e10a2ad95189bb892ac"
+    },
+    {
+      "localCommit": "8005beae0a8d5671bab503504a29cdae6f881724",
+      "publicCommit": "acbc319f955bc5e18e2eb084649e99728709818a"
+    },
+    {
+      "localCommit": "8ec8823fc452c0989ac4f5cd7a826caad298cee7",
+      "publicCommit": "cb28a0b043f7ff38e8010b2ebba15d30713c9c05"
+    }
+  ]
+}

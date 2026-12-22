@@ -1,0 +1,58 @@
+{
+  "appId": "com.nishidsb.ryzaassistant.public",
+  "productName": "Partner.execute(me);",
+  "directories": {
+    "output": "dist"
+  },
+  "files": [
+    "src/**/*",
+    "resources/**/*",
+    "!resources/spine/**",
+    "!resources/spine-video/**",
+    "!resources/motions/**",
+    "!resources/motions-test.vrma",
+    "!resources/figures/**",
+    "!resources/screen/models/**",
+    "!node_modules/@esotericsoftware/**",
+    "!node_modules/spine-canvas-*/**",
+    "!node_modules/spine-webgl-*/**",
+    "build-info.json",
+    "package.json"
+  ],
+  "asarUnpack": [
+    "src/main/resources/*.png",
+    "src/main/resources/*.ps1",
+    "src/main/resources/indep-input/**",
+    "node_modules/koffi/**",
+    "node_modules/@koromix/**",
+    "resources/screen/**"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      },
+      {
+        "target": "portable",
+        "arch": [
+          "x64"
+        ]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Partner.execute(me);",
+    "artifactName": "Partner.execute.me-Setup-${version}.${ext}"
+  },
+  "portable": {
+    "artifactName": "Partner.execute.me-Portable-${version}.${ext}"
+  }
+}

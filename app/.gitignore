@@ -47,6 +47,7 @@
 
 # 生成物与被忽略但打包必需的本地构建输入（由 build-inputs 清单追踪）
 /src/renderer/companion/libs.js
+/build-info.json
 /src/renderer/overlay/assets/furn3d/
 /src/main/resources/input-source-win.exe
 /resources/desktop-vision-guard-win.exe

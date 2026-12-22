@@ -1,8 +1,8 @@
 {
   "name": "partner-execute-me",
-  "version": "0.98.53-rc.14",
+  "version": "0.98.53-rc.64-public.1",
   "private": true,
-  "description": "Public source entry point for Partner.execute(me);. The maintained Electron application is in app/.",
+  "description": "Public sanitized source and build entry point for Partner.execute(me);. The maintained Electron application is in app/.",
   "license": "MIT",
   "engines": {
     "node": ">=20"
@@ -13,6 +13,7 @@
     "smoke": "npm --prefix app run smoke",
     "audit": "npm --prefix app run audit",
     "wirecheck": "npm --prefix app run wirecheck",
+    "build:public": "npm --prefix app run build:public",
     "test:privacy": "node --test test/privacy.test.js",
     "test": "npm run test:privacy && npm --prefix app test"
   }

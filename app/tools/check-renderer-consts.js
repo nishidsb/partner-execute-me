@@ -25,39 +25,102 @@ const ALLOW = new Set([
 ])
 
 function strip (src) {
-  // 保留换行，方便报行号
-  const keepNl = (m) => m.replace(/[^\n]/g, ' ')
-  let out = src
-    .replace(/\/\*[\s\S]*?\*\//g, keepNl)
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, (m, p1) => p1 + ' '.repeat(Math.max(0, m.length - p1.length)))
-    .replace(/'(?:\\.|[^'\\\n])*'/g, keepNl)
-    .replace(/"(?:\\.|[^"\\\n])*"/g, keepNl)
-  // 正则字面量：紧跟在 = , : [ ( ! & | ? ; 或运算符后面（含空格）的 /…/flags，
-  // 或 return/typeof 等关键字后面。避免把 a / b 除法当正则。
-  // 前缀类不能含 {} —— `${fqdn}/…/` 里插值后的 / 会被误当正则起点，把插值的 } 吃掉。
-  // 含 `${` 的匹配也跳过（那是模板插值被误判）。
-  out = out
-    .replace(/(?:[=,:[!&|?;(+*%~^-]\s*|\b(?:return|typeof|case|in|of|instanceof|delete|void|new|do|else)\s*)\/(?:\\.|[^/\\\n])+\/[gimsuy]{0,2}/g, (m) => (m.includes('${') ? m : keepNl(m)))
-  // 模板字符串：嵌套感知的扫描器（处理 `a${b`c` }d` 这类插值里再套模板的情况）
-  let res = ''
-  const frames = [] // 'tpl' 或 { t:'code', d: 深度 }
-  for (let i = 0; i < out.length; i++) {
-    const ch = out[i]
-    const top = frames[frames.length - 1]
-    if (!top) {
-      if (ch === '`') { frames.push('tpl'); res += ' ' } else res += ch
-      continue
+  // 单遍词法扫描：注释符、引号、模板插值和正则字面量不能互相误伤。
+  // 只抹掉字面量内容，保留换行与插值里的可执行代码，供后面的裸调用检查使用。
+  const out = new Array(src.length).fill(' ')
+  const stack = [{ type: 'code', depth: 0, interp: false }]
+  const regexLead = new Set(['=', ',', ':', '[', '!', '&', '|', '?', ';', '(', '{', '+', '*', '%', '~', '^', '-', '>', '<'])
+  const regexWords = new Set(['return', 'typeof', 'case', 'in', 'of', 'instanceof', 'delete', 'void', 'new', 'do', 'else', 'yield', 'await', 'throw'])
+  let lastSig = ''
+  let lastWord = ''
+  let i = 0
+  const keepNl = (j) => { if (src[j] === '\n' || src[j] === '\r') out[j] = src[j] }
+  const regexEnd = (start) => {
+    let j = start + 1
+    let inClass = false
+    while (j < src.length) {
+      const c = src[j]
+      if (c === '\\') { j += 2; continue }
+      if (c === '\n' || c === '\r') return -1
+      if (c === '[') inClass = true
+      else if (c === ']') inClass = false
+      else if (c === '/' && !inClass) {
+        j++
+        while (j < src.length && /[a-z]/i.test(src[j])) j++
+        return j
+      }
+      j++
     }
-    if (top === 'tpl') {
-      if (ch === '\\' && i + 1 < out.length) { res += src[i + 1] === '\n' ? '\n' : ' '; i++ } else if (ch === '`') { frames.pop(); res += ' ' } else if (ch === '$' && out[i + 1] === '{') { frames.push({ t: 'code', d: 0 }); res += '  '; i++ } else res += ch === '\n' ? '\n' : ' '
-      continue
-    }
-    // 插值里的代码
-    if (ch === '{') { top.d++; res += ch } else if (ch === '}') {
-      if (top.d === 0) { frames.pop(); res += ' ' } else { top.d--; res += ch }
-    } else if (ch === '`') { frames.push('tpl'); res += ' ' } else if (ch === '\\' && i + 1 < out.length) { res += src[i + 1] === '\n' ? '\n' : ' '; i++ } else res += ch
+    return -1
   }
-  return res
+  while (i < src.length) {
+    const top = stack[stack.length - 1]
+    const ch = src[i]
+    if (top.type === 'line') {
+      if (ch === '\n' || ch === '\r') { keepNl(i); stack.pop() }
+      i++
+      continue
+    }
+    if (top.type === 'block') {
+      if (ch === '*' && src[i + 1] === '/') { stack.pop(); i += 2; continue }
+      keepNl(i)
+      i++
+      continue
+    }
+    if (top.type === 'single' || top.type === 'double') {
+      const quote = top.type === 'single' ? "'" : '"'
+      if (ch === '\\') { keepNl(i + 1); i += 2; continue }
+      if (ch === quote) { stack.pop(); lastSig = 'string'; lastWord = ''; i++; continue }
+      if (ch === '\n' || ch === '\r') { keepNl(i); stack.pop(); i++; continue }
+      i++
+      continue
+    }
+    if (top.type === 'regex') {
+      if (ch === '\\') { i += 2; continue }
+      if (ch === '\n' || ch === '\r') { stack.pop(); keepNl(i); i++; continue }
+      if (ch === '[') top.inClass = true
+      else if (ch === ']') top.inClass = false
+      else if (ch === '/' && !top.inClass) { stack.pop(); i++; while (i < src.length && /[a-z]/i.test(src[i])) i++; lastSig = 'regex'; lastWord = ''; continue }
+      i++
+      continue
+    }
+    if (top.type === 'template') {
+      if (ch === '\\') { keepNl(i + 1); i += 2; continue }
+      if (ch === '`') { stack.pop(); lastSig = 'template'; lastWord = ''; i++; continue }
+      if (ch === '$' && src[i + 1] === '{') { stack.push({ type: 'code', depth: 0, interp: true }); lastSig = '{'; lastWord = ''; i += 2; continue }
+      keepNl(i)
+      i++
+      continue
+    }
+    if (ch === '\n' || ch === '\r') { keepNl(i); i++; continue }
+    if (ch === '/' && src[i + 1] === '/') { stack.push({ type: 'line' }); i += 2; continue }
+    if (ch === '/' && src[i + 1] === '*') { stack.push({ type: 'block' }); i += 2; continue }
+    if (ch === "'" || ch === '"') { stack.push({ type: ch === "'" ? 'single' : 'double' }); i++; continue }
+    if (ch === '`') { stack.push({ type: 'template' }); lastSig = 'template'; lastWord = ''; i++; continue }
+    if (ch === '/' && (!lastSig || regexLead.has(lastSig) || regexWords.has(lastWord))) {
+      const end = regexEnd(i)
+      if (end !== -1) { stack.push({ type: 'regex', inClass: false }); i++; continue }
+    }
+    if (ch === '{') { top.depth++; out[i] = ch; lastSig = '{'; lastWord = ''; i++; continue }
+    if (ch === '}') {
+      if (top.depth > 0) { top.depth--; out[i] = ch; lastSig = '}'; lastWord = ''; i++; continue }
+      if (top.interp) { stack.pop(); lastSig = '}'; lastWord = ''; i++; continue }
+      out[i] = ch; lastSig = '}'; lastWord = ''; i++; continue
+    }
+    out[i] = ch
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1
+      while (j < src.length && /[\w$]/.test(src[j])) j++
+      for (let k = i; k < j; k++) out[k] = src[k]
+      lastWord = src.slice(i, j)
+      lastSig = 'id'
+      i = j
+      continue
+    }
+    if (!/\s/.test(ch)) { lastSig = ch; lastWord = '' }
+    i++
+  }
+  return out.join('')
 }
 
 function definedNames (src) {
@@ -289,10 +352,12 @@ function boundNames (src) {
   add(/\bmodule\.exports\.([A-Za-z_$][\w$]*)\s*=/g)
   // 方法/类方法简写：start () { / constructor (role) { / get status () { / async send (a, { b }) {
   // 顺带把参数列表里的名字也收进来（函数声明、箭头、回调都走同一条路）
-  for (const m of src.matchAll(/(?:^|\n)[ \t]*(?:(?:async|get|set|static|\*)\s+)*([A-Za-z_$][\w$]*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:=[^;{}\n]*)?\s*(?:=>|\{)/g)) {
+  for (const m of src.matchAll(/(?:^|\n|[;,{])[ \t]*(?:(?:async|get|set|static|\*)\s+)*([A-Za-z_$][\w$]*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:=[^;{}\n]*)?\s*(?:=>|\{)/g)) {
     out.add(m[1])
     collectParams(m[2], out)
   }
+  // 单参数箭头函数：resolve => resolve(null)
+  add(/\b([A-Za-z_$][\w$]*)\s*=>/g)
   // 独立函数声明的参数（function f (a, b) {）与箭头 ((a, b) =>)
   for (const m of src.matchAll(/\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:=>|\{)/g)) collectParams(m[1], out)
   add(/\bcatch\s*\(\s*([A-Za-z_$][\w$]*)/g)

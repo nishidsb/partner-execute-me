@@ -5,10 +5,11 @@
  * （含现实生活安排、私人情绪表达），18 个文件里硬编码了本机 Windows 用户名和
  * 工作区 ID——最后靠 git filter-repo 重写全历史才抹干净。
  *
- * 这个测试守住三条红线，任何一条命中都说明有带个人信息的东西被同步了进来：
+ * 这个测试守住四条红线，任何一条命中都说明有不该公开的东西被同步了进来：
  *   ① 本机身份信息：Windows 用户名、角色工作区 ID
  *   ② 主人的真实对话内容（已知事故原句的特征词）
  *   ③ 硬编码的真实用户目录（测试占位符 me/x/user/username 除外）
+ *   ④ 自用 Spine/角色素材、私有模型与可执行产物（仓库只公开脱敏源码）
  *
  * 注：产品功能反馈类的表述（「用户 11-02 要求…」）不算个人信息，允许保留。
  */
@@ -19,7 +20,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
-const SCAN_DIRS = ['app/src', 'app/test', 'app/tools', 'app/scripts', 'src', 'test', 'tools', 'scripts']
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'work', 'captures', 'output', 'logs', 'cache'])
+const PRIVATE_PATH = /(?:^|\/)app\/resources\/(?:spine|spine-video|motions|figures|screen\/models)(?:\/|$)|\.(?:skel|atlas|vrma|asar|exe|dll|msi|node|so|dylib|pem|key|pfx|p12)$/i
 
 // 已知事故的特征词：出现即失败（宁可误报人工确认，不可漏报）。
 // 特征词用碎片拼装——守卫文件自身也不能在源码里出现完整的敏感句。
@@ -49,17 +51,17 @@ const FORBIDDEN = [
 // 放行通用占位符 me / x / user / username / test 等
 const USER_DIR = /Users[\\/]+(?!me\b(?!-)|x\b|user(?:name)?\b|test\b|public\b|default\b)[A-Za-z0-9_-]{2,}[\\/]/
 
-function* walk (dir) {
+function* walk (dir, root = dir) {
   let entries = []
   try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
   for (const e of entries) {
     const p = path.join(dir, e.name)
     if (e.isDirectory()) {
-      if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue
-      yield* walk(p)
-    } else if (/\.(js|mjs|cjs|json|md|py|html|css|txt|yaml|yml)$/i.test(e.name)) {
-      // 守卫自身与清洗清单（scripts/scrub-privacy.cjs）必须收录原句特征词才能拦住回退，跳过
-      if ([fileURLToPath(import.meta.url), path.join(ROOT, 'scripts', 'scrub-privacy.cjs')].includes(path.resolve(p))) continue
+      if (SKIP_DIRS.has(e.name)) continue
+      yield* walk(p, root)
+    } else {
+      // 守卫自身必须收录原句特征词才能拦住回退，跳过
+      if (path.resolve(p) === path.resolve(fileURLToPath(import.meta.url))) continue
       yield p
     }
   }
@@ -67,23 +69,21 @@ function* walk (dir) {
 
 test('隐私守卫：仓库里没有本机身份信息（用户名/工作区 ID）', () => {
   const offenders = []
-  for (const dir of SCAN_DIRS) {
-    for (const file of walk(path.join(ROOT, dir))) {
-      const text = fs.readFileSync(file, 'utf8')
-      if (/[Aa]3595/.test(text)) offenders.push(path.relative(ROOT, file) + ' ← 疑似本机用户名')
-    }
+  for (const file of walk(ROOT)) {
+    if (!/\.(js|mjs|cjs|json|md|py|html|css|txt|yaml|yml|ps1|cs|ts)$/i.test(file)) continue
+    const text = fs.readFileSync(file, 'utf8')
+    if (/[Aa]3595/.test(text)) offenders.push(path.relative(ROOT, file) + ' ← 疑似本机用户名')
   }
   assert.deepStrictEqual(offenders, [], '发现本机身份信息，禁止提交：\n' + offenders.join('\n'))
 })
 
 test('隐私守卫：没有主人的真实对话内容', () => {
   const offenders = []
-  for (const dir of SCAN_DIRS) {
-    for (const file of walk(path.join(ROOT, dir))) {
-      const text = fs.readFileSync(file, 'utf8')
-      for (const re of FORBIDDEN) {
-        if (re.test(text)) offenders.push(path.relative(ROOT, file) + ' ← 命中 ' + re)
-      }
+  for (const file of walk(ROOT)) {
+    if (!/\.(js|mjs|cjs|json|md|py|html|css|txt|yaml|yml|ps1|cs|ts)$/i.test(file)) continue
+    const text = fs.readFileSync(file, 'utf8')
+    for (const re of FORBIDDEN) {
+      if (re.test(text)) offenders.push(path.relative(ROOT, file) + ' ← 命中 ' + re)
     }
   }
   assert.deepStrictEqual(offenders, [], '发现真实对话内容，禁止提交：\n' + offenders.join('\n'))
@@ -91,12 +91,20 @@ test('隐私守卫：没有主人的真实对话内容', () => {
 
 test('隐私守卫：没有硬编码的真实用户目录', () => {
   const offenders = []
-  for (const dir of SCAN_DIRS) {
-    for (const file of walk(path.join(ROOT, dir))) {
-      const text = fs.readFileSync(file, 'utf8')
-      const m = text.match(USER_DIR)
-      if (m) offenders.push(path.relative(ROOT, file) + ' ← C:\\Users\\' + m[1])
-    }
+  for (const file of walk(ROOT)) {
+    if (!/\.(js|mjs|cjs|json|md|py|html|css|txt|yaml|yml|ps1|cs|ts)$/i.test(file)) continue
+    const text = fs.readFileSync(file, 'utf8')
+    const m = text.match(USER_DIR)
+    if (m) offenders.push(path.relative(ROOT, file) + ' ← C:\\Users\\' + m[1])
   }
   assert.deepStrictEqual(offenders, [], '发现硬编码用户目录（改用环境变量或占位符）：\n' + offenders.join('\n'))
+})
+
+test('隐私守卫：不含自用 Spine/角色素材、模型与二进制产物', () => {
+  const offenders = []
+  for (const file of walk(ROOT)) {
+    const rel = path.relative(ROOT, file).replaceAll('\\', '/')
+    if (PRIVATE_PATH.test(rel)) offenders.push(rel)
+  }
+  assert.deepStrictEqual(offenders, [], '发现禁止公开的素材或二进制，禁止提交：\n' + offenders.join('\n'))
 })
