@@ -91,7 +91,10 @@ function seedSyntheticSmokeConfig (userDataDir, stubUrl) {
 function buildIsolatedChildEnv (smokeRootAbs, stubUrl) {
   const envRoot = path.join(smokeRootAbs, 'child-env')
   const dirs = {
-    temp: path.join(envRoot, 'temp'),
+    // Portable candidates unpack under TEMP; keep that path short enough for
+    // native packages on Windows systems where long paths are not enabled.
+    // It remains inside this run's isolated smoke root.
+    temp: path.join(smokeRootAbs, 't'),
     appdata: path.join(envRoot, 'appdata'),
     localappdata: path.join(envRoot, 'localappdata'),
     profile: path.join(envRoot, 'profile')
