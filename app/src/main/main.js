@@ -490,9 +490,10 @@ function createOverlay (key, display, opts = {}) {
       if (win.isDestroyed()) return
       if (!CAPTURE && fsMod.isFull()) { fsHidden.add(key); return }
       win.showInactive()
-      // 初始状态整窗穿透且不转发鼠标事件；主进程光标轮询在热区注册后开放角色交互。
+      // 等待全屏检测期间 poll 可能已经命中。恢复穿透时同步清掉缓存，
+      // 否则光标仍在角色上时，下一拍会误以为原生窗口已经可交互。
       // （v0.3.38 弃用 setShape——SetWindowRgn 裁剪视觉，导致角色灰框/拖动裁剪）
-      win.setIgnoreMouseEvents(true)
+      overlayBaseline(win)
       // screen-saver 级：与 AuraDesk 卡片条同级，再靠 raiseOverlays 排到队首，
       // 否则卡片会盖住角色（拖不动 + 合成被挂起 → 角色显示不全）
       applyTopLevel(win)
@@ -1133,20 +1134,24 @@ app.whenReady().then(async () => {
   // v0.4.7 闪红修复：focus() 只在真正未持焦点时调用——后台进程反复 SetForegroundWindow
   // 被 Windows 拒绝会让任务栏按钮闪橙红（「一直弹红」根因）；且调用方已改为用户手势
   ipcMain.handle('pet:chat-focus', (_e, on) => {
-    for (const [, w] of overlayWins) {
-      if (w.isDestroyed()) continue
-      try {
-        w.setFocusable(!!on)
-        if (on && !w.isFocused()) w.focus()
-      } catch {}
-    }
-    return true
+    const key = winKey.get(_e.sender.id)
+    const w = BrowserWindow.fromWebContents(_e.sender)
+    if (!w || w !== overlayWins.get(key) || w.isDestroyed() || w.webContents !== _e.sender) return false
+    if (on && (cuaParked || isPetDragging() || !w.isVisible())) return false
+    try {
+      // Windows 切换 NOACTIVATE 会改写扩展样式。只恢复发起屏的当前鼠标策略。
+      w.setFocusable(!!on)
+      w.setIgnoreMouseEvents(cuaParked || (!isPetDragging() && !overlayInteractive.get(key)))
+      if (on && !w.isFocused()) w.focus()
+      return true
+    } catch { return false }
   })
   companion.bootPet()
   // 视觉跟踪：主进程轮询全局光标（overlay 窗口穿透收不到桌面移动），广播给渲染层。
   // 0.6.0 兼职热区命中：光标在不在角色/气泡上由这里判定并切换穿透（见 hotRectsByWin），
   // 渲染层不再依赖 forward 转发的 mousemove —— 全屏鼠标消息不再进 Electron。
   {
+    const hotZoneByWin = new WeakMap()
     let lastX = -1
     let lastY = -1
     setInterval(() => {
@@ -1173,11 +1178,15 @@ app.whenReady().then(async () => {
             continue
           }
           const b = w.getBounds()
-          const hot = hitHotRects(rects, p.x - b.x, p.y - b.y)
+          const hit = rects.find(r => hitHotRects([r], p.x - b.x, p.y - b.y))
+          const hot = !!hit
+          const zone = hit && hit.zone
+          const entered = zone && hotZoneByWin.get(w) !== zone
+          hotZoneByWin.set(w, zone)
           if (overlayInteractive.get(k) !== hot) {
-            overlayInteractive.set(k, hot)
             // 热：收鼠标（可点）；不热：穿透且【不带 forward】，光标路径不进本进程
             w.setIgnoreMouseEvents(!hot)
+            overlayInteractive.set(k, hot)
             log('[hot] key=' + k + ' → ' + (hot ? '可交互' : '穿透'))
             if (hot) {
               // 0.45.29 可交互的瞬间立刻提层：AuraDesk 卡片条这类同级 screen-saver 窗口
@@ -1190,6 +1199,9 @@ app.whenReady().then(async () => {
               // 悬停工具条/聊天输入条会永远挂着（用户报的「不悬停也存在」）。
               try { w.webContents.send('overlay:hot-lost') } catch {}
             }
+          } else if (entered && (zone === 'petStage' || zone === 'petChat')) {
+            // 跨缝时 hot 始终为真。同级底栏可能已重新置顶，只在进入目标区时提升该屏。
+            if (w.isVisible() && store.get().global.alwaysOnTop) applyTopLevel(w)
           }
         }
       } catch {}

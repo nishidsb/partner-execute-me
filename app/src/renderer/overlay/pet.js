@@ -52,6 +52,8 @@ let petScale = 0 // 0 = 尚未从设置读取
 let wishDriveStart = null // spine 加载后注入：官方姿态驱动许愿（gesture.json DriverDefs）
 let wishDriveStop = null // 仅由创建者 owner 取消其尚未自然结束的许愿姿态
 let onTapHook = null // spine 加载后注入：轻点角色触发触摸反应
+let resetPendingTouch = () => {}
+let hideInputPanel = () => {}
 /* 0.94.0（B 任务书）：触摸命中调试与骨架代次 */
 let hitDebug = false            // 开发者叠层开关（config.global.companion.debugHitOverlay）
 let lastHitFx = null            // 最近一次命中的 {regions, hit, at}（叠层绘制用）
@@ -1387,8 +1389,7 @@ function applyPetLook (c) {
   }
   if (c.petInputBubble != null && !c.petInputBubble) {
     petInputBubble = false
-    const p = $('petChat')
-    if (p && !p.hidden) p.hidden = true
+    hideInputPanel()
   } else if (c.petInputBubble != null) petInputBubble = true
   if (c.petFps != null) petFps = Number(c.petFps) || 30
   if (c.debugHitOverlay != null) hitDebug = !!c.debugHitOverlay // B 任务书 §5.2 开发叠层（生产默认关）
@@ -2122,6 +2123,8 @@ async function applyScale (s, reload) {
 async function assetUrl (p) { return p ? window.aura.assetUrl(p) : '' }
 
 function disposeSpine () {
+  onTapHook = null
+  resetPendingTouch()
   spineVideoLoadGeneration++
   if (spineAnimCtx?.video) spineAnimCtx.video.dispose()
   if (spineRuntime) { spineRuntime.render = false; spineRuntime = null }
@@ -2200,6 +2203,8 @@ async function showVisual (char) {
   if (postureCharacter !== identity) {
     if (typeof cancelSpeechPlayback === 'function') cancelSpeechPlayback()
     if (postureCharacter) exitCrossedLegs('character-change')
+    if (typeof resetPendingTouch === 'function') resetPendingTouch()
+    if (typeof hideInputPanel === 'function') hideInputPanel()
     postureCharacter = identity
     touchBurst = { part: '', at: 0, count: 0 }
     touchVoiceAt = 0
@@ -3578,19 +3583,42 @@ function setupChat () {
     // Windows 拒绝 → 任务栏按钮闪橙红（每次悬停角色都触发 = 「一直弹红」）。
     // 改为用户点击输入框时再放开键盘焦点（用户手势触发的前台切换会被放行）
   }
-  // 键盘焦点只随用户手势而来：点输入框才需要真正的系统焦点
-  input.addEventListener('pointerdown', () => {
-    try { window.aura.petChatFocus(true) } catch {}
-  })
-  const maybeHide = () => {
+  // 初始窗口不可激活，首次点击可能没有 DOM 焦点。只补偿仍有效的那次用户操作。
+  let focusSeq = 0
+  const cancelFocus = () => { focusSeq++ }
+  document.addEventListener('pointerdown', cancelFocus, true)
+  window.addEventListener('blur', cancelFocus)
+  const focusInput = async (select = false) => {
+    if (panel.hidden || !petHosted || petSuspendHidden) return
+    const seq = ++focusSeq
+    const owner = postureCharacter
+    try {
+      if (await window.aura.petChatFocus(true) === false) return
+      if (seq !== focusSeq || owner !== postureCharacter || !petHosted || petSuspendHidden ||
+          panel.hidden || stage.hidden || !input.isConnected || document.hidden) return
+      input.focus()
+      if (select) input.select()
+    } catch {}
+  }
+  input.addEventListener('pointerdown', e => { if (e.button === 0) return focusInput() })
+  hideInputPanel = () => {
+    cancelFocus()
     clearTimeout(hideTimer)
+    if (panel.hidden && !holdPanel) return
+    panel.hidden = true
+    holdPanel = false
+    syncRoamHold()
+    if (document.activeElement === input) input.blur()
+    try { window.aura.petChatFocus(false) } catch {}
+  }
+  hostHooks.push(() => { if (!petHosted) hideInputPanel() })
+  const maybeHide = e => {
+    clearTimeout(hideTimer)
+    // 仅跨越面板和角色之间的窄缝时续留，离开桥面仍由主进程 onHotLost 收起。
+    if (e && typeof hitPetChatBridge === 'function' && hitPetChatBridge(e.clientX, e.clientY)) return
+    cancelFocus()
     hideTimer = setTimeout(() => {
-      if (document.activeElement !== input && !mic.classList.contains('on')) {
-        panel.hidden = true
-        holdPanel = false
-        syncRoamHold()
-        try { window.aura.petChatFocus(false) } catch {}
-      }
+      if (document.activeElement !== input && !mic.classList.contains('on')) hideInputPanel()
     }, 1800)
   }
   stage.addEventListener('pointerenter', show)
@@ -3603,7 +3631,7 @@ function setupChat () {
 
   // ⚙ = 打开 Partner.execute(me); 主界面（完整聊天 + 角色/形象/语音都在同一个窗口里）
   const manageBtn = $('petManageBtn')
-  if (manageBtn) manageBtn.addEventListener('click', () => { panel.hidden = true; holdPanel = false; syncRoamHold(); try { window.aura.openAssistant() } catch {} })
+  if (manageBtn) manageBtn.addEventListener('click', () => { hideInputPanel(); try { window.aura.openAssistant() } catch {} })
 
   const send = () => {
     const t = input.value.trim()
@@ -3963,16 +3991,12 @@ function setupChat () {
         //   打字键 → 把悬停输入条叫出来并聚焦（用户按了热键，属于用户手势，允许抢焦点）
         //   说话键 → 等同点一下麦克风按钮（按一下开始听，再按一下结束；Electron 拿不到 keyup）
         case 'open-input': {
-          const pnl = $('petChat')
-          const inp = $('petChatInput')
-          if (pnl && inp) {
-            pnl.hidden = false
-            holdPanel = true
-            syncRoamHold()
-            try { window.aura.petChatFocus(true) } catch {}
-            requestAnimationFrame(positionChat)
-            setTimeout(() => { try { inp.focus(); inp.select() } catch {} }, 40)
-          }
+          clearTimeout(hideTimer)
+          panel.hidden = false
+          holdPanel = true
+          syncRoamHold()
+          requestAnimationFrame(positionChat)
+          focusInput(true)
           break
         }
         case 'mic-toggle': {
@@ -4693,7 +4717,7 @@ function setupChat () {
   setTimeout(hearMicEnsure, 3000)
   // bubble/keep 必须一起交出去：菜单和悬浮条的提示要复用同一套气泡逻辑，
   // 以前那边直接调 bubbleShow()，那是 setupChat 的局部函数 → ReferenceError（点音效/暂停就炸）
-  return { hide: () => { panel.hidden = true; holdPanel = false; syncRoamHold() }, show, bubble: bubbleShow, keep: bubbleKeep }
+  return { hide: hideInputPanel, show, bubble: bubbleShow, keep: bubbleKeep }
 }
 /* ---------------- 0.18.0 第一批：右键菜单（暂停/继续、打字、设置、主题、音效、装扮、隐藏） ---------------- */
 function setupMenu (chat) {
@@ -4898,11 +4922,13 @@ function setupDrag () {
    * wasTap——一次轻点 = grab→tap→drop（grab/drop×18、首轮回复全在说被拎起放下）。
    * 现在 down 只准备；越阈值才 drag-start（grab 一次）；tap 绝不离座。 */
   const gest = (window.RyzaTouchGesture || require('../shared/touchGesture')).create({ threshold: 8 })
+  // 切角/重建只丢弃未决轻点，真实拖拽仍交由既有跨屏收尾。
+  resetPendingTouch = () => { if (gest.phase === 'pending') gest.reset() }
   // v0.4.2 主驱拖拽：位置跟随完全由主进程 16ms 轮询系统光标驱动——渲染层指针
   // 捕获在穿透窗口跨屏场景下会断（实证），不再依赖
   el.addEventListener('pointerdown', (e) => {
-    gest.down({ x: e.clientX, y: e.clientY, t: Date.now(), pointerId: e.pointerId })
     if (e.button !== 0 || !petGlobal) return
+    if (!gest.down({ x: e.clientX, y: e.clientY, t: Date.now(), pointerId: e.pointerId })) return
     // 捕获只保证松手事件回流发起窗口（跨屏断捕获由 finish 双路径兜住）；
     // 不提交 grab、不离座、不广播 dragging——这些全部推迟到越阈值那一刻
     try { el.setPointerCapture(e.pointerId) } catch {}

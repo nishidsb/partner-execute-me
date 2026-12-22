@@ -160,8 +160,13 @@ function applyMouseHot (hot) {
 
 let lastReport = '' // 上报去重：内容没变不发 IPC（走路时 33ms 一次 computeShape）
 
+function hitPetChatBridge (x, y) {
+  return hotRects.some(r => r.zone === 'chatBridge' && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
+}
+
 function computeShape () {
   const rects = []
+  let stage, chat
   for (const el of document.querySelectorAll('[data-hot]')) {
     if (el.closest('[hidden]')) continue
     // 角色舞台按像素掩码收紧热区（透明背景不挡下面窗口）
@@ -187,7 +192,20 @@ function computeShape () {
       w -= insetX * 2
       h -= insetY
     }
-    rects.push({ x, y, width: w, height: h, pixel })
+    if (pixel) stage = el.getBoundingClientRect()
+    if (el.id === 'petChat') chat = r
+    const zone = pixel || el.id === 'petChat' ? el.id : undefined
+    rects.push({ x, y, width: w, height: h, pixel, zone })
+  }
+  if (stage && chat) {
+    // positionChat 上翻/下挂均留 8px（另容纳取整误差）。只补两者重叠宽度的缝，不扩展画布掩码。
+    const x = Math.max(0, stage.left, chat.left)
+    const right = Math.min(window.innerWidth, stage.right, chat.right)
+    const y = Math.min(stage.bottom, chat.bottom)
+    const gap = Math.max(stage.top, chat.top) - y
+    if (gap > 0 && gap <= 9 && right > x) {
+      rects.push({ x, y, width: right - x, height: gap, pixel: false, zone: 'chatBridge' })
+    }
   }
   hotRects = rects
   // 0.6.0 鼠标延迟修复：热区 + 像素掩码上报给主进程，由主进程 80ms 光标轮询
