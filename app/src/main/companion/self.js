@@ -1116,7 +1116,11 @@ function chatMoodBlock (wsDir) {
   if (annoyed >= 0.35) shades.push(annoyed >= 0.6 ? '刚才被碰得有些烦，那点不耐烦还没散，可以轻轻躲开或说停一下' : '被碰得有点多了，语气里还留着一点想躲开的余味')
   if (displeasure >= 0.15) shades.push('刚才听到的提醒还在心里，回应会稍微收着一点')
   if (cold >= 0.25) shades.push('那点冷淡还没完全散，慢慢接话就好，不必突然热络')
-  if (mood < 0.35) shades.push('心情还有点低，语气可以沉一点，不用硬撑精神')
+  if (mood < 0.45) {
+    shades.push(mood < 0.35
+      ? '心情还有点低，语气可以沉一点，不用硬撑精神'
+      : '心情有点低，比平时安静。语气里带一点点提不太起来的劲儿，但平常该说的照说')
+  }
   if (quiet >= 0.35) shades.push('现在比平时话少一点，想说的照常说，不必勉强找话题')
   const now = Date.now()
   const recentPets = (Array.isArray(st.touchLog) ? st.touchLog : [])

@@ -3087,9 +3087,9 @@ function getChatter () {
     mood: () => {
       let m = ''
       try { m = getNeeds().moodBlock() } catch { }
-      let low = ''
-      try { low = require('./needs').lowMoodBlockOf(selfMod.getState(curWsDir).mood) } catch { }
-      return [m, low].filter(Boolean).join('\n')
+      let selfMood = ''
+      try { selfMood = selfMod.chatMoodBlock(curWsDir) } catch { }
+      return [m, selfMood].filter(Boolean).join('\n')
     },
     // 0.74.0 缝②：原始 mood 数值（0~1，self.state 跨天残值）——chatter 用它收放
     // 自语节奏（<0.3 放慢 / <0.2 收住），措辞底色仍走上面的 mood()
