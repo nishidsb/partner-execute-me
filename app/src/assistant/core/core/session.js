@@ -9,6 +9,7 @@ import { getConfig, dataPath } from '../config.js'
 import { createProvider } from '../models/index.js'
 import { memory } from '../memory/memoryStore.js'
 import memorySource from '../../../shared/memorySource.cjs'
+import episodeRecall from '../../../shared/episodeRecall.cjs'
 import personalUserReport from '../../../shared/personalUserReport.cjs'
 import conversationFocus from '../../../shared/conversationFocus.cjs'
 // S4：PARTNER.md 单文件长期记忆（整份注入 + git 快照）
@@ -286,36 +287,31 @@ export class Session {
     this.historyEpoch = 0
     this.conversationFocus = conversationFocus.create()
     this._recallCoolUntil = 0
-    this._recallTurn = 0
-    this._recallSpark = ''
+    this._recallTurn = null
+    this._recallKey = null
   }
 
-  /**
-   * 0.46.17 主动想起：把「相关长期记忆」里最贴当前话题的一条升级成「刚刚想起」的口吻。
-   * 频率闸：一次想起后冷却 35~55 分钟（活人不会每句话都说「我想起来」）；
-   * 同一轮里 buildSystem 可能被构建多次（工具循环），按轮号缓存同一份结果。
-   * 命中时会把该条从 relevant 里摘走，避免在【相关长期记忆】里重复出现。
-   */
-  _takeRecallSpark (relevant, turn, beforeAt = Infinity) {
-    if (!Array.isArray(relevant) || !relevant.length) return ''
-    if (this._recallTurn === turn) return this._recallSpark
+  // Cache only which source won. Retries must revalidate it against current
+  // revisions and remove it from the ordinary list every time it is shown.
+  _takeRecallSpark (relevant, turn, beforeAt, query) {
+    const repeat = this._recallTurn === turn
+    const previousKey = repeat ? this._recallKey : null
     this._recallTurn = turn
-    this._recallSpark = ''
-    // A remember tool can add evidence while this same reply is being built.
-    // Keep that evidence available, but never introduce it as an old episode.
-    // Accessibility reinforcement (lastAt) is not the source occurrence time.
-    const eligibleIndex = relevant.findIndex(f => !Number.isFinite(beforeAt) || (Number(f.at) > 0 && Number(f.at) < beforeAt))
-    if (eligibleIndex < 0) return ''
+    this._recallKey = null
     const now = Date.now()
-    if (!this._recallCoolUntil || now >= this._recallCoolUntil) {
-      this._recallCoolUntil = now + 35 * 60 * 1000 + Math.floor(Math.random() * 20 * 60 * 1000)
-      const [f] = relevant.splice(eligibleIndex, 1)
-      this._recallSpark = '【刚刚想起】看到对方这句话，你想起一条相关记录：「' + f.shown + '」。\n' +
-        '按标注的来源与时间使用；记录在此前出现不代表事情发生已久，也不代表你亲历过。\n' +
-        '如果和当下话题贴合，用自己的话自然带出（像「说起来，我想起…」）；不贴就不提，别硬接，更不要复述括号里的标注。'
-      logger.info('[recall] 主动想起：本轮带出「' + String(f.shown || '').slice(0, 40) + '」')   // 0.46.19 留痕（此前静默无法验证）
+    if (repeat ? !previousKey : now < this._recallCoolUntil) return ''
+    const scope = { roleId: this.role.id, workspace: partner.workspaceDir(this.role.id) }
+    const best = episodeRecall.pick(relevant, query, scope, beforeAt, previousKey)
+    if (!best) return ''
+    this._recallKey = best.key
+    if (!repeat) this._recallCoolUntil = now + 35 * 60 * 1000 + Math.floor(Math.random() * 20 * 60 * 1000)
+    const f = relevant[best.index]
+    for (let i = relevant.length - 1; i >= 0; i--) {
+      if (relevant[i].sourceKey === best.key) relevant.splice(i, 1)
     }
-    return this._recallSpark
+    return '【刚刚想起】看到对方这句话，你想起一条相关记录：「' + f.shown + '」。\n' +
+      '按标注的来源与时间使用；记录在此前出现不代表事情发生已久，也不代表你亲历过。\n' +
+      '如果和当下话题贴合，用自己的话自然带出（像「说起来，我想起…」）；不贴就不提，别硬接，更不要复述括号里的标注。'
   }
 
   reloadProvider () {
@@ -354,6 +350,8 @@ export class Session {
   clearHistory () {
     this.historyEpoch++
     this.conversationFocus.clear()
+    this._recallTurn = null
+    this._recallKey = null
     this._notices = []
     this.history = []
     this.saveHistory()
@@ -532,15 +530,15 @@ export class Session {
         '（越久远的记忆越要用不确定的语气提起：「我印象里……来着」；记不清就承认记不清，别当确定事实断言。）\n' +
         recentMem.map((r) => '- [' + dayTag(r.at) + '] ' + r.text).join('\n'), '2b')
     }
-    // 0.22.0 记忆有强度：经常想起/反复发生的记全文；久没想起的只剩概要甚至一个印象，
-    // 被想起来的会重新变清楚（检索命中即强化）。带着这个自然说话，别复述括号里的标注。
+    // Building context reads existing strength. A tool retry is not new evidence.
     const relevant = memory.recallForPrompt(this.role.id, userText, getConfig().memoryTopK)
     // _takeRecallSpark moves one result out of this array; it is still valid
     // recalled evidence and must not turn the empty-memory guard on.
     const hasRecalledMemory = relevant.length > 0
     // 0.46.17 主动想起：命中且过冷却时，把最贴的一条升级成「刚刚想起」的口吻——
     // 记忆被动躺在 prompt 里她从不主动提，加一个像活人那样「诶我想起来」的瞬间。
-    const spark = this._takeRecallSpark(relevant, this.history.filter((m) => m.role === 'user').length + 1, this._recallSourceBeforeAt ?? Infinity)
+    const recallTurn = this._memorySourceContext || createHash('sha256').update(String(userText)).digest('hex')
+    const spark = this._takeRecallSpark(relevant, recallTurn, this._recallSourceBeforeAt ?? Date.now(), userText)
     if (spark) pushDynamic(spark)
     if (relevant.length) pushDynamic('【相关长期记忆】\n' + relevant.map((f) => '- ' + f.shown).join('\n') +
       '\n（当前有效的明确约定/更正必须遵守；旧版本只作历史，不能用旧约定指责用户。记不清可承认，不虚构更正。）')
@@ -1460,12 +1458,14 @@ export class Session {
     if(delivery.status!=='failed')commitLiveContext()
     if(delivery.status!=='failed'&&reply&&turnIsCurrent()&&onDelta)onDelta(reply)
     const diagnostics=diagnose(delivery)
-    return { content: delivery.status==='failed'?'':reply, toolResults, ms: Date.now() - started,turnId,delivery,diagnostics }
+    return { content: delivery.status==='failed'?'':reply, toolResults, ms: Date.now() - started,turnId,delivery,diagnostics,sourceUserAt }
     } finally {
       memory.releaseToolSourceContext(memorySourceContext)
       if (this._memorySourceContext === memorySourceContext) {
         this._memorySourceContext = null
         this._recallSourceBeforeAt = null
+        this._recallTurn = null
+        this._recallKey = null
       }
     }
   }

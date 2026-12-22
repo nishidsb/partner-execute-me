@@ -128,7 +128,9 @@ test('N3 legacy arrays and v2 ledger reads need no rewrite or parallel significa
   const before = w.memory.list('n3-feedback')[0]
   w.memory.recallForPrompt('n3-feedback', '摄影', 3)
   const after = w.memory.list('n3-feedback')[0]
-  assert.equal(after.hits, (before.hits || 0) + 1, 'the existing reinforcement owner records recalled hits')
+  assert.deepEqual(after, before, 'H1.3 prompt selection alone is no new evidence')
+  w.memory.extractTurn('n3-feedback', '我准备明天写摄影作业。', '', NOW + 60000)
+  assert.equal(w.memory.list('n3-feedback')[0].hits, (before.hits || 0) + 1, 'a new report still reinforces the existing entry')
   assert.equal(after.memorySource.binding.snapshotSha256, before.memorySource.binding.snapshotSha256)
   assert.deepEqual(after.sourceRefs, before.sourceRefs)
   assert.equal(after.world, before.world)

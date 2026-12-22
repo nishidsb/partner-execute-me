@@ -17,6 +17,7 @@ import revision from '../../../shared/memoryRevision.cjs'
 import memorySource from '../../../shared/memorySource.cjs'
 import ledgerRead from '../../../shared/memoryLedgerRead.cjs'
 import personalUserReport from '../../../shared/personalUserReport.cjs'
+import episodeRecall from '../../../shared/episodeRecall.cjs'
 
 const MAX_FACTS = 1000
 const RECENT_BATCH_TURNS = 4     // 攒够 4 个用户轮次做一次最近记忆整理（参考 batches of 4 turns）
@@ -86,6 +87,11 @@ function attributedText (f) {
     const recordedAt = at > 0 && Number.isFinite(at) && at <= 8640000000000000 ? new Date(at).toISOString() : '未知'
     return '（用户明确更正；记录时间：' + recordedAt + '；只表示这次更正，不推定何时开始）' + String(f.text || '')
   }
+  if (f?.sourceProjection?.memorySource) {
+    const p = f.sourceProjection
+    const checked = memorySource.projectProposal({ ...p, memorySourceRequired: f.memorySourceRequired })
+    return checked.ok && checked.key === f.sourceKey ? checked.projection.text : '（来源绑定无效，不能视为事实）'
+  }
   if (f?.memorySource !== undefined || f?.sourceRefs !== undefined || f?.sourceBinding !== undefined) {
     const checked = memorySource.projectProposal(f, { roleId: f.roleId ?? f.memorySource?.binding?.roleId })
     return checked.ok ? checked.projection.text : '（来源绑定无效，不能视为事实）' + String(f.text || '')
@@ -124,7 +130,15 @@ function projectionFacts (roleId, own) {
   }
   const peer = ledgerRead.requireReadable(ledgerRead.readLedger(
     dataPath('..', 'companion', sanitizeId(roleId), 'memory.json'), 'companion'))
-  return own.concat(peer.events)
+  const scope = sourceScope(roleId)
+  return own.concat(peer.events).filter(f => episodeRecall.belongs(f, scope))
+}
+
+// Corrections and withdrawals from either owner apply, but a peer row cannot
+// stand in for a saved core row or be copied into the core reference list.
+function activeOwn (roleId, own, projected = projectionFacts(roleId, own)) {
+  const active = new Set(revision.effective(episodeRecall.eligibleRows(projected)))
+  return own.filter(f => active.has(f))
 }
 
 function saveRole (roleId, doc) {
@@ -231,6 +245,7 @@ function cleanForLedger (text) {
  *  「一点までに寝る約束、守れたのかどうかも」，命中 /約束/ 就被写成 importance 5 的约定，
  *  从此她把自己的疑问当成双方约定；下一轮又读到这条，越滚越歪。 */
 const LEDGER_RULES = [
+  { cat: 'fact', imp: 3, only: 'user', joint: true },
   { cat: 'promise', imp: 5, only: 'user', re: /约定|答应|承诺|约好|之后一起|一定会|promise|agree|約束/i },
   { cat: 'relation', imp: 5, re: /成为朋友|喜欢你|爱你|和好|原谅|告白|背叛|分手|结婚|朋友了|love you|confess|marry|友達|仲直り|告白/i },
   { cat: 'task', imp: 4, only: 'user', re: /(?=[\s\S]*(?:明天|后天|这周|下周|最近|准备|打算|计划|将要|要去|tomorrow|next (?:week|month)|going to|予定|明日))[\s\S]*(?:面试|考试|手术|毕业|入职|离职|搬家|婚礼|interview|exam|surgery|graduat|new job|引っ越|面接|試験|手術|卒業)/i },
@@ -268,7 +283,7 @@ export function observeUser (roleId, text, opts = {}, now = Date.now()) {
   return fact
 }
 
-export function extractTurn (roleId, userText, assistantText, now) {
+export function extractTurn (roleId, userText, assistantText, now, sourceUserAt) {
   const correction = observeUser(roleId, userText, {source:"user:chat"}, now || Date.now())
   const at = now || Date.now()
   const sentences = []
@@ -279,7 +294,8 @@ export function extractTurn (roleId, userText, assistantText, now) {
     // story, condition or negation. A selected phrase is only a recall anchor.
     let envelope
     const sourceText = role === 'user' ? String(raw || '') : src
-    try { envelope = envelopeFor(roleId, [turnSource(roleId, sourceText, role, at)], 'ledger:' + role + ':' + at + ':' + sha(sourceText)) } catch { continue }
+    const occurredAt = role === 'user' ? sourceUserAt ?? at : at
+    try { envelope = envelopeFor(roleId, [turnSource(roleId, sourceText, role, occurredAt)], 'ledger:' + role + ':' + occurredAt + ':' + sha(sourceText)) } catch { continue }
     for (const s of src.split(/[。！？!?；;\n]+/)) {
       const t = s.trim()
       if (t.length >= 4) sentences.push({ t, role, envelope })
@@ -288,6 +304,9 @@ export function extractTurn (roleId, userText, assistantText, now) {
   if (!sentences.length) return []
   const doc = writableRole(roleId)
   const currentFacts = projectionFacts(roleId, doc.facts)
+  const withdrawn = episodeRecall.withdrawals(currentFacts)
+  const active = activeOwn(roleId, doc.facts, currentFacts)
+  let reinforced = false
   let seq = doc.facts.reduce((m, f) => Math.max(m, f.seq || 0), 0)
   const added = correction ? [correction] : []
   const seen = new Set()
@@ -295,24 +314,27 @@ export function extractTurn (roleId, userText, assistantText, now) {
     for (const { t, role, envelope } of sentences) {
       if (rule.only === 'user' && role !== 'user') continue
       if (role === 'assistant' && SELF_ASK_RE.test(t)) continue
-      if (!rule.re.test(t)) continue
+      if (rule.joint ? !episodeRecall.jointOutcome(envelope.sources[0].text) : !rule.re.test(t)) continue
       if (revision.blocked(currentFacts,t) || revision.parse(t,{source:"user:chat"})) continue
       const kws = keywordsOf(t)
       if (!kws.length) continue
       const checked = projectedSource(roleId, envelope, [{ source: envelope.sources[0].id, quote: envelope.sources[0].text }], t)
-      if (!checked.ok) continue
+      if (!checked.ok || withdrawn(envelope)) continue
       const personal = role === 'user' && personalUserReport.isDirect(envelope.sources[0].text) && personalUserReport.isDirect(t)
       const cat = role === 'assistant' || (!personal && PROTECTED_CATS.includes(rule.cat)) ? 'source-memory' : rule.cat
       const key = cat + '|' + checked.key
       if (seen.has(key)) continue
       seen.add(key)
-      const dup = doc.facts.find((f) => revision.current(f) && f.cat === cat &&
+      const dup = active.find((f) => f.cat === cat &&
         (f.sourceKey === checked.key || (f.world === checked.projection.world && sameEvent(f.claimText || f.text, t))))
       if (dup) {
         // 0.22.0 同一件事又被说起 → 强化（长期做同样的事默认记住），不重复记账
         // Replaying one source is not an independent occurrence. A genuinely
         // new user report may reinforce salience, never factual certainty.
-        if (dup.sourceKey !== checked.key) reinforceFact(roleId, dup.id, REINFORCE_REPEATED, at)
+        if (role === 'user' && dup.sourceKey !== checked.key && at > (dup.lastAt || dup.at)) {
+          reinforceFact(dup, at)
+          reinforced = true
+        }
         continue
       }
       seq += 1
@@ -324,10 +346,11 @@ export function extractTurn (roleId, userText, assistantText, now) {
         source: 'ledger:' + role, roleId, at, ...sourceFields(checked)
       }
       doc.facts.push(fact)
+      active.push(fact)
       added.push(fact)
     }
   }
-  if (added.length) saveRole(roleId, doc)
+  if (added.length || reinforced) saveRole(roleId, doc)
   return added
 }
 
@@ -342,7 +365,8 @@ export function addFact (roleId, text, { cat = 'fact', importance = 3, source = 
   if (revision.blocked(projectionFacts(roleId, doc.facts),t)) return null
   const dup = doc.facts.find((f) => revision.current(f) && sameEvent(f, t))
   if (dup) {
-    reinforceFact(roleId, dup.id, REINFORCE_REPEATED, at)
+    reinforceFact(dup, at)
+    saveRole(roleId, doc)
     return null
   }
   const seq = doc.facts.reduce((m, f) => Math.max(m, f.seq || 0), 0) + 1
@@ -369,7 +393,8 @@ export function searchFacts (facts, query, k = 5) {
   const evidenceKeywords = new Set([...terms, ...[...terms].flatMap(term => keywordsOf(term))])
   const now = Date.now()
   const scored = []
-  for (const f of revision.effective(facts)) {
+  const cues = episodeRecall.cues(query)
+  for (const f of revision.effective(episodeRecall.eligibleRows(facts))) {
     const searchable = new Set(tokenize([f.text, ...(f.keywords || []), f.cat || ''].join(' ')))
     let overlap = 0
     for (const t of terms) if (searchable.has(t)) overlap++
@@ -405,9 +430,9 @@ export function searchFacts (facts, query, k = 5) {
       if (PROTECTED_CATS.includes(f.cat)) score += 4
       if (score <= 1) continue
     }
-    scored.push({ f, score, direct: overlap > 0 })
+    scored.push({ f, score, direct: overlap > 0, matches: episodeRecall.matchCount(cues, f.claimText || f.text) })
   }
-  scored.sort((a, b) => Number(!!b.f.revision) - Number(!!a.f.revision) || Number(b.direct) - Number(a.direct) || b.score - a.score || (b.f.seq || 0) - (a.f.seq || 0))
+  scored.sort((a, b) => Number(!!b.f.revision) - Number(!!a.f.revision) || b.matches - a.matches || Number(b.direct) - Number(a.direct) || b.score - a.score || (b.f.seq || 0) - (a.f.seq || 0))
   return scored.slice(0, k).map((s) => s.f)
     .sort((a, b) => (a.seq || 0) - (b.seq || 0)) // 保持时间序给模型
 }
@@ -416,7 +441,7 @@ export function searchFacts (facts, query, k = 5) {
  * 「长期做同样的事 → 默认记住；时不时做 → 忘细节但大体记得；
  *   长期不做 → 只剩最低程度的记忆；重要的事才默认一直记住。」
  * 实现：每条事实带 strength（0~1），按「多久没被想起」现算衰减，
- * 强化（再次发生/被检索命中）把强度顶回去并刷新 lastAt。不删数据，只降呈现等级。
+ * 只有再次发生才把强度顶回去并刷新 lastAt。组装上下文和检索保持只读。
  */
 const STICKY_IMP = 5            // 重要度 5（约定/关系转折/重大）→ 永不衰减
 export const STRENGTH_FULL = 0.66   // ≥ 全文
@@ -424,7 +449,6 @@ export const STRENGTH_GIST = 0.33   // ≥ 概要（忘细节但大体记得）
 export const STRENGTH_FLOOR = 0.15  // 下限：只剩最低程度的记忆，不完全忘掉
 const DECAY_DAYS = 7            // 每这么久没被想起衰减一档
 const DECAY_STEP = 0.12
-const REINFORCE_HIT = 0.05      // 检索命中（想起来了）
 const REINFORCE_REPEATED = 0.2  // 同一件事再次发生（长期做同样的事）
 
 export function isSticky (f) {
@@ -457,25 +481,20 @@ export function renderFact (f, now) {
   if (lv === 0) return text
   // Preserve the source label and full conditional context for typed memories.
   // Decay affects confidence of recall, not the world in which it happened.
-  if (f.memorySource || f.cat === 'insight') return (lv === 1 ? '（大概记得）' : '（只剩个印象）') + text
+  if (f.memorySource || f.sourceProjection?.memorySource || f.cat === 'insight') return (lv === 1 ? '（大概记得）' : '（只剩个印象）') + text
   if (lv === 1) return '（大概记得）' + text.slice(0, 40)
   return '（只剩个印象）' + text.slice(0, 16) + '…'
 }
 
-/** 强化一条并落盘（strength 顶回去 + lastAt 刷新）；返回是否真写了 */
-function reinforceFact (roleId, factId, amount, now) {
-  const at = now || Date.now()
-  const doc = loadRole(roleId)
-  if (doc.readError) return false
-  const f = doc.facts.find((x) => x.id === factId)
-  if (!f || !revision.current(f)) return false
-  if (isSticky(f)) { f.lastAt = at; f.hits = (Number(f.hits) || 0) + 1; saveRole(roleId, doc); return true }
-  const base = Number(f.strength != null ? f.strength : initStrength(f))
-  f.strength = Math.min(1, base + (Number(amount) || REINFORCE_HIT))
+// Mutate the writer's snapshot so a new fact in the same turn cannot overwrite
+// reinforcement by saving an older copy of the ledger afterwards.
+function reinforceFact (f, at) {
+  if (!isSticky(f)) {
+    const base = Number(f.strength != null ? f.strength : initStrength(f))
+    f.strength = Math.min(1, base + REINFORCE_REPEATED)
+  }
   f.lastAt = at
   f.hits = (Number(f.hits) || 0) + 1
-  saveRole(roleId, doc)
-  return true
 }
 
 /** 每日整理：把衰减落盘（设置页/导出能看到当前强度）；纯现状计算，无副作用风险 */
@@ -514,18 +533,35 @@ export function mergeCandidate (roleId, entries, now, options = {}) {
   if (!Array.isArray(entries)) return []
   const at = now || Date.now()
   const doc = writableRole(roleId)
+  const currentFacts = projectionFacts(roleId, doc.facts)
+  const withdrawn = episodeRecall.withdrawals(currentFacts)
+  const active = activeOwn(roleId, doc.facts, currentFacts)
+  // A model paraphrase with no valid citation is still only an insight. Keep
+  // opaque batch ancestry for withdrawal, never as positive source evidence.
+  const batch = options.consolidating && memorySource.validate(options.memorySource, sourceScope(roleId))
+  const parents = new Set(batch?.ok ? batch.envelope.sources.map(s => s.sourceSha256) : [])
+  for (const f of options.references || []) {
+    for (const hash of f.withdrawalSources || []) parents.add(hash)
+    for (const s of f.memorySource?.sources || []) {
+      if (f.sourceRefs?.some(r => r.source === s.id)) parents.add(s.sourceSha256)
+    }
+  }
+  const withdrawal = batch?.ok && parents.size <= 80
+    ? { withdrawalScope: batch.envelope.binding, withdrawalSources: [...parents] } : null
   let seq = doc.facts.reduce((m, f) => Math.max(m, f.seq || 0), 0)
   const added = []
   for (const raw of entries) {
     if (!raw || typeof raw !== 'object') continue
     const modelText = String(raw.text || raw.summary || '').trim()
-    if (!modelText || revision.blocked(projectionFacts(roleId, doc.facts), modelText)) continue
+    if (!modelText || revision.blocked(currentFacts, modelText)) continue
     const hasBinding = options.memorySource !== undefined || raw.memorySource !== undefined || raw.sourceRefs !== undefined
     const checked = hasBinding ? projectedSource(roleId, options.memorySource ?? raw.memorySource, raw.sourceRefs, modelText) : { ok: false, reason: 'memory-source-missing' }
+    if (!checked.ok && options.consolidating && !withdrawal) continue
+    if (checked.ok && withdrawn(checked.projection.memorySource, checked.projection.sourceRefs)) continue
     const text = checked.ok ? checked.projection.text : modelText.slice(0, 4000)
     // A summary may nominate importance or select a source, but cannot provide
     // an independent new occurrence or reinforce a fact by repeating itself.
-    const dup = doc.facts.find((f) => revision.current(f) &&
+    const dup = active.find((f) =>
       (checked.ok ? (f.sourceKey === checked.key || f.sourceContentKey === sourceContentKey(checked.projection))
         : ((!options.toolRemember || f.cat === 'insight') && sameEvent(f.claimText || f.text, modelText))))
     if (dup) {
@@ -546,10 +582,11 @@ export function mergeCandidate (roleId, entries, now, options = {}) {
       keywords: (Array.isArray(raw.keywords) ? raw.keywords : keywordsOf(text)).slice(0, 8),
       importance, source: checked.ok ? 'consolidated' : 'consolidated:unverified', roleId, at,
       ...(options.toolRemember ? { toolRemember: true, requestedSection: String(options.requestedSection || 'fact') } : {}),
-      ...(checked.ok ? sourceFields(checked) : { world: 'derived-expression', sourceState: checked.reason,
+      ...(checked.ok ? sourceFields(checked) : { ...withdrawal, world: 'derived-expression', sourceState: checked.reason,
         semanticValidity: 'unproven-model-interpretation', contentFactVerified: false, promoteAuthorFacts: false })
     }
     doc.facts.push(fact)
+    active.push(fact)
     added.push(fact)
   }
   if (added.length) saveRole(roleId, doc)
@@ -614,11 +651,19 @@ export async function maybeConsolidate (roleId, { complete, log = () => { }, now
   if (!Array.isArray(doc.pending) || doc.pending.length < RECENT_BATCH_TURNS) return null
   consolidating.add(roleId)
   try {
-    projectionFacts(roleId, doc.facts)
+    const withdrawn = episodeRecall.withdrawals(projectionFacts(roleId, doc.facts))
     const batch = doc.pending.slice(0, RECENT_BATCH_TURNS)
     const at = now || Date.now()
-    const envelope = consolidationSources(roleId, batch, (doc.recent || []).slice(-LONG_BATCH_RECENTS), at)
-    const unchanged = () => (projectionFacts(roleId), memorySource.validate(envelope, sourceScope(roleId)).ok) &&
+    const usable = batch.filter(turn => !withdrawn(turn.memorySource))
+    if (!usable.length) {
+      doc.pending = doc.pending.slice(batch.length)
+      saveRole(roleId, doc)
+      return null
+    }
+    const recents = doc.recent.filter(r => !withdrawn(r.memorySource)).slice(-LONG_BATCH_RECENTS)
+    const envelope = consolidationSources(roleId, usable, recents, at)
+    const unchanged = () => memorySource.validate(envelope, sourceScope(roleId)).ok &&
+      !episodeRecall.withdrawals(projectionFacts(roleId))(envelope) &&
       JSON.stringify(writableRole(roleId).pending.slice(0, batch.length)) === JSON.stringify(batch)
     // ① 最近记忆：压缩成一段事实概览
     const r1 = parseJsonLoose(await complete([
@@ -629,10 +674,10 @@ export async function maybeConsolidate (roleId, { complete, log = () => { }, now
     const summary = r1 && typeof r1.summary === 'string' ? r1.summary.trim() : ''
     if (!summary) { log('[memory] 最近记忆整理结果无效，保留待办'); return null }
     // ② 长期整理：新摘要 + 已有未整理摘要一并交给提炼器
-    const cur = writableRole(roleId)
-    const pendingRecents = (cur.recent || []).slice(-LONG_BATCH_RECENTS).map((r) => ({ world: 'derived-expression', unverified: true, text: r.text }))
+    const references = activeOwn(roleId, writableRole(roleId).facts).slice(-24)
+    const pendingRecents = recents.map((r) => ({ world: 'derived-expression', unverified: true, text: r.text }))
     const reference = {
-      current_entries: revision.effective(cur.facts).slice(-24).map((f) => ({ date: f.date, category: f.cat, importance: f.importance, text: attributedText(f) }))
+      current_entries: references.map((f) => ({ date: f.date, category: f.cat, importance: f.importance, text: attributedText(f) }))
     }
     const prompt = LONG_CONSOLIDATE_PROMPT.replace('{now}', new Date(now || Date.now()).toISOString())
     const r2 = parseJsonLoose(await complete([
@@ -643,7 +688,13 @@ export async function maybeConsolidate (roleId, { complete, log = () => { }, now
     ]))
     if (!unchanged()) { log('[memory] 长期整理来源已变化，保留待办'); return null }
     if (!Array.isArray(r2?.entries)) { log('[memory] 长期整理格式无效，保留待办'); return null }
-    const added = mergeCandidate(roleId, r2.entries, now, { memorySource: envelope })
+    const latest = new Map(activeOwn(roleId, writableRole(roleId).facts).map(f => [f.id, f]))
+    if (references.some((f, i) => !latest.has(f.id) || latest.get(f.id).sourceKey !== f.sourceKey ||
+      attributedText(latest.get(f.id)) !== reference.current_entries[i].text)) {
+      log('[memory] 整理所用的旧记忆已变化，保留待办')
+      return null
+    }
+    const added = mergeCandidate(roleId, r2.entries, now, { memorySource: envelope, consolidating: true, references })
     // ③ 成功才消费 pending（整理失败下轮重试）
     const after = writableRole(roleId)
     after.pending = (after.pending || []).slice(batch.length)
@@ -710,7 +761,7 @@ export function rememberToolProposal (roleId, text, { sourceContext, section = '
   const added = mergeCandidate(roleId, [{ text: modelText, category: section === 'relation' ? 'relationship_turning_point' : 'fact',
     importance: 3, ...(sourceRefs ? { sourceRefs } : {}) }], at,
   { ...(envelope ? { memorySource: envelope } : {}), toolRemember: true, requestedSection: section })
-  const stored = added[0] || revision.effective(loadRole(roleId).facts).find(f => checked?.ok
+  const stored = added[0] || activeOwn(roleId, writableRole(roleId).facts).find(f => checked?.ok
     ? (f.sourceKey === checked.key || f.sourceContentKey === sourceContentKey(checked.projection))
     : f.cat === 'insight' && sameEvent(f.text, modelText))
   if (!stored) return { ok: false, committed: false, error: '来源投影未能保存，未宣称已记住' }
@@ -743,7 +794,7 @@ export const memory = {
   rememberToolProposal,
   forgetToolMemories,
   projectText(roleId,text) { return revision.project(text,projectionFacts(roleId)) },
-  effective(roleId) { return revision.effective(projectionFacts(roleId)) },
+  effective(roleId) { return revision.effective(episodeRecall.eligibleRows(projectionFacts(roleId))) },
   /** 手动/工具写入（自动去重；v2 账本格式） */
   add (roleId, text, opts) {
     const fact = addFact(roleId, text, opts || {})
@@ -751,13 +802,16 @@ export const memory = {
     return fact
   },
   /** 聊天完成钩子：本地提取 + 记待办（pending 供 LLM 整理） */
-  extractTurn (roleId, userText, assistantText, now) {
-    const added = extractTurn(roleId, userText, assistantText, now)
+  extractTurn (roleId, userText, assistantText, now, sourceUserAt) {
+    // Remember, local extraction and pending share the same user occurrence.
+    // Keep the later response time for the assistant and the batch receipt.
+    const at = now || Date.now()
+    const added = extractTurn(roleId, userText, assistantText, at, sourceUserAt)
     if (userText && String(userText).trim()) {
       const doc = writableRole(roleId)
-      const at = now || Date.now(), originalUser = String(userText || ''), u = cleanForLedger(userText), a = cleanForLedger(assistantText)
+      const originalUser = String(userText || ''), u = cleanForLedger(userText), a = cleanForLedger(assistantText)
       let source
-      try { source = { memorySource: envelopeFor(roleId, [originalUser && turnSource(roleId, originalUser, 'user', at), a && turnSource(roleId, a, 'assistant', at)].filter(Boolean),
+      try { source = { memorySource: envelopeFor(roleId, [originalUser && turnSource(roleId, originalUser, 'user', sourceUserAt ?? at), a && turnSource(roleId, a, 'assistant', at)].filter(Boolean),
         'turn:' + at + ':' + sha({ u: originalUser, a })) } } catch { source = { sourceFailure: 'utterance-source-overflow' } }
       const turn = { u: u.slice(0, 500), a: a.slice(0, 500), at, ...source }
       // Retrying the same completion does not produce a new independent turn.
@@ -788,7 +842,9 @@ export const memory = {
     const doc = loadRole(roleId)
     if (doc.readError) return []
     const facts = projectionFacts(roleId, doc.facts)
-    return doc.recent.slice(-n).map(r => {
+    const withdrawn = episodeRecall.withdrawals(facts)
+    const scope = sourceScope(roleId)
+    return doc.recent.filter(r => episodeRecall.belongs(r, scope) && !withdrawn(r.memorySource)).slice(-n).map(r => {
       const hasSource = r.memorySource !== undefined || r.sourceVersion !== undefined
       const valid = r.sourceVersion === 1 && memorySource.validate(r.memorySource, sourceScope(roleId)).ok
       const prefix = hasSource ? (valid ? '（模型生成回想，原话来源已绑定，但内容未逐项证实）' : '（回想来源绑定无效，不能作为事实）') : '（历史模型回想，来源未绑定，不能作为新事实）'
@@ -799,12 +855,9 @@ export const memory = {
   search (roleId, query, k = 5) {
     const doc = loadRole(roleId)
     if (doc.readError) return []
-    const hits = searchFacts(projectionFacts(roleId, doc.facts), query, k)
-    // 0.22.0 被想起来的记忆会强化（想起来了 = 没那么快忘）
-    for (const f of hits) reinforceFact(roleId, f.id, REINFORCE_HIT)
-    return hits
+    return searchFacts(projectionFacts(roleId, doc.facts), query, k)
   },
-  /** 注入用：检索 + 按强度分级渲染（全文/大概记得/只剩个印象），命中顺带强化 */
+  /** 注入用：只读检索，按既有强度分级渲染。 */
   recallForPrompt (roleId, query, k = 5) {
     const hits = this.search(roleId, query, k)
     const now = Date.now()

@@ -110,12 +110,16 @@ for (const entry of ['core', 'companion']) test(entry + ': empty and tokenless q
   const summary = cm.summaryText(w.role, '')
   record(entry + '-fallback', 'engineering', w, { emptyIds, tokenlessIds, pure, summary, summarySha256: sha(summary) }, emptyIds.length === 3 && JSON.stringify(emptyIds) === JSON.stringify(tokenlessIds) && pure)
 })
-test('companion: allowed repeated hits change accessibility only, not source or factual verification', async t => {
+test('companion: H1.3 repeated prompt hits leave accessibility, source and factual verification untouched', async t => {
   const w = await world(t, { companion: [row('allowed', { importance: 3, strength: 0.3, hits: 2, lastAt: T0 - DAY })] })
   const before = cm.get(w.role).events[0]; w.advance(4000)
-  for (let i = 0; i < 8; i++) cm.summaryText(w.role, '无糖茶')
-  const after = cm.get(w.role).events[0], omit = e => Object.fromEntries(Object.entries(e).filter(([key]) => !['strength', 'lastAt', 'hits'].includes(key)))
-  record('companion-allowed-feedback', 'engineering', w, { before, after }, after.hits === before.hits + 8 && after.strength > before.strength && after.lastAt > before.lastAt && JSON.stringify(omit(before)) === JSON.stringify(omit(after)) && after.contentFactVerified === false)
+  for (let i = 0; i < 8; i++) assert.ok(cm.summaryText(w.role, '无糖茶').includes(note))
+  const after = cm.get(w.role).events[0]
+  record('companion-allowed-feedback', 'engineering', w, { before, after }, JSON.stringify(before) === JSON.stringify(after) && after.contentFactVerified === false)
+  assert.ok(cm.addEventResult(w.role, { text: note, source: 'user:chat' }).duplicate)
+  const repeated = cm.get(w.role).events[0]
+  assert.ok(repeated.hits === before.hits + 1 && repeated.strength > before.strength && repeated.lastAt > before.lastAt)
+  assert.equal(repeated.contentFactVerified, false)
 })
 test('Session: actual in-memory provider payload excludes unrelated ordinary memory and keeps the current rule', async t => {
   const w = await world(t)

@@ -12,6 +12,7 @@ const crypto = require('node:crypto')
 const character = require('./character')
 const revision = require('../../shared/memoryRevision.cjs')
 const sourceContract = require('../../shared/memorySource.cjs')
+const episodeRecall = require('../../shared/episodeRecall.cjs')
 const ledgerRead = require('../../shared/memoryLedgerRead.cjs')
 const profileSource = require('../profile/impressionSource')
 
@@ -325,9 +326,10 @@ function profileAbort(charId, operationId, isCurrent) {
     op.state = 'aborted'; op.abortedAt = Date.now()
   })
 }
-function profileEvents(mem, charId) {
+function profileEvents(mem, charId, scope) {
   const operations = profileOperations(mem, charId)
   return mem.events.filter(e => {
+    if (!episodeRecall.belongs(e, scope)) return false
     if (!e.profileSource) return true
     const s = e.profileSource
     if (!profileSource.validSource(s, { roleId: charId, workspace: s.workspace })) return false
@@ -465,17 +467,20 @@ function readCoreLedger (charId) {
     if (typeof base !== 'string' || !base) throw new Error('invalid data path')
   } catch { return { ok: false, ledger: 'core', reason: 'adapter-path-unavailable' } }
   const id = String(charId || '').replace(/[^\w.-]/g, '_')
-  return ledgerRead.readLedger(path.join(base, 'assistant', 'memory', id + '.json'), 'core')
+  const receipt = ledgerRead.readLedger(path.join(base, 'assistant', 'memory', id + '.json'), 'core')
+  return { ...receipt, workspace: path.join(base, 'assistant', 'workspaces', id) }
 }
 
-function coreLedger (charId) {
-    const doc = ledgerRead.requireReadable(readCoreLedger(charId))
-    const facts = doc.facts
+function coreLedger (charId, receipt = readCoreLedger(charId), peerEvents = []) {
+    const doc = ledgerRead.requireReadable(receipt)
+    const scope = { roleId: charId, workspace: receipt.workspace }
+    const facts = doc.facts.filter(f => episodeRecall.belongs(f, scope))
     // 0.45.42：对话概要（recent，每 4 轮压缩一段的「你们聊过什么」）并进召回池。
     // 只并 facts 时她只知道孤立事实、不知道对话流——主动搭话「像独立会话」的另一半根因。
     // 概要单条截 220 字（召回块总共只注入 6 条，别让一段概要吃满预算）
     const recents = doc.recent
-    const asEvents = recents.slice(-12).map((r, i) => ({
+    const withdrawn = episodeRecall.withdrawals([...facts, ...peerEvents])
+    const asEvents = recents.filter(r => episodeRecall.belongs(r, scope) && !withdrawn(r.memorySource)).slice(-12).map((r, i) => ({
       id: uuidv7(Number(r.at) || Date.now(), i),   // 0.53.2 按 at 发 uuidv7：跨账本合并免排序
       seq: 900000 + i,
       cat: 'source-memory',
@@ -489,10 +494,22 @@ function coreLedger (charId) {
     return facts.map(e=>sourceView(e,charId)).concat(asEvents.map(e=>({...e,text:revision.project(e.text,facts)})).filter(e=>e.text))
 }
 
-function projectionEvents (charId) {
+function projectionEvents (charId, forRecall = false) {
   const mem = get(charId)
   if (mem.readError) ledgerRead.requireReadable({ ok: false, ledger: 'companion', reason: mem.readError })
-  return [...coreLedger(charId), ...profileEvents(mem, charId)]
+  const receipt = readCoreLedger(charId)
+  if (forRecall) backfillIds(mem)
+  const events = profileEvents(mem, charId, { roleId: charId, workspace: receipt.workspace })
+  const core = coreLedger(charId, receipt, events)
+  if (!forRecall) return [...core, ...events]
+  const merged = events.map(e => sourceView(e, charId))
+  const seen = new Set(events.map(e => e.id))
+  for (const f of core) {
+    if (!f.text || seen.has(f.id)) continue
+    seen.add(f.id)
+    merged.push({ ...f, _core: true })
+  }
+  return revision.effective(episodeRecall.eligibleRows(merged)).filter(e => !revision.blocked(merged, e.text, e.scope))
 }
 
 function sourceView(e,roleId){
@@ -500,7 +517,7 @@ function sourceView(e,roleId){
   if(e.cat==='source-memory'){
     const p=e.sourceProjection
     if(p?.memorySource){
-      const checked=sourceContract.projectProposal({kind:p.proposedKind,payload:p.modelInterpretation,memorySourceRequired:e.memorySourceRequired,memorySource:p.memorySource,sourceRefs:p.sourceRefs},{roleId})
+      const checked=sourceContract.projectProposal({...p,memorySourceRequired:e.memorySourceRequired},{roleId})
       if(checked.ok&&checked.key===e.sourceKey)return{...e,text:checked.projection.text,sourceProjection:checked.projection}
       return{...e,text:'来源校验未通过的旧回想（未核实）：'+String(e.text||''),sourceProjection:{world:'unknown'}}
     }
@@ -518,8 +535,7 @@ function sourceView(e,roleId){
 /** 召回：与输入相关的长期事件（关键词 + 类别 + 重要度 + 新近度） */
 function recall (charId, query, limit = 6) {
   if (require('./inferBus').singleton.isGamePeriod()) return []
-  projectionEvents(charId)
-  const mem = get(charId)
+  const events = projectionEvents(charId, true)
   const q = String(query || '')
   const terms = []
   // 中文二元组 + 英文词
@@ -537,17 +553,8 @@ function recall (charId, query, limit = 6) {
     }
   }
   const now = Date.now()
-  // 核心账本并池：按归一化文本去重（本侧事件优先），带上 date 字段供呈现
-  const seen = new Set(mem.events.map((e) => e.id))
-  const merged = profileEvents(mem, charId).map(e=>sourceView(e,charId))
-  for (const f of coreLedger(charId)) {
-    if (!f || !f.text) continue
-    const key = f.id
-    if (seen.has(key)) continue
-    seen.add(key)
-    merged.push({ ...f, _core: true })
-  }
-  const scored = revision.effective(merged).filter(e=>!revision.blocked(merged,e.text,e.scope)).map((e) => {
+  const cues = episodeRecall.cues(q)
+  const scored = events.map((e) => {
     let s = (e.revision?1000:0) + e.importance * 0.6
     let matched = false
     const text = terms.length ? e.text.toLowerCase() : ''
@@ -559,9 +566,10 @@ function recall (charId, query, limit = 6) {
     const eligible = !terms.length || matched || !!e.revision || e.cat === 'promise' || e.cat === 'relation'
     s += Math.max(0, 1.5 - (now - e.at) / (1000 * 60 * 60 * 24 * 14)) // 两周内新近加成
     s += effectiveStrength(e, now) // 0.22.0 强度微量加成：常想起/重要的排前面
-    return { e, s, eligible }
+    return { e, s, eligible, matches: episodeRecall.matchCount(cues, e.claimText || e.text) }
   })
-  return scored.filter((x) => x.eligible && x.s > 1).sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.e)
+  return scored.filter((x) => x.eligible && x.s > 1).sort((a, b) =>
+    Number(!!b.e.revision) - Number(!!a.e.revision) || b.matches - a.matches || b.s - a.s).slice(0, limit).map((x) => x.e)
 }
 
 /** 记忆工具（暴露给模型的 function calling） */
@@ -633,8 +641,8 @@ function execTool (charId, name, args = {}) {
     const evs = recall(charId, args.query || '', 8)
     if (!evs.length) return '没有相关记忆'
     const now = Date.now()
-    // 0.22.0 被想起来的会强化；呈现按强度分级
-    for (const e of evs) reinforce(charId, e.seq, 0.05)
+    // Reading a merged ledger is not new evidence. Peer sequence numbers
+    // may also coincide with unrelated local events.
     // 0.46.59 带日期：date 字段 + 旧条目从 at 兜底（历史条目全都没写过 date，标签从未生效）
     return evs.map((e) => `#${e.seq}[${(CATS[e.cat] || CATS.fact).label}][${e.date || localDateOf(e.at)}] ${renderFact(e, now)}`).join('\n')
   }
@@ -673,31 +681,18 @@ function selectSummaryEntries (entries, limit = 8) {
  * 带 query（主聊天）时按相关度选取。细节按需取：recall_memory 工具出口保留衰减呈现。 */
 function summaryText (charId, query) {
   if (require('./inferBus').singleton.isGamePeriod()) return ''
-  projectionEvents(charId)
   const q = String(query || '')
   let evs,durableIds=new Set()
   if (q) {
     evs = recall(charId, q, 8)
   } else {
     // 无查询 → 重要长期记忆 + 最近线索；重要条目仍受同一修订/撤销投影约束。
-    const mem = get(charId)
-    backfillIds(mem)
-    const seen = new Set(mem.events.map((e) => e.id))
-    const merged = profileEvents(mem, charId).map(e=>sourceView(e,charId))
-    for (const f of coreLedger(charId)) {
-      if (!f || !f.text) continue
-      const key = f.id
-      if (seen.has(key)) continue
-      seen.add(key)
-      merged.push({ ...f, _core: true })
-    }
-    const selected=selectSummaryEntries(revision.effective(merged).filter(e=>!revision.blocked(merged,e.text,e.scope)))
+    const selected = selectSummaryEntries(projectionEvents(charId, true))
     evs=selected.entries
     durableIds=selected.durableIds
   }
   if (!evs.length) return ''
-  // 0.22.0 被想起来的会强化（强度账照记；索引行不用强度渲染，保持逐轮稳定）
-  for (const e of evs) if(!e._core)reinforce(charId, e.seq, 0.05)
+  // Prompt previews, retries and background summaries have no write side effects.
   const lines = evs.slice().sort(byId).map((e) => {
     const label = (CATS[e.cat] || CATS.fact).label
     const durable=durableIds.has(keyOf(e))

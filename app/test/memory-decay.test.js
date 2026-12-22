@@ -70,7 +70,7 @@ test('分级呈现：全文 → 大概记得 → 只剩个印象', async () => {
   assert.ok(l.length < 40, '痕迹很短：' + l)
 })
 
-test('强化：同一件事再发生会顶回强度并刷新 lastAt；检索命中也强化', async () => {
+test('强化：同一件事再发生会刷新 lastAt，H1.3 单纯检索保持原强度和时间', async () => {
   await sandbox()
   const { extractTurn, memory } = await mem()
   const roleId = 'decay-r1'
@@ -93,15 +93,15 @@ test('强化：同一件事再发生会顶回强度并刷新 lastAt；检索命�
   assert.equal(M.effectiveStrength(after), 1, 'sticky 记忆永远清楚（约定不衰减）')
   assert.ok(after.lastAt > Date.now() - 60000, 'lastAt 刷新')
   assert.equal(after.hits, 1, 'hits 记数')
-  // 检索命中也强化
+  // 不让模型重新读到同一记录时延长它的寿命。
   const file2 = JSON.parse(fs.readFileSync(path.join(cfgMod.dataPath('memory'), roleId + '.json'), 'utf8'))
   file2.facts[0].strength = 0.3
   file2.facts[0].lastAt = Date.now() - 40 * DAY
   fs.writeFileSync(path.join(cfgMod.dataPath('memory'), roleId + '.json'), JSON.stringify(file2))
-  memory.search(roleId, '钓鱼', 5)
+  assert.ok(memory.search(roleId, '钓鱼', 5).some(f => f.id === after.id))
   const after2 = memory.list(roleId).find((f) => f.cat === 'promise')
-  assert.ok(after2.lastAt > Date.now() - 60000, '检索命中也刷新时间')
-  assert.equal(after2.hits, 2)
+  assert.deepEqual(after2, file2.facts.find(f => f.id === after.id))
+  assert.equal(after2.hits, 1)
 })
 
 test('recallForPrompt：返回带 shown/level 的渲染行，sticky 恒全文', async () => {

@@ -52,7 +52,7 @@ test('main chat gates async output and memory writes by the captured turn identi
   assert.match(source, /if \(turnIsCurrent\(\)\) bcastAll\('assistant:delta'/)
   assert.match(source, /const toolEvent = require\('\.\/turnScope'\)\.createTurnSink\(/)
   assert.match(source, /onTool: toolEvent/)
-  assert.match(source, /memoryExtract\(turnScope\.roleId, t, r\.content\)/)
+  assert.match(source, /memoryExtract\(turnScope\.roleId, t, r\.content, r\.sourceUserAt\)/)
   assert.match(source, /const ws = turnScope\.workspace/)
   assert.match(source, /if \(!turnIsCurrent\(\)\) \{\s*chatResult = 'cancelled'/)
 })

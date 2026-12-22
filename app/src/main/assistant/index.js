@@ -1299,7 +1299,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     // 长期记忆：每轮完整回复后本地提取 + 攒轮次（每 4 轮 LLM 整理，对齐参考 memory_framework）
     // 0.49.0 静默轮（<listen>）没有回复可记，记账三件全跳
     if (!silentReply) {
-      memoryExtract(turnScope.roleId, t, r.content)
+      memoryExtract(turnScope.roleId, t, r.content, r.sourceUserAt)
       // 第 1 期 风格 few-shot：真实对话对入池（环形 200 条，注入时取最近几条）
       try { require('../companion').noteExchange(t, r.content) } catch { }
       // 0.46.75 回复记账（对齐 companion 链 inner.noteReply）：11-08 实锤他连发两条消息，
@@ -1882,13 +1882,13 @@ function memoryObserveUser(roleId,text,source='user:qq') {
   require('../companion/memory').observeUser(id,text,{source})
   return result
 }
-function memoryExtract (roleId, userText, assistantText) {
+function memoryExtract (roleId, userText, assistantText, sourceUserAt) {
   try {
     const bus = require('../companion/inferBus').singleton
     if (bus.isGamePeriod()) return []
     if (!ready || !memory) return []
     const id = roleId || cfgMod.getConfig().currentRole
-    const added = memory.extractTurn(id, userText, assistantText)
+    const added = memory.extractTurn(id, userText, assistantText, Date.now(), sourceUserAt)
     const prov = getProvider()
     if (prov && typeof prov.chat === 'function') {
       memory.maybeConsolidate(id, {
@@ -1929,7 +1929,7 @@ function memoryRecallText (roleId, query, k = 5) {
     if (!ready || !memory) return ''
     const id = roleId || cfgMod.getConfig().currentRole
     const recent = memory.recent(id, 2)
-    // 0.22.0 分级渲染（全文/大概记得/只剩个印象），被想起的顺带强化
+    // 复用只读的分级回忆，转发上下文不产生新经历。
     const hits = memory.recallForPrompt(id, query || '', k)
     const lines = []
     for (const r of recent) lines.push('- ' + r.text)

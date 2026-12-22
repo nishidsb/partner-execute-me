@@ -21,7 +21,8 @@ function fixture(t){
  }
  const empty=()=>'',noop=()=>{},config={apiBaseUrl:'http://127.0.0.1:1/v1',apiModel:'isolated-fixture',visionOn:false,desktopAwarenessOn:true,replyLang:'auto',ttsMode:'off',subLang:'off'}
  const context={memory,cfg:()=>config,character:{get:()=>role,history:()=>state.history,saveHistory:(_id,h)=>state.saved.push(JSON.parse(JSON.stringify(h)))},
-  require:id=>id==='../assistant'?{memoryObserveUser:noop,ledgerNote:noop}:id==='../../shared/speech'?require('../src/shared/speech'):id==='../petBridge'?{extractInlineAct:text=>({actions:[],text,clean:text})}:(()=>{throw Error('unused dependency '+id)})(),
+  autonomyInst:null,stageInst:null,getSpeechOrchestrator:()=>({ttsRouteConfig:()=>({options:{}})}),
+  require:id=>id==='./inferBus'?require('../src/main/companion/inferBus'):id==='../assistant'?{memoryObserveUser:noop,ledgerNote:noop}:id==='../../shared/speech'?require('../src/shared/speech'):id==='../petBridge'?{extractInlineAct:text=>({actions:[],text,clean:text})}:(()=>{throw Error('unused dependency '+id)})(),
   inner:{noteUser:noop,judgeUser:async()=>{},noteReply:noop},getPresence:()=> 'here',nudgeOnUser:noop,
   ctxBudget:{trimHistory:h=>h,assemble:parts=>parts.map(p=>p.text||'').join('\n')},stampChat:m=>m.content,SYSTEM_BUDGET:30000,
   userProfileText:empty,dayflow:{nowBlockOf:empty,flowBlockOf:empty},senses:{blockOf:empty},selfImage:{blockOf:empty,petActivity:()=>({})},canSeeScreen:()=>false,
