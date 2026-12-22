@@ -54,6 +54,7 @@ const winKey = new Map() // webContents.id -> key
 // 只有光标落进热区才切可交互。
 const hotRectsByWin = new Map()
 const overlayInteractive = new Map() // key -> bool（避免重复 SetWindowLong）
+const overlayFocusHold = new Map() // key -> timeout；输入条刚打开时的有界首次点击租约
 let cuaParked = false // CUA 动作执行期间 poll 不得把窗口翻回可交互
 let rebuildTimer = null
 
@@ -397,7 +398,12 @@ function hideOverlayWindow (key, w) {
       didHide = true
     }
     try { w.setFocusable(false) } catch {}
-    if (key) overlayInteractive.set(key, false)
+    if (key) {
+      const focusTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(key) : null
+      if (focusTimer) clearTimeout(focusTimer)
+      if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.delete(key)
+      overlayInteractive.set(key, false)
+    }
   } catch (e) { log('[overlay] 隐藏窗口失败 key=' + key + ':', e && e.message) }
   return didHide
 }
@@ -406,6 +412,13 @@ function syncOverlayHitNow (key, w) {
   if (!key || !w || w.isDestroyed() || cuaParked || isPetDragging()) return false
   if (typeof w.isVisible === 'function' && !w.isVisible()) return false
   if (typeof fsHidden !== 'undefined' && fsHidden.has(key)) return false
+  // A focused chat panel must remain reachable even while the cursor is outside
+  // its bounds; otherwise the next pointer move/click is delivered to the desk.
+  if (typeof overlayFocusHold !== 'undefined' && overlayFocusHold.has(key)) {
+    try { w.setIgnoreMouseEvents(false) } catch {}
+    overlayInteractive.set(key, true)
+    return true
+  }
   if (typeof screen === 'undefined' || !screen || typeof screen.getCursorScreenPoint !== 'function') return false
   const rects = hotRectsByWin.get(key)
   if (!rects || !rects.length) return false
@@ -576,13 +589,29 @@ function createOverlay (key, display, opts = {}) {
   win.on('show', () => setTimeout(raiseOverlays, 30))
 
   win.on('closed', () => {
+    const focusTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(key) : null
+    if (focusTimer) clearTimeout(focusTimer)
     overlayWins.delete(key)
     hotRectsByWin.delete(key)
     overlayInteractive.delete(key)
+    if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.delete(key)
   })
 
   // 用户按 Win+D 显示桌面时，把覆盖层重新叫到桌面之上
   win.on('blur', () => {
+        const focusTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(key) : null
+    if (focusTimer) {
+      clearTimeout(focusTimer)
+      overlayFocusHold.delete(key)
+      try { win.setFocusable(false) } catch {}
+      const rects = hotRectsByWin.get(key)
+      if (rects && rects.length) {
+        try { syncOverlayHitNow(key, win) } catch {}
+      } else {
+        try { win.setIgnoreMouseEvents(true) } catch {}
+        overlayInteractive.set(key, false)
+      }
+    }
     if (!win.isDestroyed() && win.isVisible()) {
       setTimeout(() => {
         if (!win.isDestroyed() && !win.isFocused()) win.setSkipTaskbar(true)
@@ -643,6 +672,9 @@ function buildOverlays () {
       overlayWins.delete(key)
       hotRectsByWin.delete(key)
       overlayInteractive.delete(key)
+      const focusTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(key) : null
+      if (focusTimer) clearTimeout(focusTimer)
+      if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.delete(key)
     }
   }
 
@@ -1230,7 +1262,7 @@ app.whenReady().then(async () => {
   // 聊天输入需要键盘：overlay 窗口 focusable:false（不抢焦点设计），输入时动态切换。
   // v0.4.7 闪红修复：focus() 只在真正未持焦点时调用——后台进程反复 SetForegroundWindow
   // 被 Windows 拒绝会让任务栏按钮闪橙红（「一直弹红」根因）；且调用方已改为用户手势
-  ipcMain.handle('pet:chat-focus', (_e, on) => {
+  ipcMain.handle('pet:chat-focus', (_e, on, firstPointerLease) => {
     const key = winKey.get(_e.sender.id)
     const w = BrowserWindow.fromWebContents(_e.sender)
     if (!w || w !== overlayWins.get(key) || w.isDestroyed() || w.webContents !== _e.sender) return false
@@ -1239,7 +1271,48 @@ app.whenReady().then(async () => {
       // Windows 切换 NOACTIVATE 会改写扩展样式。只恢复发起屏的当前鼠标策略，并同步缓存。
       w.setFocusable(!!on)
       let interactive = !!overlayInteractive.get(key)
-      if (!cuaParked && !isPetDragging() && typeof screen !== 'undefined' && screen &&
+      if (on) {
+        // open-input is an explicit user gesture. Use a short handshake lease
+        // so the first move into the newly displayed panel is not lost before
+        // fresh hot rects arrive. It ends at the first hot rect, blur, explicit
+        // close, hide, or timeout; it cannot trap the whole screen.
+        const oldTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(key) : null
+        if (oldTimer) clearTimeout(oldTimer)
+        if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.delete(key)
+        if (firstPointerLease === true) {
+          let focusTimer = null
+          focusTimer = setTimeout(() => {
+            if (typeof overlayFocusHold === 'undefined' || overlayFocusHold.get(key) !== focusTimer) return
+            overlayFocusHold.delete(key)
+            if (w.isDestroyed() || !w.isVisible()) return
+            const rects = hotRectsByWin.get(key)
+            if (rects && rects.length) syncOverlayHitNow(key, w)
+            else {
+              try { w.setIgnoreMouseEvents(true) } catch {}
+              overlayInteractive.set(key, false)
+            }
+          }, 4000)
+          if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.set(key, focusTimer)
+          interactive = true
+        } else if (firstPointerLease === false && !cuaParked && !isPetDragging() && typeof screen !== 'undefined' && screen &&
+            typeof screen.getCursorScreenPoint === 'function' && typeof w.getBounds === 'function') {
+          const rects = hotRectsByWin.get(key)
+          if (rects && rects.length) {
+            const p = screen.getCursorScreenPoint()
+            const b = w.getBounds()
+            interactive = hitHotRects(rects, p.x - b.x, p.y - b.y)
+          } else interactive = false
+        } else if (firstPointerLease === false) interactive = false
+        else interactive = true // legacy callers that do not pass the lease flag
+      } else {
+      const focusTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(key) : null
+        if (focusTimer) clearTimeout(focusTimer)
+        if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.delete(key)
+        // Do not leave the whole overlay opaque if hot rects are temporarily
+        // absent while the renderer closes or repositions the chat panel.
+        interactive = false
+      }
+      if (!on && !cuaParked && !isPetDragging() && typeof screen !== 'undefined' && screen &&
           typeof screen.getCursorScreenPoint === 'function' && typeof w.getBounds === 'function' &&
           typeof hotRectsByWin !== 'undefined') {
         const rects = hotRectsByWin.get(key)
@@ -1281,11 +1354,27 @@ app.whenReady().then(async () => {
         for (const [k, w] of overlayWins) {
           if (w.isDestroyed()) continue
           if ((typeof w.isVisible === 'function' && !w.isVisible()) || (typeof fsHidden !== 'undefined' && fsHidden.has(k))) {
+            if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.delete(k)
             if (overlayInteractive.get(k) === true) overlayInteractive.set(k, false)
             hotZoneByWin.delete(w)
             continue
           }
           const rects = hotRectsByWin.get(k)
+          const focusTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(k) : null
+          if (focusTimer) {
+            const b = w.getBounds()
+            const enteredHotRect = !!(rects && rects.some(r => hitHotRects([r], p.x - b.x, p.y - b.y)))
+            if (enteredHotRect) {
+              clearTimeout(focusTimer)
+              overlayFocusHold.delete(k)
+            } else {
+              if (overlayInteractive.get(k) !== true) {
+                try { w.setIgnoreMouseEvents(false) } catch {}
+                overlayInteractive.set(k, true)
+              }
+              continue
+            }
+          }
           if (!rects || !rects.length) {
             // v0.22.1 诊断：热区为空时窗口的穿透状态没人管（continue 跳过）。
             // 若此时窗口不穿透，整窗都会挡住下层点击；出现频繁说明渲染层没上报。
@@ -1459,9 +1548,23 @@ ipcMain.on('overlay:hot-rects', (e, rects) => {
   // 首次收到热区 → 从「forward 全屏转发」基线切到「无 forward + poll 驱动」。
   // 0.45.29：只在首次强制回穿透——角色走路时掩码每帧都在变，渲染层 33ms 就重报一次，
   // 每次都把可交互态打回穿透会让 poll 反复翻转（光标明明停在角色上却点不中/闪烁）。
-  if (first) {
+  const focusTimer = typeof overlayFocusHold !== 'undefined' ? overlayFocusHold.get(key) : null
+  if (focusTimer) {
+    const p = screen.getCursorScreenPoint()
+    const b = win.getBounds()
+    const enteredHotRect = (hotRectsByWin.get(key) || []).some(r => hitHotRects([r], p.x - b.x, p.y - b.y))
+    if (enteredHotRect) {
+      clearTimeout(focusTimer)
+      if (typeof overlayFocusHold !== 'undefined') overlayFocusHold.delete(key)
+      syncOverlayHitNow(key, win)
+    } else {
+      try { win.setIgnoreMouseEvents(false) } catch {}
+      overlayInteractive.set(key, true)
+    }
+  } else if (first) {
     try { win.setIgnoreMouseEvents(true) } catch {}
     overlayInteractive.set(key, false)
+    if (typeof syncOverlayHitNow === 'function' && hotRectsByWin.get(key)?.length) syncOverlayHitNow(key, win)
   } else if (typeof syncOverlayHitNow === 'function') {
     syncOverlayHitNow(key, win)
   }
@@ -1471,6 +1574,11 @@ ipcMain.on('overlay:ignore-mouse', (e, on) => {
   const key = winKey.get(e.sender.id)
   const win = key && overlayWins.get(key)
   if (!win || win.isDestroyed()) return
+  if (typeof overlayFocusHold !== 'undefined' && overlayFocusHold.has(key)) {
+    try { win.setIgnoreMouseEvents(false) } catch {}
+    overlayInteractive.set(key, true)
+    return
+  }
   // 热区上报已接管的窗口：穿透切换归 80ms poll 管，渲染层的老请求直接忽略。
   if (hotRectsByWin.has(key)) return
   // 兼容热区尚未上报时的旧请求，也不得重新打开全屏鼠标事件转发。

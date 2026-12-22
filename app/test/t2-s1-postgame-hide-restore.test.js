@@ -33,9 +33,10 @@ test('T2-S1: fullscreen hide -> cursor sweep while hidden -> restore -> stage & 
   const showIfHiddenFn = mainSrc.match(/function showOverlaysIfHidden \(\) \{[\s\S]*?\n\}/)?.[0]
   const chatFocusFn = mainSrc.match(/ipcMain\.handle\('pet:chat-focus',[\s\S]*?\n  \}\)/)?.[0]
   const hotRectsFn = mainSrc.match(/ipcMain\.on\('overlay:hot-rects',[\s\S]*?\n\}\)/)?.[0]
+  const ignoreMouseFn = mainSrc.match(/ipcMain\.on\('overlay:ignore-mouse',[\s\S]*?\n\}\)/)?.[0]
   const pollFn = mainSrc.match(/const hotZoneByWin = new WeakMap\(\)[\s\S]*?\n    \}, 80\)/)?.[0]
 
-  assert.ok(baseline && hit && hideFn && syncHitFn && restoreFn && syncFsFn && toggleFn && showIfHiddenFn && chatFocusFn && hotRectsFn && pollFn)
+  assert.ok(baseline && hit && hideFn && syncHitFn && restoreFn && syncFsFn && toggleFn && showIfHiddenFn && chatFocusFn && hotRectsFn && ignoreMouseFn && pollFn)
 
   const key = 'primary'
   let visible = true
@@ -64,9 +65,13 @@ test('T2-S1: fullscreen hide -> cursor sweep while hidden -> restore -> stage & 
 
   let tick = null
   let onHotRects = null
+  let onIgnoreMouse = null
   let onChatFocus = null
+  const fakeTimers = new Map()
+  let nextTimer = 0
   const overlayWins = new Map([[key, win]])
   const overlayInteractive = new Map()
+  const overlayFocusHold = new Map()
   const hotRectsByWin = new Map()
   const fsHidden = new Set()
 
@@ -86,6 +91,7 @@ test('T2-S1: fullscreen hide -> cursor sweep while hidden -> restore -> stage & 
     overlayWins,
     winKey: new Map([[1, key]]),
     overlayInteractive,
+    overlayFocusHold,
     hotRectsByWin,
     fsHidden,
     displayKey: () => key,
@@ -96,10 +102,15 @@ test('T2-S1: fullscreen hide -> cursor sweep while hidden -> restore -> stage & 
     store: { get: () => ({ global: { alwaysOnTop: true } }) },
     BrowserWindow: { fromWebContents: (wc) => (wc === win.webContents ? win : null) },
     ipcMain: {
-      on: (ch, fn) => { if (ch === 'overlay:hot-rects') onHotRects = fn },
+      on: (ch, fn) => {
+        if (ch === 'overlay:hot-rects') onHotRects = fn
+        if (ch === 'overlay:ignore-mouse') onIgnoreMouse = fn
+      },
       handle: (ch, fn) => { if (ch === 'pet:chat-focus') onChatFocus = fn }
     },
     setInterval: (fn, ms) => { if (ms === 80) tick = fn },
+    setTimeout: (fn, ms) => { const id = ++nextTimer; fakeTimers.set(id, { fn, ms }); return id },
+    clearTimeout: (id) => fakeTimers.delete(id),
     applyTopLevel: () => nativeCalls.push(['applyTopLevel']),
     raiseOverlays: (force) => nativeCalls.push(['raiseOverlays', !!force]),
     refreshTrayMenu: () => nativeCalls.push(['refreshTrayMenu']),
@@ -110,7 +121,7 @@ test('T2-S1: fullscreen hide -> cursor sweep while hidden -> restore -> stage & 
     }
   })
 
-  vm.runInContext([baseline, hit, hideFn, syncHitFn, restoreFn, syncFsFn, toggleFn, showIfHiddenFn, chatFocusFn, hotRectsFn, pollFn].join('\n'), ctx)
+  vm.runInContext([baseline, hit, hideFn, syncHitFn, restoreFn, syncFsFn, toggleFn, showIfHiddenFn, chatFocusFn, hotRectsFn, ignoreMouseFn, pollFn].join('\n'), ctx)
 
   const stageRect = { x: 100, y: 100, width: 300, height: 520, pixel: false, zone: 'petStage' }
   const chatRect = { x: 120, y: 628, width: 280, height: 64, pixel: false, zone: 'petChat' }
@@ -151,30 +162,65 @@ test('T2-S1: fullscreen hide -> cursor sweep while hidden -> restore -> stage & 
   assert.equal(overlayInteractive.get(key), false)
   assert.equal(ignoreMouse, true)
 
-  // Hotkey open-input focuses #petChat while cursor is outside -> focusable=true, ignoreMouse stays synced with cache (true)
-  assert.equal(onChatFocus({ sender: win.webContents }, true), true)
+  // Hotkey open-input focuses #petChat while cursor is outside. Keep the
+  // window mouse-receiving so the next click cannot pass through to the desk.
+  assert.equal(onChatFocus({ sender: win.webContents }, true, true), true)
   assert.equal(focusable, true)
   assert.equal(focused, true)
-  assert.equal(overlayInteractive.get(key), false)
-  assert.equal(ignoreMouse, true)
+  assert.equal(overlayInteractive.get(key), true)
+  assert.equal(ignoreMouse, false)
+  assert.ok(overlayFocusHold.get(key))
 
-  // User moves cursor into #petChat input/buttons -> poll flips ignoreMouse to false!
+  // Moving into a reported hot rect ends the bounded lease and enables clicks.
   cursor = { x: 220, y: 650 }
   tick()
   assert.equal(overlayInteractive.get(key), true)
   assert.equal(ignoreMouse, false)
+  assert.equal(overlayFocusHold.has(key), false)
 
-  // Clicking input again calls pet:chat-focus(true) while cursor inside -> stays interactive
-  assert.equal(onChatFocus({ sender: win.webContents }, true), true)
+  // The lease does not keep capturing the full screen after the cursor leaves.
+  cursor = { x: 900, y: 900 }
+  tick()
+  assert.equal(overlayInteractive.get(key), false)
+  assert.equal(ignoreMouse, true)
+
+  // If the pointer never reaches an overlay hotspot, the lease expires cleanly.
+  assert.equal(onChatFocus({ sender: win.webContents }, true, true), true)
+  const lease = overlayFocusHold.get(key)
+  assert.ok(lease)
+  assert.equal(fakeTimers.get(lease).ms, 4000)
+  fakeTimers.get(lease).fn()
+  fakeTimers.delete(lease)
+  assert.equal(overlayFocusHold.has(key), false)
+  assert.equal(overlayInteractive.get(key), false)
+  assert.equal(ignoreMouse, true)
+
+  // A real pointerdown inside the chat uses hot-rect focus without another lease.
+  cursor = { x: 220, y: 650 }
+  assert.equal(onChatFocus({ sender: win.webContents }, true, false), true)
+  assert.equal(overlayInteractive.get(key), true)
+  assert.equal(ignoreMouse, false)
+  assert.equal(overlayFocusHold.has(key), false)
+
+  // First hot-rect report after renderer restore immediately resamples the cursor.
+  hotRectsByWin.delete(key)
+  onHotRects({ sender: win.webContents }, [stageRect, chatRect])
+  assert.equal(overlayInteractive.get(key), true)
+  assert.equal(ignoreMouse, false)
+  onIgnoreMouse({ sender: win.webContents }, true)
   assert.equal(overlayInteractive.get(key), true)
   assert.equal(ignoreMouse, false)
 
   // Closing #petChat calls pet:chat-focus(false) while cursor outside -> stays click-through and synced
   cursor = { x: 900, y: 900 }
+  hotRectsByWin.delete(key)
   assert.equal(onChatFocus({ sender: win.webContents }, false), true)
   assert.equal(focusable, false)
   assert.equal(overlayInteractive.get(key), false)
   assert.equal(ignoreMouse, true)
+  assert.equal(overlayFocusHold.has(key), false)
+  onHotRects({ sender: win.webContents }, [stageRect, chatRect])
+  tick()
 
   // Right-click pet:hide leaves window visible but petVis=false -> toggleOverlays restores pet visibility too
   petVis = false
@@ -466,6 +512,29 @@ test('T2-S1: overlay pet.js send() and companion app.js sendText() immediately u
   await compCtx.sendText()
   assert.equal(compSends, 2)
   assert.equal(compCtx.generating, false)
+})
+
+test('T2-S1: all dream entry points stay held through the post-game background window', () => {
+  const body = sliceBetween(companionIdxSrc, 'async function dreamRun (reason) {', '/** 做梦调度（60s 一看）')
+  assert.match(body, /singleton\.isGamePeriod\(\)/)
+  assert.doesNotMatch(body, /isGameActiveNow/)
+})
+
+test('T2-S1: renderer releases the temporary full-window focus lease outside chat and only open-input requests one', () => {
+  assert.match(overlayPetSrc, /const insidePanel = typeof panel\.contains === 'function'/)
+  assert.match(overlayPetSrc, /if \(!insidePanel\) releaseFocusLease\(\)/)
+  assert.match(overlayPetSrc, /window\.addEventListener\('blur', releaseFocusLease\)/)
+  assert.match(overlayPetSrc, /focusInput\(true, true\)/)
+  assert.match(overlayPetSrc, /petChatFocus\(true, firstPointerLease\)/)
+  assert.match(mainSrc, /\}, 4000\)/)
+})
+
+test('T2-S1: ASR queue rechecks active-game gate after an in-flight transcription resolves', () => {
+  const body = sliceBetween(companionIdxSrc, 'async function transcribeForIpc (base64, mime, pcmB64, via) {', 'function registerIpc ()')
+  const awaited = body.indexOf('await transcribeQueued(base64, mime, pcmB64, via)')
+  const recheck = body.indexOf("singleton.isGameActiveNow()) return { ok: false, message: 'game-yield' }", awaited)
+  const returnResult = body.indexOf('return r', awaited)
+  assert.ok(awaited >= 0 && recheck > awaited && returnResult > recheck)
 })
 
 test('T2-S1: game exit inside 10-min sticky hold keeps background paused but immediately allows foreground chat & voice', async (t) => {

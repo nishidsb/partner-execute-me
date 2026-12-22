@@ -3639,21 +3639,35 @@ function setupChat () {
   // 初始窗口不可激活，首次点击可能没有 DOM 焦点。只补偿仍有效的那次用户操作。
   let focusSeq = 0
   const cancelFocus = () => { focusSeq++ }
-  document.addEventListener('pointerdown', cancelFocus, true)
-  window.addEventListener('blur', cancelFocus)
-  const focusInput = async (select = false) => {
+  const releaseFocusLease = () => {
+    cancelFocus()
+    try { Promise.resolve(window.aura.petChatFocus(false)).catch(() => {}) } catch {}
+  }
+  const onDocumentPointerDown = (e) => {
+    cancelFocus()
+    // The first-pointer lease only protects movement to the newly opened chat.
+    // Any pointer press outside the panel gives that click back to the desktop
+    // from the next event onward instead of keeping the full overlay opaque.
+    const insidePanel = typeof panel.contains === 'function'
+      ? panel.contains(e.target)
+      : (e.target === panel || e.target === input)
+    if (!insidePanel) releaseFocusLease()
+  }
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  window.addEventListener('blur', releaseFocusLease)
+  const focusInput = async (select = false, firstPointerLease = false) => {
     if (panel.hidden || !petHosted || petSuspendHidden) return
     const seq = ++focusSeq
     const owner = postureCharacter
     try {
-      if (await window.aura.petChatFocus(true) === false) return
+      if (await window.aura.petChatFocus(true, firstPointerLease) === false) return
       if (seq !== focusSeq || owner !== postureCharacter || !petHosted || petSuspendHidden ||
           panel.hidden || stage.hidden || !input.isConnected || document.hidden) return
       input.focus()
       if (select) input.select()
     } catch {}
   }
-  input.addEventListener('pointerdown', e => { if (e.button === 0) return focusInput() })
+  input.addEventListener('pointerdown', e => { if (e.button === 0) return focusInput(false, false) })
   hideInputPanel = () => {
     cancelFocus()
     clearTimeout(hideTimer)
@@ -4090,7 +4104,7 @@ function setupChat () {
           holdPanel = true
           syncRoamHold()
           requestAnimationFrame(positionChat)
-          focusInput(true)
+          focusInput(true, true)
           break
         }
         case 'mic-toggle': {

@@ -74,7 +74,7 @@ contextBridge.exposeInMainWorld('aura', {
   petHistory: () => ipcRenderer.invoke('assistant:history'),
   petClearHistory: () => ipcRenderer.invoke('assistant:clear-history'),
   // 聊天面板显示时让 overlay 窗口可聚焦（收键盘），隐藏时切回不可聚焦
-  petChatFocus: (on) => ipcRenderer.invoke('pet:chat-focus', on),
+  petChatFocus: (on, firstPointerLease = false) => ipcRenderer.invoke('pet:chat-focus', on, firstPointerLease),
   petChatStop: () => ipcRenderer.invoke('companion:stop'),
   petTranscribe: (b64, mime, pcmB64, via) => ipcRenderer.invoke('companion:transcribe', b64, mime, pcmB64, via),
   // 0.46.54 听觉：每秒一条声音特征摘要（响度/频段/起伏，几十字节数字，不是音频）

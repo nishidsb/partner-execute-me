@@ -248,7 +248,10 @@ async function main () {
       receipt.uiVersionCheck.loaded === true &&
       String(receipt.uiVersionCheck.renderedBuildInfoText || '').includes(appVersion) &&
       String(receipt.uiVersionCheck.renderedBuildInfoText || '').includes(buildId) &&
-      String(receipt.uiVersionCheck.renderedBuildInfoText || '').includes(sourceCommit)
+      String(receipt.uiVersionCheck.renderedBuildInfoText || '').includes(sourceCommit),
+    realOverlayNativeCyclePassed: receipt.overlayNativeCycleCheck &&
+      receipt.overlayNativeCycleCheck.supported === true &&
+      receipt.overlayNativeCycleCheck.passed === true
   }
 
   const failedAssertions = Object.entries(assertions).filter(([, ok]) => !ok).map(([k]) => k)

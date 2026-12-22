@@ -126,6 +126,65 @@ async function verifySettingsVersionDom (BrowserWindow) {
   }
 }
 
+async function verifyOverlayNativeCycle (BrowserWindow) {
+  if (process.platform !== 'win32') return { supported: false, passed: true, reason: 'windows-only' }
+  const koffi = require('koffi')
+  const user32 = koffi.load('user32.dll')
+  const getWindowLongPtr = user32.func('intptr_t GetWindowLongPtrW(void *hwnd, int index)')
+  const win = new BrowserWindow({
+    x: -32000,
+    y: -32000,
+    width: 280,
+    height: 120,
+    show: false,
+    frame: false,
+    transparent: true,
+    skipTaskbar: true,
+    focusable: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+  })
+  try {
+    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+      '<!doctype html><input id="smoke-input"><button id="smoke-button">ok</button>'
+    ))
+    const hwnd = Number(win.getNativeWindowHandle().readBigUInt64LE())
+    const exStyle = () => Number(getWindowLongPtr(hwnd, -20)) >>> 0
+    const transparent = () => (exStyle() & 0x20) !== 0 // WS_EX_TRANSPARENT
+    const noActivate = () => (exStyle() & 0x08000000) !== 0 // WS_EX_NOACTIVATE
+
+    win.setIgnoreMouseEvents(true)
+    const hiddenPassThrough = transparent()
+    win.showInactive()
+    const shownWithoutActivation = win.isVisible() && !win.isFocused()
+    win.setFocusable(true)
+    win.setIgnoreMouseEvents(false)
+    const inputFocus = await win.webContents.executeJavaScript(`
+      (() => { const el = document.getElementById('smoke-input'); el.focus(); return document.activeElement === el })()
+    `)
+    const interactiveStyle = !transparent() && !noActivate()
+
+    win.hide()
+    win.setFocusable(false)
+    win.setIgnoreMouseEvents(true)
+    const hiddenRestoredStyle = transparent() && noActivate()
+    win.showInactive()
+    const restoredVisible = win.isVisible()
+    return {
+      supported: true,
+      passed: hiddenPassThrough && shownWithoutActivation && inputFocus && interactiveStyle && hiddenRestoredStyle && restoredVisible,
+      hiddenPassThrough,
+      shownWithoutActivation,
+      inputFocus,
+      interactiveStyle,
+      hiddenRestoredStyle,
+      restoredVisible,
+      nativeChecks: { wsExTransparent: '0x20', wsExNoActivate: '0x08000000' }
+    }
+  } finally {
+    if (!win.isDestroyed()) win.destroy()
+  }
+}
+
 async function runSmokeBootCheck ({
   app,
   BrowserWindow,
@@ -145,6 +204,13 @@ async function runSmokeBootCheck ({
     domCheck = await verifySettingsVersionDom(BrowserWindow)
   } catch (e) {
     domCheck = { loaded: false, renderedBuildInfoText: '', error: String(e && e.message) }
+  }
+
+  let overlayNativeCheck = { supported: false, passed: false, error: 'not-run' }
+  try {
+    overlayNativeCheck = await verifyOverlayNativeCycle(BrowserWindow)
+  } catch (e) {
+    overlayNativeCheck = { supported: process.platform === 'win32', passed: false, error: String(e && e.message) }
   }
 
   const bInfo = buildInfo.read()
@@ -228,7 +294,8 @@ async function runSmokeBootCheck ({
       allowedLoopbackRequests: smoke.networkStats.allowedLoopbackRequests,
       blockedUrls: smoke.networkStats.blockedUrls
     },
-    uiVersionCheck: domCheck
+    uiVersionCheck: domCheck,
+    overlayNativeCycleCheck: overlayNativeCheck
   }
 
   fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + '\n', 'utf8')
@@ -238,5 +305,6 @@ async function runSmokeBootCheck ({
 
 module.exports = {
   installNetworkGuard,
+  verifyOverlayNativeCycle,
   runSmokeBootCheck
 }

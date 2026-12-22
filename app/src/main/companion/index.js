@@ -4917,7 +4917,10 @@ function habitAging (workspace) {
 
 /** 做梦一次。reason: manual | idle | boot | sleep */
 async function dreamRun (reason) {
-  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,error:'game-yield'}
+  // Dreaming can consume an already-ready result and commit state without a
+  // new inference request, so every entry (including manual IPC) observes the
+  // background post-game hold, not only the active-process game check.
+  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
   const capturedScope = Object.freeze({ workspace: curWsDir, roleId: curRoleId() })
   const ws=capturedScope.workspace
   if(!ws||!capturedScope.roleId||dreaming)return{ok:false,error:'busy'}
@@ -6129,11 +6132,15 @@ async function transcribeBase (base64, mime) {
       // 常驻服务优先（0.18.0）：模型只加载一次，每句 1~3 秒；
       // 一次性脚本每句都要冷启动 4~6 秒，常开麦克风下像卡死。
       const quick = await asrSvc.transcribe(home, f, { model, language })
-      if (quick.ok) return { ok: true, text: quick.text, via: 'local-whisper-service', lang: quick.language, audioSec: quick.durationSec }
+      if (quick.ok) {
+        if (require('./inferBus').singleton.isGameActiveNow()) return { ok: false, message: 'game-yield' }
+        return { ok: true, text: quick.text, via: 'local-whisper-service', lang: quick.language, audioSec: quick.durationSec }
+      }
       log('[asr] 常驻服务不可用（' + quick.error + '），回退一次性转写')
       if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
       const r = await tr.transcribeAudioFile(home, f, { model, language })
       if (!r.ok) return { ok: false, message: r.error }
+      if (require('./inferBus').singleton.isGameActiveNow()) return { ok: false, message: 'game-yield' }
       return { ok: true, text: r.text, via: 'local-whisper', audioSec: r.durationSec }
     } catch (err) {
       return { ok: false, message: String(err && err.message) }
@@ -6564,6 +6571,9 @@ async function transcribeForIpc (base64, mime, pcmB64, via) {
   }
   const queued = asrQueue.length + (asrBusy ? 1 : 0)
   const r = await transcribeQueued(base64, mime, pcmB64, via)
+  // A local ASR task may wait in the queue while a game starts. Recheck before
+  // exposing any completed transcript to the foreground chat pipeline.
+  if (require('./inferBus').singleton.isGameActiveNow()) return { ok: false, message: 'game-yield' }
   const ms = Date.now() - t0
   try {
     if (r && r.ok) {
