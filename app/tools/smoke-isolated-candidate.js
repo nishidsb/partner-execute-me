@@ -88,13 +88,14 @@ function seedSyntheticSmokeConfig (userDataDir, stubUrl) {
   fs.writeFileSync(path.join(assistantDir, 'config.json'), JSON.stringify(assistantConfig, null, 2), 'utf8')
 }
 
-function buildIsolatedChildEnv (smokeRootAbs, stubUrl) {
+function buildIsolatedChildEnv (smokeRootAbs, stubUrl, portableTempAbs) {
   const envRoot = path.join(smokeRootAbs, 'child-env')
   const dirs = {
     // Portable candidates unpack under TEMP; keep that path short enough for
     // native packages on Windows systems where long paths are not enabled.
-    // It remains inside this run's isolated smoke root.
-    temp: path.join(smokeRootAbs, 't'),
+    // This is only the portable executable's code extraction area. The app's
+    // own temp/data paths are separately pinned inside smokeRoot by datadir.
+    temp: portableTempAbs,
     appdata: path.join(envRoot, 'appdata'),
     localappdata: path.join(envRoot, 'localappdata'),
     profile: path.join(envRoot, 'profile')
@@ -158,9 +159,10 @@ async function main () {
   const runDir = path.join(WORK_BASE, 'smoke', `${buildId}-${runStamp}`)
   const smokeRootAbs = path.join(runDir, 'smoke-root')
   fs.mkdirSync(smokeRootAbs, { recursive: true })
+  const portableTempAbs = fs.mkdtempSync(path.join(WORK_BASE, 'portable-temp-'))
 
   const stub = await startLoopbackStub()
-  const childEnv = buildIsolatedChildEnv(smokeRootAbs, stub.url)
+  const childEnv = buildIsolatedChildEnv(smokeRootAbs, stub.url, portableTempAbs)
   seedSyntheticSmokeConfig(path.join(smokeRootAbs, 'userData'), stub.url)
 
   const receiptAbs = path.join(smokeRootAbs, 'smoke-receipt.json')
