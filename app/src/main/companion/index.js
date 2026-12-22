@@ -346,7 +346,10 @@ function preoccBlock (now, userText) {
       try {
         const pj = getProjects()
         const ap = (pj && pj.active) ? pj.active() : null
-        related = subjectMod.relates(userText, subjectMod.snapshot({ project: ap, now: t }))
+        /* H1.6-read：既有通用/标题门之外，只有锚点本身就是有效材料阅读结果时，
+           才用窄阅读问法补充判断；第一人称说自己在读别的仍是无关话题。 */
+        related = subjectMod.relates(userText, subjectMod.snapshot({ project: ap, now: t })) ||
+          !!(anchor && anchor.kind === 'files' && activity.materialAskRelates(anchor, userText, t))
       } catch { }
     }
     if (related) {

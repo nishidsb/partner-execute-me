@@ -939,6 +939,59 @@ const PAUSE_WHY_LABEL = {
   paused: '先停了一下'
 }
 
+/* H1.6-read：材料阅读的真实结果（读到的摘录字数 / 没读成的来源原因）→ 生活投影里的白话。
+   只认既有 owner 落账的 read / blocked 结果；不引用来源正文，也不把 reading 说成亲历。 */
+const MATERIAL_WHY_LABEL = {
+  'source-unavailable': '来源现在读不到了',
+  'source-revision-changed': '来源在这期间又变了，不是刚才预览的那一版'
+}
+const MATERIAL_ASK_RE = /(?:你|你自己).{0,8}(?:读|翻|(?:材料|摘录))|(?:读|翻)(?:得|的)?(?:怎么样|如何|怎样)|(?:读完|读到|读了|读过|在读|翻完|翻到|翻了|翻过)(?:了)?(?:什么|哪|吗|没有|没|多少|多久|多长时间|几个字|多少字)|(?:材料|摘录).{0,8}(?:读得|读的|读完|读到|还读|怎么样|如何)/
+
+function materialOutcomeLine (proj, t) {
+  if (!proj || proj.kind !== 'files' || proj.status === 'abandoned') return ''
+  const goal = proj.goal
+  if (!goal || goal.type !== 'material-reading' || goal.version !== 1) return ''
+  const outcome = goal.outcome || {}
+  const source = goal.source || {}
+  const name = path.basename(String(source.relative || '').replace(/\\/g, '/')).slice(0, 60)
+  if (outcome.status === 'read') {
+    const chars = outcome.readChars
+    if (!Number.isSafeInteger(chars) || chars < 1 || chars > 600) return ''
+    if (!/^[a-f0-9]{64}$/.test(String(outcome.sourceSha256 || '')) || outcome.sourceSha256 !== source.sha256) return ''
+    return '这次真读到了' + (name ? '《' + name + '》' : '这份材料') + '开头摘录 ' + chars +
+      ' 个字；读到的只是原文摘录，不代表全文读完，也不当作自己的亲身经历；这次修订已经读过，不会再反复重挑'
+  }
+  if (outcome.status === 'blocked') {
+    if (proj.status !== 'running' && proj.status !== 'paused') return ''
+    const attempts = outcome.attempts
+    if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 2) return ''
+    const why = MATERIAL_WHY_LABEL[String(outcome.reason || '')]
+    if (!why) return ''
+    const retryAt = Number(outcome.retryAt)
+    if (!Number.isFinite(retryAt) || retryAt <= 0) return ''
+    if (attempts >= 2) return '这次还是没读成：' + why + '。这份材料已经连着两次没读成，先放一放，接下来换别的材料'
+    if (proj.status === 'running') return '上次没读成：' + why + '。现在正在再回去试一次（这份材料最多试两次；再没读成就先放一放，换别的材料）'
+    if (t < retryAt) return '这次没读成：' + why + '。先等 20 分钟再回去试一次（这份材料最多试两次；两次都没读成会先换别的材料）'
+    return '上次没读成：' + why + '。等的时间到了，现在可以再回去试一次（这份材料最多试两次）'
+  }
+  return ''
+}
+
+/* H1.6-read：只在既有话题门已放行、锚点正是这份材料阅读且结果有效未过期时，
+   才用窄阅读问法补充相关判断；不问读的无关陈述仍由原门挡住。 */
+function materialAskRelates (proj, text, now) {
+  const t = Number(now) || Date.now()
+  if (!proj || proj.kind !== 'files' || proj.status === 'abandoned' || proj.goal?.type !== 'material-reading' || proj.goal.version !== 1) return false
+  const upd = Number(proj.updatedAt) || 0
+  if (!upd || upd > t || t - upd > STALE_MS) return false
+  if (!materialOutcomeLine(proj, t)) return false
+  const s = String(text || '').trim()
+  if (!s || s.length > 256) return false
+  const otherReader = /(?:我|我们|他|她|他们|她们|同事|朋友|老师|同学)(?:的|自己)?[^，。！？,.!?]{0,6}(?:读|翻)/u.test(s)
+  if (otherReader && !/(?:你|你自己)[^，。！？,.!?]{0,8}(?:读|翻)/u.test(s)) return false
+  return MATERIAL_ASK_RE.test(s)
+}
+
 /* H1.6-share：写作真实失败的收尾原因 → 能在相关话题里如实说出的「卡在哪」。
    只描述本地可核对的事实（网络/模型没结果、空输出、没保存、重复、通道不可用），
    不推测用户想法、不把失败包装成进展；成功、被打断或其它原因不在此表。 */
@@ -1024,6 +1077,7 @@ function blockOf (proj, o) {
   const failureLine = failReason
     ? '这次没写成：' + failReason + '。这不代表这次写出了新内容，别把这次说成做完了' + (retryNote ? '；' + retryNote : '')
     : ''
+  const materialLine = materialOutcomeLine(proj, t)
   /* H1.6-putdown：主动放下（连续失败后）那一刻起也如实记得为什么放下，不假装没发生、不冒充完成。 */
   const putDownLine = proj.status === 'abandoned' && proj.kind === 'write' && proj.goal?.type !== 'project' && proj.abandonWhy === 'repeated-failures' ? PUT_DOWN_LINE : ''
   const work=workProjection(proj)
@@ -1053,6 +1107,7 @@ function blockOf (proj, o) {
   if (prog) parts.push(prog)
   if (next && proj.status !== 'done') parts.push('还没做完，下一步：' + next)
   if (failureLine) parts.push(failureLine)
+  if (materialLine) parts.push(materialLine)
   if (putDownLine) parts.push(putDownLine)
   if (art && !prog.includes(art)) parts.push('东西在「' + art + '」')
   if (depth) parts.push(depth.replace(/^（|）$/g, ''))
@@ -1073,5 +1128,5 @@ function putDownBlock (pd, o) {
 
 module.exports = { generation, estimateWork, noteReturn, noteWritten, noteWork, checkpointWork, checkpointReview, prepareWork, artifactSnapshot, artifactValid, completeEvidence, notePhase, noteClaimReview, noteReviewCandidate, attachPendingClaimReview, noteCorrectionAttempt, claimReviewContract:claimContract, readyPhase, stageRevision, workProjection, workDiscussion, discussionForActivity, workProjectionForActivity,
   STALE_MS, KIND_LABEL, FAILURE_WHY_LABEL, PUT_DOWN_LINE, putDownBlock, setWsDir, setFinishSink, setReturnCancelSink, current, recent, currentFile, ledgerFile,
-  begin, step, pause, resume, deferredWrite, finish, reconcile, rebuildFromLedger, blockOf, dirOf, noteMaterialResult, materialHistory
+  begin, step, pause, resume, deferredWrite, finish, reconcile, rebuildFromLedger, blockOf, dirOf, noteMaterialResult, materialHistory, materialAskRelates
 }
