@@ -57,6 +57,7 @@ function fixture () {
       recentVoices: () => [active + '-VOICE'],
       observesToday: n => (observations[active] || []).slice(-Math.max(0, Number(n) || 0))
     },
+    memory: { projectText: (roleId, text) => text },
     cfg: () => awarenessConfig,
     styleMod: style,
     evoCorrections: ws => 'FIXTURE-CORRECTION-' + path.basename(ws),

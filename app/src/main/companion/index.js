@@ -535,7 +535,20 @@ function lifeBlocksNow (roleId, userText, context = {}) {
     if (rm.hint) blocks.impressionHint = rm.hint
   } catch { }
   try {
-    const rv = scope.active ? (inner.recentVoices(4, 30 * 60 * 1000) || []).map((s) => String(s || '').trim()).filter(Boolean) : []
+    let rv = []
+    if (scope.active) {
+      const raw = (inner.recentVoices(4, 30 * 60 * 1000) || []).map((s) => String(s || '').trim()).filter(Boolean)
+      if (raw.length) {
+        try {
+          // H1.7-A1：现行修订只投影动态话语镜；raw recentVoices/硬闸仍保留原文。
+          const mem = typeof memory !== 'undefined' ? memory : require('./memory')
+          for (const s of raw) {
+            const projected = String(mem.projectText(id, s) || '').trim()
+            if (projected) rv.push(projected)
+          }
+        } catch { rv = [] }
+      }
+    }
     if (rv.length) {
       blocks.justsaid = '【你最近几分钟内说过的话——主动搭话、自言自语、和你上一条回复的原文（历史话语，不证明他此刻的位置或是否听见）】\n' + rv.join('\n') +
         '\n硬规则：回复的第一句绝对不要再问候（早安/午安/晚安/おはよう），也不要换个说法复述上面任何一句——尤其不许把你上一条回复已经说过的话再讲一遍。他连着发消息就是在跟你连续聊天：每条回复都只接他这条新消息的增量，像接话头，不像重新开场。' +
