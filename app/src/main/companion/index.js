@@ -400,6 +400,23 @@ function lifeBlocksNow (roleId, userText, context = {}) {
   if (!scope) return {}
   const { card: ch, workspace: ws, roleId: id } = scope
   const blocks = { bodily: dailyState.block(now) }
+  // A dismissal settles an autonomous share only when it is anchored to the
+  // role's activity: either the focus slot was bound to that activity, or the
+  // user's words explicitly name the role's writing/work.  Generic topic
+  // changes stay conversation-local and must not erase unseen candidates.
+  try {
+    const focus = context.focus
+    const focusBound = focus?.mode === 'drop' && focus?.workspace === ws &&
+      focus.roleId === id && focus.previous
+    const explicit = focus?.mode === 'drop' && require('../../shared/conversationFocus.cjs').activityDrop(userText)
+    if (focusBound || explicit) {
+      require('./activityReturn').dropUserDeclined({
+        dir: ws, roleId: id, activityId: focusBound ? focus.previous : '', now,
+        why: 'user-declined'
+      })
+    }
+  } catch { }
+  try { blocks.timeContext = dayflow.nowBlockOf(now) } catch { }
   try {
     const selfCore = selfMod.chatSelfCoreBlock(ws, { budget: 750 })
     if (selfCore) blocks.selfCore = selfCore

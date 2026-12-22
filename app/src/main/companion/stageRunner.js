@@ -78,17 +78,66 @@ function noteBodyOf (r) {
 }
 
 // A scene owns one route and (if applicable) a single cloud budget token.
+// Admission denials are a courtesy yield when the user's presence/game/system
+// state changes; they are not a failed writing attempt. Keep this classification
+// at the writer boundary so every scene (note, phase and project) shares it.
+const WRITING_YIELD_WHY = new Set([
+  'writing-yield', 'human-return', 'user-talking', 'user-interrupt', 'game',
+  'game-yield', 'resource-busy', 'busy', 'focused', 'user-sleep', 'sleep',
+  'system-paused', 'cancelled', 'stopped', 'stop-unconfirmed', 'role-switch', 'activity-changed',
+  'space-changed', 'presence-unknown', 'runtime-unavailable', 'writing-unavailable',
+  'provider-unavailable'
+])
+function writingYieldWhy (why) {
+  const value = String(why || '').trim()
+  if (value === 'local-4b-writing-unavailable') return 'writing-unavailable'
+  if (WRITING_YIELD_WHY.has(value)) return value
+  // localTalkTask prefixes route-level reasons in its result; do not let those
+  // environmental reasons become a synthetic local-writing-paused failure.
+  if (/^(?:local-4b-writing-)?(?:game(?:-yield)?|resource-busy|user-(?:talking|interrupt)|human-return|presence-unknown|system-paused|cancelled|stopped|stop-unconfirmed|provider-unavailable|writing-unavailable)$/.test(value)) return value.replace(/^local-4b-writing-/, '')
+  return ''
+}
+function markWritingYield (ctx, why) {
+  const value = writingYieldWhy(why)
+  if (!value) return false
+  ctx.interrupted = ctx.interrupted || value
+  ctx.pausedNote = ctx.pausedNote || '当前写作在检查点先让位（' + value + '），此前进度保留'
+  return true
+}
 async function writeUnit (ctx, args) {
-  if (!ctx.writer) throw Error('writing-unavailable')
+  if (!ctx.writer) {
+    markWritingYield(ctx, 'writing-unavailable')
+    throw Error('writing-unavailable')
+  }
   const signal = AbortSignal.any([ctx.controller.signal, args.signal].filter(Boolean))
-  signal.throwIfAborted()
+  try { signal.throwIfAborted() } catch (e) { markWritingYield(ctx, ctx.interrupted || e?.message); throw e }
   const runtimeAdmission = args.runtimeAdmission || ctx.writingGate
-  if (!runtimeAdmission().ok) throw Error('writing-yield')
+  const admitted = runtimeAdmission?.() || { ok: false, why: 'runtime-unavailable' }
+  if (!admitted.ok) {
+    const yielded = markWritingYield(ctx, admitted.why)
+    throw Error(yielded ? 'writing-yield' : String(admitted.why || 'writing-unavailable'))
+  }
   const r = await ctx.writer.write({ ...args, signal, runtimeAdmission, taskKind: 'writing',
-    onDelta: text => { if (!signal.aborted && ctx.writingGate().ok) args.onDelta?.(text) } })
-  signal.throwIfAborted()
-  if (!ctx.writingGate().ok) throw Error('writing-yield')
-  if (r && r.reason) throw new Error('local-4b-writing-' + String(r.reason).slice(0, 48))
+    onDelta: text => {
+      const gate = ctx.writingGate()
+      if (!signal.aborted && gate.ok) args.onDelta?.(text)
+      else markWritingYield(ctx, gate.why)
+    } })
+  // A gate can close during the final provider chunk and reopen before the
+  // promise resolves. The first observed yield still owns this write; never
+  // let a late successful result cross the save boundary.
+  if (ctx.interrupted) throw Error('writing-yield')
+  try { signal.throwIfAborted() } catch (e) { markWritingYield(ctx, ctx.interrupted || e?.message); throw e }
+  const finalGate = ctx.writingGate()
+  if (!finalGate.ok) {
+    const yielded = markWritingYield(ctx, finalGate.why)
+    throw Error(yielded ? 'writing-yield' : String(finalGate.why || 'writing-unavailable'))
+  }
+  if (r && r.reason) {
+    const why = writingYieldWhy(r.reason)
+    if (why) { markWritingYield(ctx, why); throw Error('writing-yield') }
+    throw new Error('local-4b-writing-' + String(r.reason).slice(0, 48))
+  }
   if (r?.localTask && r.localTask.stopConfirmed !== true) throw new Error('local-4b-writing-stop-unconfirmed')
   if (r?.localTask?.finishReason && r.localTask.finishReason !== 'stop') throw new Error('local-4b-writing-output-incomplete')
   if (noteBodyOf(r).length > 12000) throw new Error('local-4b-writing-output-overflow')
@@ -580,7 +629,7 @@ function create (deps) {
       if (yieldForUser(ctx)) return ''
       return noteBodyOf(result)
     } catch (e) {
-      if (!ctx.interrupted) { ctx.failed = 'local-writing-paused'; ctx.failNote = String(e.message).slice(0, 100) }
+      if (!ctx.interrupted) { ctx.failed = ctx.failed || 'local-writing-paused'; ctx.failNote = ctx.failNote || String(e.message).slice(0, 100) }
       return ''
     } finally { ctx.waitMs += Math.max(0, monoNow() - start) }
   }
@@ -866,8 +915,8 @@ function create (deps) {
       (resumeFrom?'\n【已保存的写作检查点，不是经历来源】'+String(resumeFrom.progress?.text||resumeFrom.nextStep||'').slice(0,120):'')+
       '\n素材没有其他经历时，可以写对这个想法的犹豫、自己的选择或接下来想做的事。过去写过多少字、完成几篇或花了多久，只能引用原始材料里的已核实记录。不用解释自己由代码构成。直接写简体中文正文。'
     if (!ctx.writer) {
-      ctx.failed='local-4b-writing-unavailable'
-      ctx.failNote='本场没有可用的写作通道'
+      markWritingYield(ctx, 'writing-unavailable')
+      ctx.pausedNote = ctx.pausedNote || '当前没有开放写作通道，先保留原稿检查点'
       return ''
     }
     let full = ''
@@ -892,12 +941,14 @@ function create (deps) {
          全项目只有这一处没取 .content（其余调用点都取了），所以只有手记是坏的。 */
       full = noteBodyOf(r)
     } catch (e) {
-      if (ctx.controller.signal.aborted) {
-        log('[stage] 你开口了，写作先停在这里（这一段不落盘，下次接着写）')
-        ctx.interrupted = ctx.interrupted || 'user-talking'
+      const yielded = writingYieldWhy(e?.message)
+      if (ctx.interrupted || yielded || ctx.controller.signal.aborted) {
+        if (yielded) markWritingYield(ctx, yielded)
+        log('[stage] 当前在场/资源状态变化，写作先让位（这一段不落盘，下次接着写）')
+        ctx.interrupted = ctx.interrupted || yielded || 'user-talking'
         /* E06：让位的检查点写进投影——「写到一半、这段没落盘」是真话，
            下一场据此接着写（而不是当成第一次提笔，也不是假装写过）。 */
-        ctx.pausedNote = '写到一半被打断：已经起了 ' + partial.length + ' 字（这段没落盘）'
+        ctx.pausedNote = ctx.pausedNote || ('写到一半被打断：已经起了 ' + partial.length + ' 字（这段没落盘）')
         return ''
       }
       log('[stage] 写作流失败: ' + String(e && e.message).slice(0, 90))
@@ -1046,7 +1097,7 @@ function create (deps) {
           if(oldSources.size===newSources.size&&Array.from(oldSources).every(key=>newSources.has(key))){ctx.failed=existing.reason;ctx.failNote=existing.detail||existing.reason;return ''}
           stage.scene({kind:'write',title:subject.stageTitleOf(subject.snapshot({project:proj,now:now()}))||'核对项目材料'})
           stage.thinking('旧材料有变化，先决定要不要按当前内容重新选。')
-          if(!ctx.writer){ctx.failed='local-4b-writing-unavailable';ctx.failNote='本场没有可用的选材通道';return ''}
+          if(!ctx.writer){markWritingYield(ctx,'writing-unavailable');ctx.pausedNote=ctx.pausedNote||'当前没有开放选材通道，旧材料和检查点先保留';return ''}
           ctx.localTaskPhase=true
           const requestStart=monoNow()
           let result
@@ -1069,8 +1120,9 @@ function create (deps) {
             })
             result=noteBodyOf(response)
           }catch(e){
-            if(ctx.controller.signal.aborted){ctx.interrupted=ctx.interrupted||'user-talking';ctx.pausedNote='同题重新选材被打断，旧材料绑定和产物仍保留';return ''}
-            ctx.failed='project-reselection-failed';ctx.failNote=String(e?.message||e).slice(0,120);return ''
+            const yielded=writingYieldWhy(e?.message)
+            if(ctx.interrupted||yielded||ctx.controller.signal.aborted){if(yielded)markWritingYield(ctx,yielded);ctx.interrupted=ctx.interrupted||yielded||'user-talking';ctx.pausedNote=ctx.pausedNote||'同题重新选材被打断，旧材料绑定和产物仍保留';return ''}
+            ctx.failed=ctx.failed||'project-reselection-failed';ctx.failNote=ctx.failNote||String(e?.message||e).slice(0,120);return ''
           }finally{ctx.waitMs+=Math.max(0,monoNow()-requestStart)}
           if(!materials.validate(fresh.snapshot,materialScope()).ok){ctx.failed='project-materials-stale';ctx.failNote='重新选择返回后当前材料发生变化';return ''}
           const selected=decisions.validateReselection(result,proj,proj.materialSnapshot,fresh.snapshot,stepKey)
@@ -1131,8 +1183,8 @@ function create (deps) {
     }
 
     if (!ctx.writer) {
-      ctx.failed='local-4b-writing-unavailable'
-      ctx.failNote='本场没有可用的写作通道'
+      markWritingYield(ctx, 'writing-unavailable')
+      ctx.pausedNote = ctx.pausedNote || '当前没有开放写作通道，先保留原稿检查点'
       return ''
     }
     const prevBody = plan.visible
@@ -1180,15 +1232,17 @@ function create (deps) {
       })
       text = noteBodyOf(r)
     } catch (e) {
-      if (ctx.controller.signal.aborted) {
-        log('[stage] 你开口了，这场项目写作先停在这里（不落盘，下次接着来）')
-        ctx.interrupted = ctx.interrupted || 'user-talking'
-        ctx.pausedNote = '《' + String(proj.title || '').slice(0, 20) + '》写到「' + projectWrite.labelOf(proj, stepKey) + '」这一步被你叫停（已起 ' + part.length + ' 字，这段没落盘）'
+      const yielded = writingYieldWhy(e?.message)
+      if (ctx.interrupted || yielded || ctx.controller.signal.aborted) {
+        if (yielded) markWritingYield(ctx, yielded)
+        log('[stage] 当前在场/资源状态变化，项目写作先让位（不落盘，下次接着来）')
+        ctx.interrupted = ctx.interrupted || yielded || 'user-talking'
+        ctx.pausedNote = ctx.pausedNote || ('《' + String(proj.title || '').slice(0, 20) + '》写到「' + projectWrite.labelOf(proj, stepKey) + '」这一步被你叫停（已起 ' + part.length + ' 字，这段没落盘）')
         return ''
       }
       log('[stage] 项目场生成失败: ' + String(e && e.message).slice(0, 90))
-      ctx.failed = 'gen-failed'
-      ctx.failNote = String(e && e.message).slice(0, 120)
+      ctx.failed = ctx.failed || 'gen-failed'
+      ctx.failNote = ctx.failNote || String(e && e.message).slice(0, 120)
       return ''
     } finally { ctx.waitMs+=Math.max(0,monoNow()-requestStart) }
     if (!materialsCurrent()) return ''

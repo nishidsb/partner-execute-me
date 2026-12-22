@@ -46,6 +46,7 @@ function host () {
     getSession: () => ({ session: {} }),
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return { unref () {} } },
     require: name => {
+      if (name === '../companion/inferBus') return { singleton: { cancelBackground () {}, isGameActiveNow: () => false } }
       if (name === './turnScope') return require('../src/main/assistant/turnScope')
       if (name === '../companion') return companion
       if (name === '../petBridge') return petBridge

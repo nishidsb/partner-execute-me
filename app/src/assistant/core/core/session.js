@@ -488,6 +488,10 @@ export class Session {
     const life = lifeSnapshot === undefined ? takeLifeBlocks(this.role.id, userText) : lifeSnapshot
     if (life) {
       if (life.bodily) pushDynamic(String(life.bodily))
+      // Clock-derived context deliberately remains in Tier 3.  It helps a
+      // resumed session distinguish the current local calendar day without
+      // changing the stable identity/persona/tool prefix hashes.
+      if (life.timeContext) pushDynamic(String(life.timeContext))
       if (life.days) pushDynamic(String(life.days))
       if (life.goals) pushDynamic(String(life.goals))
       if (life.week) pushDynamic(String(life.week))
@@ -944,12 +948,32 @@ export class Session {
       // revision. Compare record identity before channel tagging/copying: equal
       // text or timestamps must not exempt an older or late-arriving record.
       // Rebuild this on every tool/retry request so later revisions still apply.
+      let previousHistoryDay = ''
+      const historyDay = (at) => {
+        const n = Number(at)
+        if (!Number.isFinite(n) || n <= 0) return ''
+        const d = new Date(n)
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+      }
       const projectedHistory = this.history.slice(-CONTEXT_LIMIT).map(m => {
         if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length) return toolProtocolRecord(m)
         const projected = m !== currentUserRecord && m.role !== 'tool' && typeof m.content === 'string' && m.content
           ? { ...m, content: memory.projectText(this.role.id, m.content) || '（旧约定已被用户更正）' }
           : m
-        return markChannel(projected)
+        const marked = markChannel(projected)
+        let out = marked
+        // Tool protocol records do not establish a conversational calendar
+        // boundary.  A marker is attached only to user text, so the assistant
+        // can never learn to repeat it as its own voice.  The marker depends
+        // solely on the message's fixed `at` and its preceding non-tool day.
+        if (out && out.role !== 'tool') {
+          const day = historyDay(out.at)
+          if (day && day !== previousHistoryDay && out.role === 'user' && typeof out.content === 'string') {
+            out = { ...out, content: '[历史消息·' + day + '] ' + out.content }
+          }
+          if (day) previousHistoryDay = day
+        }
+        return out
       })
       const recent = dropLeadingOrphanTools(trimHistory(sanitizeToolChain(projectedHistory), budget, 8))
       // 0.45.94 sanitizeToolChain 只管「整段历史」，trimHistory 是**从后往前**按字符预算切的，

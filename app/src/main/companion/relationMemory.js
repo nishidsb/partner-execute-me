@@ -119,7 +119,13 @@ const CONCEPTS = [
   { id: 'flowers', label: '花草', ignore: [/花时间|花钱|花费|花心思|花精力|花功夫|花心|眼花|雪花|烟花|浪花|水花|泪花|花纹|花样|花招|花里胡哨|天花乱坠|五花八门|花天酒地|花花世界|花式|花色|花边|花絮|花姑娘|花言巧语|花拳绣腿|花容月貌|探花|花魁|爆米花|棉花糖|麻花|豆花|五花肉|葱花|菜花|西兰花|花茶|茉莉花茶|菊花茶|玫瑰花茶|桂花茶|花甲|花生|花菜/iu], terms: [/鲜花|花朵|花香|送花|买花|养花|种花|插花|开花|花束|玫瑰|百合|向日葵|郁金香|园艺|植物|多肉|盆栽|喜欢花|爱花|偏爱花|花/iu] },
   { id: 'cooking', label: '做饭烹饪', terms: [/做饭|烹饪|下厨|厨艺|烘焙|做菜|炒菜|煮饭|烤蛋糕|烤面包|厨房/iu] },
   { id: 'calligraphy', label: '书法', terms: [/书法|练字|毛笔字|硬笔字|楷书|行书|草书|临帖|手写字/iu] },
-  { id: 'boardgames', label: '桌游棋牌', terms: [/桌游|围棋|象棋|国际象棋|五子棋|扑克|麻将|剧本杀|狼人杀/iu] }
+  { id: 'boardgames', label: '桌游棋牌', terms: [/桌游|围棋|象棋|国际象棋|五子棋|扑克|麻将|剧本杀|狼人杀/iu] },
+  // Relationship facts use the same verified pc_impression source, but remain
+  // separate concepts so boundaries/commitments are never counted as hobbies.
+  { id: 'relation_communication', label: '交流习惯', relation: 'communication', terms: [/交流|沟通|聊天|说话|倾听|听完|先听|回复|回应|解释|提问|追问|建议|提醒|称呼|叫我|慢一点|说清楚/iu] },
+  { id: 'relation_boundary', label: '相处边界', relation: 'boundary', terms: [/边界|底线|雷区|隐私|别碰|不要碰|不许碰|别提|不要提|不想聊|不想听|不想谈|别催|不要催|催问|催促|追问|安静|独处|打扰|尊重/iu] },
+  { id: 'relation_commitment', label: '共同默契与承诺', relation: 'commitment', terms: [/约定|约好|说好|答应|承诺|共同默契|仪式|晚安|早安|守约|兑现/iu] },
+  { id: 'relation_repair', label: '分歧与修复', relation: 'repair', terms: [/分歧|争执|争吵|吵架|误会|道歉|和好|和解|澄清|修复|说开|原谅|解决了|翻篇/iu] }
 ]
 
 function bigrams (text) {
@@ -263,13 +269,13 @@ function topicDetails (text) {
       const rx = new RegExp(term.source, 'giu')
       scope = scope.replace(rx, (m, offset) => {
         if (!surfaces.some((s) => s.toLowerCase() === m.toLowerCase())) surfaces.push(m)
-        found.push({ id: def.id, label: def.label, surface: m, start: offset, end: offset + m.length })
+        found.push({ id: def.id, label: def.label, relation: def.relation || null, surface: m, start: offset, end: offset + m.length })
         return ' '.repeat(m.length)
       })
     }
     if (!found.length) continue
     found.sort((a, b) => a.start - b.start || b.end - a.end)
-    concepts.push({ id: def.id, label: def.label, surfaces, spans: found })
+    concepts.push({ id: def.id, label: def.label, relation: def.relation || null, surfaces, spans: found })
     for (const s of surfaces) if (!cues.some((x) => x.toLowerCase() === s.toLowerCase())) cues.push(s)
     for (const span of found) spans.push(span)
   }
@@ -280,7 +286,7 @@ function topicDetails (text) {
 function topicSignals (text) {
   const details = topicDetails(text)
   return {
-    concepts: details.concepts.map((c) => ({ id: c.id, label: c.label, surfaces: c.surfaces })),
+    concepts: details.concepts.map((c) => ({ id: c.id, label: c.label, relation: c.relation || null, surfaces: c.surfaces })),
     cues: details.cues
   }
 }
@@ -352,12 +358,14 @@ function chooseObjectSpans (text, spans, cues) {
 // unambiguous object.  This keeps "现在不喜欢了" from reviving the positive
 // clause that introduced the object, while avoiding guesses across several
 // coordinated objects or a changed subject.
-const CURRENT_CHANGE_RE = /(?:现在|如今|目前|当前|当下|这会儿|从今|从现在起|已不再|已经不再|不再|改(?:成|为)|变得不)/u
+const CURRENT_CHANGE_RE = /(?:现在|如今|目前|当前|当下|这会儿|从今|从现在起|已不再|已经不再|不再|已经改|已改|已经(?:喜欢|不喜欢|爱|讨厌)|已(?:喜欢|不喜欢|爱|讨厌)|改(?:成|为)|变得不)/u
 const OTHER_SUBJECT_RE = /^(?:(?:现在|如今|目前|当前|当下|从今|从现在起)\s*)?(?:我|你|她们?|他们|我们)/u
 
 function isOmittedCurrentCorrection (text, analysis) {
   const raw = String(text || '').trim()
-  if (!raw || !analysis.negative || analysis.polarity > 0) return false
+  // Corrections are symmetric: a later positive statement can retire an old
+  // negative preference just as a negative statement retires a positive one.
+  if (!raw || (!analysis.negative && !analysis.positive)) return false
   if (OTHER_SUBJECT_RE.test(raw)) return false
   return CURRENT_CHANGE_RE.test(raw)
 }
@@ -394,7 +402,7 @@ function attributeThemes (text) {
     const candidates = new Map()
     for (let j = 0; j < i; j++) {
       const prior = clauseInfo[j]
-      if (prior.analysis.uncertain || prior.analysis.polarity <= 0) continue
+      if (prior.analysis.uncertain || prior.analysis.polarity === 0) continue
       for (const span of prior.chosen) candidates.set(span.id, span)
     }
     if (candidates.size === 1 && !current.analysis.uncertain) {
@@ -402,7 +410,9 @@ function attributeThemes (text) {
       correctionLinks.set(i, target)
       for (let j = 0; j < i; j++) {
         const prior = clauseInfo[j]
-        if (prior.analysis.polarity <= 0 || prior.analysis.uncertain) continue
+        if (prior.analysis.polarity === 0 || prior.analysis.uncertain) continue
+        const currentSign = current.analysis.polarity || (current.analysis.negative ? -1 : (current.analysis.positive ? 1 : 0))
+        if (currentSign && prior.analysis.polarity === currentSign) continue
         if (prior.chosen.some((span) => span.id === target.id)) {
           let set = obsoletePrior.get(j)
           if (!set) { set = new Set(); obsoletePrior.set(j, set) }
@@ -416,7 +426,9 @@ function attributeThemes (text) {
       const targetIds = new Set(candidates.keys())
       for (let j = 0; j < i; j++) {
         const prior = clauseInfo[j]
-        if (prior.analysis.polarity <= 0 || prior.analysis.uncertain) continue
+        if (prior.analysis.polarity === 0 || prior.analysis.uncertain) continue
+        const currentSign = current.analysis.polarity || (current.analysis.negative ? -1 : (current.analysis.positive ? 1 : 0))
+        if (currentSign && prior.analysis.polarity === currentSign) continue
         const ids = prior.chosen.filter((span) => targetIds.has(span.id)).map((span) => span.id)
         if (!ids.length) continue
         let set = conservativePrior.get(j)
@@ -425,11 +437,30 @@ function attributeThemes (text) {
       }
     }
   }
+  // An explicit object in the current clause ("现在喜欢咖啡了") is also a
+  // correction when an earlier clause in the same observation carried the
+  // opposite stance.  Mark only that opposite prior membership obsolete;
+  // same-sign corroboration remains valid.
+  for (let i = 0; i < clauseInfo.length; i++) {
+    const current = clauseInfo[i]
+    const a = current.analysis
+    if (!current.chosen.length || a.uncertain || a.polarity === 0 || !CURRENT_CHANGE_RE.test(a.text)) continue
+    for (let j = 0; j < i; j++) {
+      const prior = clauseInfo[j]
+      if (prior.analysis.uncertain || prior.analysis.polarity === 0 || prior.analysis.polarity === a.polarity) continue
+      for (const span of current.chosen) {
+        if (!prior.chosen.some((p) => p.id === span.id)) continue
+        let set = obsoletePrior.get(j)
+        if (!set) { set = new Set(); obsoletePrior.set(j, set) }
+        set.add(span.id)
+      }
+    }
+  }
   const memberships = new Map()
   const add = (span, analysis, flags = {}) => {
     let m = memberships.get(span.id)
     if (!m) {
-      m = { conceptId: span.id, label: span.label, signs: new Set(), surfaces: new Set(), uncertain: false, currentCorrection: false }
+      m = { conceptId: span.id, label: span.label, relation: span.relation || null, signs: new Set(), surfaces: new Set(), uncertain: false, currentCorrection: false }
       memberships.set(span.id, m)
     }
     if (analysis.uncertain) m.uncertain = true
@@ -447,17 +478,17 @@ function attributeThemes (text) {
       const obsolete = obsoletePrior.get(i)
       const conservative = conservativePrior.get(i)
       for (const span of row.chosen) {
-        if (obsolete && obsolete.has(span.id) && a.polarity > 0) continue
+        if (obsolete && obsolete.has(span.id) && a.polarity !== 0) continue
         if (conservative && conservative.has(span.id) && a.polarity > 0) {
           add(span, { ...a, polarity: 0, uncertain: true })
           continue
         }
         const linked = correctionLinks.get(i)
         if (linked && linked.id === span.id && a.polarity > 0) continue
-        add(span, a)
+        add(span, a, { currentCorrection: !a.uncertain && a.polarity !== 0 && CURRENT_CHANGE_RE.test(a.text) })
       }
       const linked = correctionLinks.get(i)
-      if (linked) add(linked, { ...a, polarity: -1, uncertain: false }, { currentCorrection: true })
+      if (linked) add(linked, { ...a, polarity: a.polarity, uncertain: false }, { currentCorrection: true })
     }
   } else {
     for (const span of rawDetails.spans) {
@@ -473,6 +504,7 @@ function attributeThemes (text) {
     out.push({
       conceptId: m.conceptId,
       label: m.label,
+      relation: m.relation || null,
       polarity,
       uncertain,
       currentCorrection: m.currentCorrection === true,
@@ -551,12 +583,18 @@ function summarize (group, allItems, now) {
   for (const r of explicitRows) r.fresh = explicitIsFresh(r, now)
   for (let i = 0; i < explicitRows.length; i++) {
     const correction = explicitRows[i]
-    if (!correction.currentCorrection || correction.uncertain || correction.polarity >= 0) continue
+    if (!correction.currentCorrection || correction.uncertain || correction.polarity === 0) continue
+    // Direct cluster fixtures from the pre-timestamp contract keep their
+    // conservative behavior for a bare "现在喜欢 X" row. Persisted schema-2
+    // rows carry observedAt and may supersede an opposite row across dates;
+    // an inline "以前…现在…" sentence is unambiguous even without a clock.
+    if (correction.observedAt === undefined && !/(?:以前|原来|曾经|过去)/u.test(correction.text) &&
+      !explicitRows.slice(0, i).some((prior) => prior.date && correction.date && prior.date !== correction.date)) continue
     // A stale correction is auxiliary history, not a live veto over fresh evidence.
     if (!correction.fresh) continue
     for (let j = 0; j < i; j++) {
       const prior = explicitRows[j]
-      if (prior.polarity > 0 && !prior.uncertain && !prior.currentCorrection) prior.superseded = true
+      if (prior.polarity !== 0 && prior.polarity !== correction.polarity && !prior.uncertain) prior.superseded = true
     }
   }
   explicitRows.sort(compareRows)
@@ -568,13 +606,15 @@ function summarize (group, allItems, now) {
   const pos = activeFresh.filter((r) => r.polarity > 0).length
   const neg = activeFresh.filter((r) => r.polarity < 0).length
   const uncertainRows = activeFresh.filter((r) => r.uncertain).length
-  const currentRows = activeFresh.filter((r) => r.currentCorrection === true && !r.uncertain && r.polarity < 0)
+  const currentRows = activeFresh.filter((r) => r.currentCorrection === true && !r.uncertain && r.polarity !== 0)
   const distinct = new Set(activeFresh.map((r) => r.id)).size
   const stalePos = activeStale.filter((r) => r.polarity > 0).length
   const staleNeg = activeStale.filter((r) => r.polarity < 0).length
   const staleUncertainRows = activeStale.filter((r) => r.uncertain).length
   const staleDistinct = new Set(activeStale.map((r) => r.id)).size
-  const isCurrent = currentRows.length > 0 && uncertainRows === 0 && pos === 0
+  const activeSigns = new Set(activeFresh.filter((r) => !r.uncertain && r.polarity !== 0).map((r) => r.polarity))
+  const hasSuperseded = explicitRows.some((r) => r.superseded === true)
+  const isCurrent = currentRows.length > 0 && hasSuperseded && uncertainRows === 0 && activeSigns.size === 1
   let explicitState = null
   if (activeFresh.length) {
     explicitState = 'tentative'
@@ -610,7 +650,7 @@ function summarize (group, allItems, now) {
     staleCount: activeStale.length,
     uncertain: explicitState ? (explicitState === 'stale' ? staleUncertainRows > 0 : uncertainRows > 0) : otherSigns.uncertain,
     polarity: explicitState
-      ? (isCurrent ? currentRows[currentRows.length - 1].polarity
+        ? (isCurrent ? currentRows[currentRows.length - 1].polarity
         : explicitState === 'stale'
           ? (staleUncertainRows > 0 ? 0 : (stalePos > 0 && staleNeg === 0 ? 1 : (staleNeg > 0 && stalePos === 0 ? -1 : 0)))
           : (uncertainRows > 0 ? 0 : (pos > 0 && neg === 0 ? 1 : (neg > 0 && pos === 0 ? -1 : 0))))
@@ -620,12 +660,13 @@ function summarize (group, allItems, now) {
     text: latest.text,
     // Stable counts cover fresh explicit rows only; stale rows are auxiliary.
     counts: { explicit: activeFresh.length, temporary: tempRows.length, inferred: inferredRows.length, legacy: legacyRows.length },
-    rows: allRows.map((r) => ({ date: r.date, text: r.text, polarity: r.polarity, uncertain: !!r.uncertain, superseded: r.superseded === true, kind: r.kind,
+    rows: allRows.map((r) => ({ date: r.date, text: r.text, polarity: r.polarity, uncertain: !!r.uncertain, superseded: r.superseded === true, kind: r.kind, relation: r.relation || null,
       ...(r.kind === 'explicit' ? { stale: r.fresh !== true } : {}),
       ...(r.kind === 'temporary' ? { expiresAt: r.expiresAt } : {}) })),
     cues,
     concepts,
-    conceptIds
+    conceptIds,
+    relationKinds: [...new Set((group.concepts || []).map((c) => c.relation).filter(Boolean))].sort()
   }
 }
 
@@ -658,20 +699,22 @@ function formatTheme (theme, now) {
   if (theme.state === 'legacy') {
     return '- [旧记录·未核实] ' + formatAuxRows(theme.rows.filter((r) => r.kind === 'legacy')) + '（' + theme.lastDate + '）'
   }
+  const relationLabels = { communication: '交流习惯', boundary: '相处边界', commitment: '共同默契与承诺', repair: '分歧与修复' }
+  const relationLabel = (theme.relationKinds || []).map((x) => relationLabels[x] || x).join('、')
   let primary = ''
   if (theme.state === 'stale') {
     primary = '- [待复验·有限参考] ' + formatAuxRows(staleRows) + '（' + range + '）'
   } else if (theme.state === 'current') {
     const evidence = []
     for (const r of activeRows) if (!evidence.includes(r.text)) evidence.push(r.text)
-    primary = '- [当前·不喜欢] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
-  } else if (theme.state === 'conflict') primary = '- [待确认·相反] ' + activeRows.map((r) => '「' + r.text.slice(0, 60) + '」').slice(-2).join(' / ') + '（' + range + '）'
+    primary = '- [' + (relationLabel ? '关系·当前·' + relationLabel : '当前·' + (theme.polarity > 0 ? '喜欢' : '不喜欢')) + '] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
+  } else if (theme.state === 'conflict') primary = '- [' + (relationLabel ? '关系·待确认·' + relationLabel : '待确认·相反') + '] ' + activeRows.map((r) => '「' + r.text.slice(0, 60) + '」').slice(-2).join(' / ') + '（' + range + '）'
   else if (theme.state === 'formed') {
     const evidence = []
     for (const r of activeRows) if (!evidence.includes(r.text)) evidence.push(r.text)
-    primary = '- [已形成·' + theme.count + '次] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
-  } else if (theme.uncertain) primary = '- [待核实·别当定论] ' + theme.text.slice(0, 76) + '（' + theme.lastDate + '）'
-  else primary = '- [仅一次·别当定论] ' + theme.text.slice(0, 76) + '（' + theme.lastDate + '）'
+    primary = '- [' + (relationLabel ? '关系·已形成·' + relationLabel : '已形成·' + theme.count + '次') + '] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
+  } else if (theme.uncertain) primary = '- [' + (relationLabel ? '关系·待核实·' + relationLabel : '待核实·别当定论') + '] ' + theme.text.slice(0, 76) + '（' + theme.lastDate + '）'
+  else primary = '- [' + (relationLabel ? '关系·已核实·' + relationLabel : '仅一次·别当定论') + '] ' + theme.text.slice(0, 76) + '（' + theme.lastDate + '）'
   // Stable explicit evidence stays primary; other evidence kinds are shown
   // separately and never inflate the stable count.
   const aux = []
@@ -729,7 +772,12 @@ function relevantHint (themes, userText, now = Date.now()) {
   const parts = []
   for (const { t, state } of scored) {
     if (parts.join('；').length >= HINT_LIMIT - 12) break
-    if (state === 'current') parts.push('这条印象已明确改口，按当前状态理解，旧偏好仅作历史')
+    const relationKinds = t.relationKinds || []
+    if (relationKinds.includes('boundary') && (state === 'formed' || state === 'tentative' || state === 'current')) parts.push('这条相处边界有来源，先尊重分寸，不冒失推进')
+    else if (relationKinds.includes('repair') && state === 'formed') parts.push('这条修复记录有来源，按已经说开后的状态相处，不翻旧账')
+    else if (relationKinds.includes('commitment') && state === 'formed') parts.push('这条共同约定有来源，按当前约定自然接续，不把旧约定硬套到今天')
+    else if (relationKinds.includes('communication') && (state === 'formed' || state === 'tentative')) parts.push('这条交流习惯有来源，按他的分寸沟通，当前话语优先')
+    else if (state === 'current') parts.push('这条印象已明确改口，按当前状态理解，旧偏好仅作历史')
     else if (state === 'conflict') parts.push('关于这条他给过相反说法，先别当定论，自然确认一下')
     else if (state === 'temporary') parts.push('只当短期状态，别当成长期认识或定论')
     else if (state === 'formed') parts.push('可以自然顾及这条已经形成的观察（但允许他哪天改主意）')
@@ -788,7 +836,7 @@ function clusterGroups (items, now = Date.now()) {
       if (!g) {
         g = {
           conceptId: m.conceptId,
-          concepts: [{ id: m.conceptId, label: m.label }],
+          concepts: [{ id: m.conceptId, label: m.label, relation: m.relation || null }],
           items: [],
           canonicalKey: 'concept:' + m.conceptId
         }
@@ -804,6 +852,7 @@ function clusterGroups (items, now = Date.now()) {
         polarity: m.polarity,
         uncertain: m.uncertain,
         currentCorrection: m.currentCorrection === true,
+        relation: m.relation || null,
         localCues: m.cues
       })
     }
@@ -839,7 +888,7 @@ function clusterGroups (items, now = Date.now()) {
       for (const x of entry.grams) best.g.grams.add(x)
       best.g.canonicalKey = lexicalKey(best.g.items)
     } else {
-      lexicalGroups.push({ conceptId: null, concepts: [], items: [row], grams: new Set(entry.grams), canonicalKey: lexicalKey([row]) })
+    lexicalGroups.push({ conceptId: null, concepts: [], items: [row], grams: new Set(entry.grams), canonicalKey: lexicalKey([row]) })
     }
   }
   rawThemes.push(...lexicalGroups)

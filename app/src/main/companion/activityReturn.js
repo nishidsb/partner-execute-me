@@ -108,4 +108,25 @@ function clearTrouble(proj,{now=Date.now()}={}){
  }catch{}
  return n
 }
-module.exports={verified,raise,cancel,pending,current,delivered,TTL,raiseTrouble,clearTrouble}
+/* A direct user refusal is an owner settlement, not a second queue.  Only
+   current workspace/role candidates are touched, and the underlying activity
+   receives the same return receipt used by the normal outlet. */
+function dropUserDeclined({dir,roleId,activityId='',now=Date.now(),why='user-declined'}={}){
+ if(typeof dir!=='string'||!dir||typeof roleId!=='string'||!roleId)return 0
+ let n=0
+ try{
+  for(const item of expression.list({dir})){
+   if(!['activity-done','activity-trouble'].includes(item.kind)||!['pending','claimed'].includes(item.status))continue
+   if(item.roleId!==roleId||path.resolve(item.workspace||'')!==path.resolve(dir))continue
+   const id=String(item.data?.activityId||'')
+   if(activityId&&id!==String(activityId))continue
+   const settled=expression.settle({dir,id:item.id,status:'dropped',why,by:'user',now})
+   if(settled?.ok){
+    if(id)activity.noteReturn(id,{dir,status:'dropped',why,now})
+    n++
+   }
+  }
+ }catch{}
+ return n
+}
+module.exports={verified,raise,cancel,pending,current,delivered,TTL,raiseTrouble,clearTrouble,dropUserDeclined}

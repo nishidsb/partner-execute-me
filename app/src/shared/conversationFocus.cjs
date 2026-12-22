@@ -53,9 +53,13 @@ function create () {
     if (!live(slot, now) || slot.pending || slot.roleId !== roleId || slot.workspace !== workspace ||
         slot.generation !== generation || slot.channel !== channel) clear()
     const mode = intent(text)
+    // Preserve the bound source on a dismissal long enough for the host to
+    // settle an in-flight activity share.  The slot itself is still cleared
+    // immediately, so a generic topic change cannot be replayed later.
+    const previous = slot?.activityId || ''
     if (mode === 'drop' || mode === 'other-owner') clear()
     if (slot) slot.lastAt = now
-    return { roleId, workspace, mode, previous: slot?.activityId || '' }
+    return { roleId, workspace, mode, previous }
   }
   function observe (request, selected, scope, channel, turnId, now) {
     if (!selected || request.mode === 'drop') return clear()
@@ -84,4 +88,13 @@ function create () {
   return { select, observe, delivered, clear }
 }
 
-module.exports = { create, intent, canDiscuss }
+// Explicitly activity-directed dismissals are separate from generic
+// conversation changes ("换个话题", "算了").  The host uses this narrow
+// predicate only when no activity focus is currently bound.
+function activityDrop (text) {
+  const t = String(text || '').trim()
+  if (!t || intent(t) !== 'drop') return false
+  return /(?:稿子|稿件|作品|手记|笔记|你写的|你那篇|你写那篇|写的东西|读的材料|阅读材料|你做的(?:东西|项目)?|这份稿|那份稿)/u.test(t)
+}
+
+module.exports = { create, intent, canDiscuss, activityDrop }

@@ -98,6 +98,69 @@ const RULES = [
   { re: /(多打招呼|主动问好|每次回来.*(说|迎))/u, scope: 'greeting', action: 'more', why: '多打招呼' }
 ]
 
+/*
+ * All four interaction surfaces share the same polarity pass.  Keeping this
+ * separate from the legacy RULES table is intentional: the table is part of
+ * the on-disk/consumer contract, while this pass resolves the Chinese scope
+ * and polarity before a narrower historical rule can accidentally win (for
+ * example “别不好意思追问我” must be more-question, not less-question).
+ */
+const POLITE_NEGATION_RE = /(?:别|不要|不用|不必|无须|无需|少)[^，。！？；;]{0,14}(?:客气|不好意思|害羞|见外|拘束|拘谨|局促|扭捏|腼腆|生分|外道|怕麻烦|嫌(?:我|你)?(?:烦|麻烦)|担心|害怕|不敢|不愿|怕|过意不去|介意|在意|在乎)/u
+const OBLIGATION_RE = /(?:别|不要|不用|不必|无须|无需)[^，。！？；;]{0,5}(?:忘(?:了|记)?|记得|忘记)[^，。！？；;]{0,16}/u
+const OPPOSITE_QUANTITY_RE = /(?:别|不要|不用|不必|无须|无需)[^，。！？；;]{0,4}(?:少|减少|降低)/u
+/* Keep the second negation adjacent to the requested action.  A broad
+   “别…不…” match misread ordinary adverbs such as 动不动/不方便 as a double
+   negative and flipped direct-less requests into more. */
+const DOUBLE_NEGATIVE_RE = /(?:别|不要|不用|不必|无须|无需)[^，。！？；;]{0,4}(?:不(?:再|要|用)?)(?:多|少|找|提醒|催|问|追问|说|聊|打招呼|问好|关心|叫|弹窗)/u
+const POLARITY_NEGATIVE_RE = /(?:别|不要|不用|不必|无须|无需|少|减少|降低|安静|静一点)/u
+const POLARITY_POSITIVE_RE = /(?:多|主动|勤一点|频繁一点|积极一点|热情一点|经常|每次|总是)/u
+
+function structuredRule (t) {
+  const has = (re) => re.test(t)
+  /* Explicit object words take precedence over broad “说/问” cues. */
+  const nudge = /提醒|催我|催促|打扰|弹窗|叫我|找我/u
+  const question = /追问|问问?我|盘问|打听|多关心我|关心我/u
+  const greeting = /打招呼|打声招呼|问好|迎我|问候|早安|晚安|回来|进门|回家/u
+  const proactive = /自语|搭话|聊天|多聊|多分享|多说|说说话|说话|讲讲|安静|静一点/u
+
+  let scope = null
+  if (has(nudge)) scope = 'nudge'
+  else if (has(question)) scope = 'question'
+  /* A return/home cue plus a speaking cue is a greeting request.  Without a
+     return cue, ordinary “多说/多聊” stays on proactive. */
+  else if (has(/打招呼|打声招呼|问好|迎我|问候|早安|晚安/u) ||
+      (has(/回来|进门|回家/u) && has(/说|讲|聊/u))) scope = 'greeting'
+  else if (has(proactive)) scope = 'proactive'
+  if (!scope) return null
+
+  const target = {
+    nudge: '提醒',
+    question: '多问一点',
+    proactive: '多说一点',
+    greeting: '多打招呼'
+  }
+
+  /* “别忘了/不要忘了” and “别不…” are obligations/double negatives. */
+  if (has(OBLIGATION_RE) || has(OPPOSITE_QUANTITY_RE) || has(DOUBLE_NEGATIVE_RE)) {
+    return { scope, action: 'more', why: target[scope] }
+  }
+  /* A politeness/hesitation negation governs the following positive action,
+     even where “多” is omitted: “别不好意思追问我”. */
+  if (has(POLITE_NEGATION_RE)) {
+    return { scope, action: 'more', why: target[scope] }
+  }
+
+  /* Direct negative/quantity requests are less.  Check this before a generic
+     positive cue so “不要多提醒我” cannot become more. */
+  if (has(POLARITY_NEGATIVE_RE)) {
+    return { scope, action: 'less', why: scope === 'proactive' ? '安静一点' : scope === 'question' ? '少追问' : scope === 'greeting' ? '少打招呼' : '少提醒' }
+  }
+  if (has(POLARITY_POSITIVE_RE)) {
+    return { scope, action: 'more', why: target[scope] }
+  }
+  return null
+}
+
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
 const txt = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim()
 const legacyRetentionOf = (item) => {
@@ -189,6 +252,10 @@ function extract (text, ctx) {
   const live = items.filter((i) => activeAt(i, now))
   if (QUOTE_RE.test(t)) return []          // 「他说让我少说话」不是他的要求
   if (HYPOTHETICAL_RE.test(t)) return []   // 「如果我说少提醒，你会怎样」
+  /* “别/不要取消……” is a refusal to revoke the existing preference, not a
+     new less/more request.  Keep this guard ahead of scope/polarity parsing,
+     including when a leading “以后” would otherwise make it look sustained. */
+  if (NEGATED_REVOKE_RE.test(t)) return []
 
   const sustained = SUSTAIN_RE.test(t)
   const scene = sceneFromText(t)
@@ -214,11 +281,13 @@ function extract (text, ctx) {
   /* 纠正：「其实你可以多说一点」——短句、没有场景词，但有明确方向 + 刚才那条同面偏好 */
   const isCorrection = CORRECT_RE.test(t) ||
     (!sustained && !TRANSIENT_RE.test(t) && !sceneFromText(t).match(/^(work|leisure)$/) && live.length > 0 && t.length <= 24)
-  let target = null
-  for (const r of RULES) {
-    if (!r.re.test(t)) continue
-    if (!target) target = r
-    /* 同一作用面只取第一条命中的规则（双否规则已经排在前面） */
+  let target = structuredRule(t)
+  if (!target) {
+    for (const r of RULES) {
+      if (!r.re.test(t)) continue
+      if (!target) target = { scope: r.scope, action: r.action, why: r.why }
+      /* 同一作用面只取第一条命中的规则（双否规则已经排在前面） */
+    }
   }
   if (!target) return []
 
