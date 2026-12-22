@@ -129,4 +129,13 @@ function dropUserDeclined({dir,roleId,activityId='',now=Date.now(),why='user-dec
  }catch{}
  return n
 }
-module.exports={verified,raise,cancel,pending,current,delivered,TTL,raiseTrouble,clearTrouble,dropUserDeclined}
+// Both the direct Session focus path and non-Session user ingress use this
+// owner command. A refusal about somebody else's work never borrows a focus.
+function userDeclined({dir,roleId,text,focus,now=Date.now()}={}){
+ const topic=require('../../shared/conversationFocus.cjs')
+ if(!topic.directDrop(text))return 0
+ const bound=focus?.mode==='drop'&&focus.roleId===roleId&&focus.workspace===dir&&focus.previous
+ if(!bound&&!topic.activityDrop(text))return 0
+ return dropUserDeclined({dir,roleId,activityId:bound||'',now,why:'user-declined'})
+}
+module.exports={verified,raise,cancel,pending,current,delivered,TTL,raiseTrouble,clearTrouble,dropUserDeclined,userDeclined}

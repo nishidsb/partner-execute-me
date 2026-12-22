@@ -80,7 +80,7 @@ const SCENARIOS = [
   { name: 'stale', entries: [{ text: '他特别喜欢吃辣', observedAt: PART.old }, { text: '他爱吃辣，也愿意尝试不同川菜', observedAt: PART.old }], query: '周末想吃川菜，你怎么看？', state: 'stale', words: ['待复验', '有限参考'] },
   { name: 'tentative', entries: [{ text: '他喜欢读唐诗', observedAt: PART.fresh }], query: '读唐诗怎么样？', state: 'tentative', words: ['一次观察', '别当定论'] },
   { name: 'uncertain', entries: [{ text: '他好像挺喜欢喝咖啡', observedAt: PART.fresh }], query: '来杯咖啡吗？', state: 'tentative', words: ['别当定论'] },
-  { name: 'current', entries: [{ text: '他喜欢喝咖啡', observedAt: PART.fresh }, { text: '他以前喜欢喝咖啡，现在不喜欢了', observedAt: PART.fresh }], query: '来杯咖啡吗？', state: 'current', words: ['明确改口', '旧偏好仅作历史'] },
+  { name: 'current', entries: [{ text: '他喜欢喝咖啡', observedAt: PART.fresh }, { text: '他以前喜欢喝咖啡，现在不喜欢了', observedAt: PART.fresh + 1 }], query: '来杯咖啡吗？', state: 'current', words: ['明确改口', '旧偏好仅作历史'] },
   { name: 'conflict', entries: [{ text: '他喜欢喝咖啡', observedAt: PART.fresh }, { text: '他讨厌喝咖啡', observedAt: PART.fresh }], query: '来杯咖啡吗？', state: 'conflict', words: ['先别当定论', '自然确认一下'] },
   { name: 'temporary', entries: [{ text: '他此刻突然很想吃甜食', kind: 'temporary', observedAt: PART.fresh }], query: '现在想吃点甜食吗？', state: 'temporary', words: ['短期状态', '别当成长期'] },
   { name: 'speculative', entries: [{ text: '他可能喜欢养小猫', kind: 'inferred' }], query: '要不要养小猫？', state: 'speculative', words: ['推测'] },

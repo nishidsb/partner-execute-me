@@ -145,14 +145,20 @@ function create ({ budget, bus, config, isAway, models, resources, localTask, st
   function open (selected) {
     const scene = selected?.cloud && budget.begin()
     let failed = false
+    const yieldError = why => Object.assign(Error('writing-yield'), { code: 'WRITING_YIELD', why: String(why || 'writing-yield') })
     async function write (args) {
       const check = () => {
-        args.signal?.throwIfAborted()
-        if (failed || !allowed() || (selected?.local && bus.isGamePeriod()) || (args.runtimeAdmission && !args.runtimeAdmission()?.ok)) throw Error('writing-yield')
+        if (args.signal?.aborted) throw yieldError('cancelled')
+        if (failed || !allowed()) throw yieldError('writing-yield')
+        if (selected?.local && bus.isGamePeriod()) throw yieldError('game-yield')
+        if (args.runtimeAdmission) {
+          const gate = args.runtimeAdmission()
+          if (!gate?.ok) throw yieldError(gate?.why)
+        }
       }
       check()
       if (selected?.local) return localTask().run({ ...args, taskKind: 'writing', stageModel: selected.local })
-      if (!scene) throw Error('writing-unavailable')
+      if (!scene) throw yieldError('writing-unavailable')
       if (!scene.remaining()) throw Error('writing-call-limit')
       const c = config()
       const signal = AbortSignal.any([args.signal, AbortSignal.timeout(45000)].filter(Boolean))
@@ -167,8 +173,12 @@ function create ({ budget, bus, config, isAway, models, resources, localTask, st
           requireTerminal: true, noRetry: true, maxRounds: 1, beforeRequest () {
             check(); signal.throwIfAborted()
             const live = config()
-            if (sent || !cloudReady(live) || ['apiBaseUrl', 'apiModel', 'apiKey'].some(k => live[k] !== c[k])) throw Error('writing-route-changed')
-            scene.charge(isAway()); sent = true
+            if (sent || !cloudReady(live) || ['apiBaseUrl', 'apiModel', 'apiKey'].some(k => live[k] !== c[k])) throw yieldError('writing-route-changed')
+            try { scene.charge(isAway()) } catch (error) {
+              if (['writing-quota', 'writing-scene-expired'].includes(error?.message)) throw yieldError(error.message)
+              throw error
+            }
+            sent = true
           } })
         check(); signal.throwIfAborted()
         const text = result?.content
@@ -176,11 +186,12 @@ function create ({ budget, bus, config, isAway, models, resources, localTask, st
         if (args.grounding && !grounding.validate(text, args.grounding).ok) throw Error('unsupported-detail')
         args.onDelta?.(text)
         return { content: text, finishReason: 'stop' }
-      } catch {
+      } catch (error) {
         failed = true
         // Providers can echo request fragments in their error body. Neither
         // the activity ledger nor the stage log needs that response.
-        if (args.signal?.aborted) throw Error('writing-yield')
+        if (error?.code === 'WRITING_YIELD') throw error
+        if (args.signal?.aborted) throw yieldError('cancelled')
         throw Error(signal.aborted ? 'writing-timeout' : 'cloud-writing-failed')
       }
     }

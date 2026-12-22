@@ -34,7 +34,7 @@ function paused (ws, why, at, extra = {}) {
   }
 }
 
-test('H1.6-trouble: 七种真实写作失败各登记一条有界候选；固定原因不泄漏旧正文；45 分钟后不补演；每角色每日最多一条', (t) => {
+test('H1.6-trouble: 五种真实写作失败各登记一条有界候选；固定原因不泄漏旧正文；45 分钟后不补演；每角色每日最多一条', (t) => {
   const k = expression.KINDS['activity-trouble']
   assert.ok(k)
   assert.equal(k.priority, 2)
@@ -46,9 +46,7 @@ test('H1.6-trouble: 七种真实写作失败各登记一条有界候选；固定
     'empty-output': /写出来的内容是空的/,
     'save-failed': /这一次没能保存进文件/,
     'duplicate-output': /写出来的内容和之前重复了/,
-    'phase-save-failed': /这一阶段的写作进展没保存成功/,
-    'local-writing-paused': /写作没有完成，只保留到上次保存的进度/,
-    'local-4b-writing-unavailable': /当时没有可用的写作通道/
+    'phase-save-failed': /这一阶段的写作进展没保存成功/
   }
   for (const [why, re] of Object.entries(expected)) {
     const ws = workspace(t)
@@ -86,7 +84,7 @@ test('H1.6-trouble: 七种真实写作失败各登记一条有界候选；固定
 })
 
 test('H1.6-trouble 配对反例：非失败暂停/完成/放下/运行中/非写作/项目稿/坏身份/未来时间/未知原因不产生；成功后收起', (t) => {
-  for (const why of ['user-talking', 'user-interrupt', 'human-return', 'game', 'role-switch', 'app-restart', 'interrupted', 'artifact-conflict', 'paused', 'unknown-why', '']) {
+  for (const why of ['local-writing-paused', 'local-4b-writing-unavailable', 'user-present', 'stage-unavailable', 'user-talking', 'user-interrupt', 'human-return', 'game', 'role-switch', 'app-restart', 'interrupted', 'artifact-conflict', 'paused', 'unknown-why', '']) {
     const ws = workspace(t)
     assert.equal(returns.raiseTrouble(paused(ws, why, T), { now: T + 1000 }), null, 'non-failure pause must not raise: ' + JSON.stringify(why))
   }

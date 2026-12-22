@@ -51,6 +51,8 @@ function fixture () {
     Date: FixedDate,
     character: { get: id => cards.find(c => c.id === (id || active)) || cards.find(c => c.id === active), list: () => cards },
     dailyState, sleepPolicy, goalsMod: goals, userEvents, selfMod: self,
+    dayflow: require('../src/main/companion/dayflow'),
+    dpSpaceDir: ws => path.join(ws, 'synthetic-space'),
     curWsDir: workspaces[active],
     nudgeRec: { workspace: workspaces[active], sleepArmed: 1, sleepEvent: { at: now - 1000 } },
     inner: {
@@ -68,7 +70,8 @@ function fixture () {
       onUserText: text => desktopReads.push({ active, text }),
       block: ({ roleId }) => roleId + '-DESKTOP'
     }),
-    require: id => id === '../assistant' ? { workspaceDirFor: role => workspaces[role] || '' }
+    require: id => id === './activityReturn' ? require('../src/main/companion/activityReturn')
+      : id === '../assistant' ? { workspaceDirFor: role => workspaces[role] || '' }
       : id === './continuityContext' ? continuity
         : id === './touchFacts' ? touchFacts
         : id === './materialFacts' ? require('../src/main/companion/materialFacts')
@@ -121,6 +124,7 @@ test('production life callback → real Session provider: inactive B gets B days
   try {
     await h.create('role-b').send('我们认识几天了，还记得自己的目标和这一周吗？')
     const system = h.captured[0].messages[0].content
+    assert.ok(system.includes(require('../src/main/companion/dayflow').nowBlockOf(f.now)))
     assert.match(system, /认识第 3 天/)
     assert.match(system, /role-b-GOAL/)
     assert.match(system, /role-b-WEEK-memory/)
@@ -131,6 +135,55 @@ test('production life callback → real Session provider: inactive B gets B days
     assert.equal(blocks.justsaid, undefined)
     assert.equal(blocks.desktopActivity, undefined)
     assert.equal(f.desktopReads.length, 0, 'an inactive Session must not correct the active desktop observer')
+  } finally { h.mod.setLifeBlocks(null); f.close() }
+})
+
+test('H1.8 S08 production life callback → Session: activity refusal settles the owner; other topics and owners survive', async () => {
+  const f = fixture(), h = await sessionFixture(f)
+  const activity = require('../src/main/companion/activity')
+  const returns = require('../src/main/companion/activityReturn')
+  const expression = require('../src/main/companion/expression')
+  const dir = f.workspaces['role-a'], now = Date.now()
+  const raise = (id, kind = 'activity-done', roleId = 'role-a', workspace = dir, activityId = 'unseen') => expression.raise({
+    dir, id, kind, roleId, workspace, sourceAt: now, now,
+    evidence: [{ label: 'synthetic', value: id, source: 'test', at: now }], data: { activityId }
+  })
+  try {
+    raise('unseen')
+    raise('other-role', 'activity-done', 'role-b')
+    raise('other-workspace', 'activity-done', 'role-a', f.workspaces['role-b'])
+    const session = h.create('role-a')
+    const scope = { roleId: 'role-a', workspace: dir, generation: 's08' }
+    const send = async text => {
+      const r = await session.send(text, { turnScope: scope, focusChannel: 'desktop', isCurrent: () => true })
+      session.conversationFocus.delivered(r.turnId, Date.now())
+      return r
+    }
+    await send('午饭吃什么？')
+    await send('算了，换个话题吧')
+    assert.equal(expression.list({dir}).find(x => x.id === 'unseen').status, 'pending')
+    await send('不想听朋友的稿子了')
+    assert.equal(expression.list({dir}).find(x => x.id === 'unseen').status, 'pending')
+    await send('不想听稿子了')
+    assert.equal(expression.list({dir}).find(x => x.id === 'unseen').dropWhy, 'user-declined')
+    assert.equal(expression.list({dir}).filter(x => x.status === 'pending').length, 2)
+
+    const p = activity.begin({ dir, workspace: dir, roleId: 'role-a', kind: 'files', now: f.now - 1000,
+      subject: '合成阅读材料', goal: {type: 'activity'}, reason: '核对合成材料', nextStep: '摘录' })
+    activity.step(p.activityId, {dir, now: f.now, depth: 'skimmed', text: '核对了合成材料的章节顺序'})
+    await send('你在做什么？')
+    assert.match(h.captured.at(-1).messages[0].content, /自己的事·真实账本检查点/)
+    raise('bound', 'activity-trouble', 'role-a', dir, p.activityId)
+    raise('another-unseen')
+    expression.claim({dir, id: 'bound', by: 'chatter', roleId: 'role-a', workspace: dir, now})
+    assert.equal(returns.userDeclined({dir, roleId: 'role-a', text: '如果我说不想听稿子了呢', focus: {mode: 'drop', roleId: 'role-a', workspace: dir, previous: p.activityId}, now}), 0)
+    assert.equal(expression.list({dir}).find(x => x.id === 'bound').status, 'claimed')
+    await send('不聊这个了')
+    assert.equal(expression.list({dir}).find(x => x.id === 'bound').dropWhy, 'user-declined')
+    assert.equal(activity.current(dir).returnEvent.why, 'user-declined')
+    assert.equal(expression.list({dir}).find(x => x.id === 'another-unseen').status, 'pending')
+    assert.equal(returns.userDeclined({dir, roleId: 'role-a', text: '别提你写的东西了', now}), 1)
+    assert.equal(returns.userDeclined({dir, roleId: 'role-a', text: '别提你写的东西了', now}), 0, 'owner settlement is idempotent')
   } finally { h.mod.setLifeBlocks(null); f.close() }
 })
 

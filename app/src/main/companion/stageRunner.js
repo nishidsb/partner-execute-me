@@ -84,9 +84,10 @@ function noteBodyOf (r) {
 const WRITING_YIELD_WHY = new Set([
   'writing-yield', 'human-return', 'user-talking', 'user-interrupt', 'game',
   'game-yield', 'resource-busy', 'busy', 'focused', 'user-sleep', 'sleep',
-  'system-paused', 'cancelled', 'stopped', 'stop-unconfirmed', 'role-switch', 'activity-changed',
+  'system-paused', 'cancelled', 'stopped', 'role-switch', 'activity-changed',
   'space-changed', 'presence-unknown', 'runtime-unavailable', 'writing-unavailable',
-  'provider-unavailable'
+  'provider-unavailable', 'user-present', 'stage-unavailable', 'paused', 'locked',
+  'input-unavailable', 'input-unknown', 'model-admission-unavailable', 'full-screen', 'fullscreen'
 ])
 function writingYieldWhy (why) {
   const value = String(why || '').trim()
@@ -94,11 +95,11 @@ function writingYieldWhy (why) {
   if (WRITING_YIELD_WHY.has(value)) return value
   // localTalkTask prefixes route-level reasons in its result; do not let those
   // environmental reasons become a synthetic local-writing-paused failure.
-  if (/^(?:local-4b-writing-)?(?:game(?:-yield)?|resource-busy|user-(?:talking|interrupt)|human-return|presence-unknown|system-paused|cancelled|stopped|stop-unconfirmed|provider-unavailable|writing-unavailable)$/.test(value)) return value.replace(/^local-4b-writing-/, '')
+  if (/^(?:local-4b-writing-)?(?:game(?:-yield)?|resource-busy|user-(?:talking|interrupt)|human-return|presence-unknown|system-paused|cancelled|stopped|provider-unavailable|writing-unavailable)$/.test(value)) return value.replace(/^local-4b-writing-/, '')
   return ''
 }
-function markWritingYield (ctx, why) {
-  const value = writingYieldWhy(why)
+function markWritingYield (ctx, why, gateDenied = false) {
+  const value = gateDenied ? String(why || 'writing-yield').slice(0, 80) : writingYieldWhy(why)
   if (!value) return false
   ctx.interrupted = ctx.interrupted || value
   ctx.pausedNote = ctx.pausedNote || '当前写作在检查点先让位（' + value + '），此前进度保留'
@@ -111,18 +112,31 @@ async function writeUnit (ctx, args) {
   }
   const signal = AbortSignal.any([ctx.controller.signal, args.signal].filter(Boolean))
   try { signal.throwIfAborted() } catch (e) { markWritingYield(ctx, ctx.interrupted || e?.message); throw e }
-  const runtimeAdmission = args.runtimeAdmission || ctx.writingGate
-  const admitted = runtimeAdmission?.() || { ok: false, why: 'runtime-unavailable' }
-  if (!admitted.ok) {
-    const yielded = markWritingYield(ctx, admitted.why)
-    throw Error(yielded ? 'writing-yield' : String(admitted.why || 'writing-unavailable'))
+  // Remember every denial at its source. A writer may catch a denied admission
+  // and return after the gate reopens; it still cannot adopt that output.
+  const gateOf = args.runtimeAdmission || ctx.writingGate
+  const runtimeAdmission = () => {
+    const gate = gateOf?.() || { ok: false, why: 'writing-yield' }
+    if (!gate.ok) markWritingYield(ctx, gate.why, true)
+    return gate
   }
-  const r = await ctx.writer.write({ ...args, signal, runtimeAdmission, taskKind: 'writing',
-    onDelta: text => {
-      const gate = ctx.writingGate()
-      if (!signal.aborted && gate.ok) args.onDelta?.(text)
-      else markWritingYield(ctx, gate.why)
-    } })
+  const admitted = runtimeAdmission()
+  if (!admitted.ok) throw Error('writing-yield')
+  let r
+  try {
+    r = await ctx.writer.write({ ...args, signal, runtimeAdmission, taskKind: 'writing',
+      onDelta: text => {
+        const gate = ctx.writingGate()
+        if (!signal.aborted && gate.ok && !ctx.interrupted) args.onDelta?.(text)
+        else if (!gate.ok) markWritingYield(ctx, gate.why, true)
+      } })
+  } catch (error) {
+    if (error?.code === 'WRITING_YIELD') markWritingYield(ctx, error.why, true)
+    else markWritingYield(ctx, error?.message)
+    // An adapter's transport wrapper must not hide a currently denied gate.
+    runtimeAdmission()
+    throw error
+  }
   // A gate can close during the final provider chunk and reopen before the
   // promise resolves. The first observed yield still owns this write; never
   // let a late successful result cross the save boundary.
@@ -130,9 +144,10 @@ async function writeUnit (ctx, args) {
   try { signal.throwIfAborted() } catch (e) { markWritingYield(ctx, ctx.interrupted || e?.message); throw e }
   const finalGate = ctx.writingGate()
   if (!finalGate.ok) {
-    const yielded = markWritingYield(ctx, finalGate.why)
-    throw Error(yielded ? 'writing-yield' : String(finalGate.why || 'writing-unavailable'))
+    markWritingYield(ctx, finalGate.why, true)
+    throw Error('writing-yield')
   }
+  if (r?.yielded === true) { markWritingYield(ctx, r.yieldWhy || r.reason, true); throw Error('writing-yield') }
   if (r && r.reason) {
     const why = writingYieldWhy(r.reason)
     if (why) { markWritingYield(ctx, why); throw Error('writing-yield') }
@@ -629,7 +644,7 @@ function create (deps) {
       if (yieldForUser(ctx)) return ''
       return noteBodyOf(result)
     } catch (e) {
-      if (!ctx.interrupted) { ctx.failed = ctx.failed || 'local-writing-paused'; ctx.failNote = ctx.failNote || String(e.message).slice(0, 100) }
+      if (!ctx.interrupted) { ctx.failed = ctx.failed || 'gen-failed'; ctx.failNote = ctx.failNote || String(e.message).slice(0, 100) }
       return ''
     } finally { ctx.waitMs += Math.max(0, monoNow() - start) }
   }
@@ -952,7 +967,7 @@ function create (deps) {
         return ''
       }
       log('[stage] 写作流失败: ' + String(e && e.message).slice(0, 90))
-      ctx.failed = 'local-writing-paused'
+      ctx.failed = 'gen-failed'
       ctx.failNote = '写作未完成，保留上次已保存进度'
       return ''
     } finally {
@@ -1727,7 +1742,11 @@ function create (deps) {
       material: plan.material || null,
       afterglow: String(plan.afterglow || '')   // H1.5：只有余温偏向真正改了这一场才带（如 afterglow-settle）
     }
-    ctx.writingGate = () => workScopeAllowed(ctx)
+    ctx.writingGate = () => {
+      const gate = workScopeAllowed(ctx)
+      if (!gate.ok) markWritingYield(ctx, gate.why, true)
+      return gate
+    }
     const t0Mono = performance.now() // Legacy rest scenes retain their duration accounting.
     const workStartMono=monoNow()
     measuredCtx=ctx

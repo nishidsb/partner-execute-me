@@ -179,7 +179,7 @@ function estimateWork({kind,targetChars,rand=Math.random}={}) {
   const n=({files:10,bili:15,daze:5})[kind]||15;return{minMs:0,maxMs:n*60000,expectedMs:n*60000,source:'activity-work-unit'}
 }
 function accrue(p,t){if(p.status==='running'&&!p.workPlan?.supervised)p.workedMs=(Number(p.workedMs)||0)+Math.max(0,t-(Number(p.workAt)||p.updatedAt||t));p.workAt=t;return p}
-function noteReturn(id,o={}){const p=getById(o.dir,id);if(!p)return null;p.returnEvent={status:o.status||'pending',at:Number(o.now)||Date.now(),traceId:o.traceId||''};save(o.dir,p);appendLedger(o.dir,'return',p,p.returnEvent.at);return p}
+function noteReturn(id,o={}){const p=getById(o.dir,id);if(!p)return null;p.returnEvent={status:o.status||'pending',at:Number(o.now)||Date.now(),traceId:o.traceId||'',...(o.why?{why:String(o.why)}:{})};save(o.dir,p);appendLedger(o.dir,'return',p,p.returnEvent.at);return p}
 function digest(text){return crypto.createHash('sha256').update(text).digest('hex')}
 function artifactSnapshot(file,root){
   const abs=path.resolve(file),base=fs.realpathSync(root),real=fs.realpathSync(abs)
@@ -1000,9 +1000,7 @@ const FAILURE_WHY_LABEL = {
   'empty-output': '写出来的内容是空的',
   'save-failed': '这一次没能保存进文件',
   'duplicate-output': '写出来的内容和之前重复了',
-  'phase-save-failed': '这一阶段的写作进展没保存成功',
-  'local-writing-paused': '写作没有完成，只保留到上次保存的进度',
-  'local-4b-writing-unavailable': '当时没有可用的写作通道'
+  'phase-save-failed': '这一阶段的写作进展没保存成功'
 }
 
 /** Host work facts for a personal note; document prose is never actor evidence. */

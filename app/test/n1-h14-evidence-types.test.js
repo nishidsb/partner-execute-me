@@ -84,6 +84,63 @@ function buildV1 (w, entries, roleId = w.role, workspace = w.ws) {
     ...items.map(i => '- [' + i.date + '] ' + i.text)].join('\n') + '\n'
 }
 
+test('production relationship sources keep unresolved repair, proposed promise and boundary distinct', async t => {
+  const w = world(t), now = Date.now()
+  const notes = [
+    '我们关于催问的误会还没有说开',
+    '我们希望约定睡前互道晚安',
+    '我们的边界是不要催问'
+  ]
+  for (const [i, note] of notes.entries()) {
+    const result = await w.host({note, kind: 'explicit', quote: note}, {provenance: w.prov('合成原话：' + note, now - 3000 + i)})
+    assert.equal(result.ok, true)
+    assert.equal(result.grantedKind, 'explicit')
+  }
+  const read = () => relation.build({wsDir: w.ws, roleId: w.role, userText: '催问和晚安的约定怎么相处', memory, now})
+  const before = snapshotTree(w.root), out = read()
+  assert.ok(out.themes.some(x => x.relationStatus === 'unresolved'))
+  assert.ok(out.themes.some(x => x.relationKinds.includes('commitment') && x.relationStatus === 'pending'))
+  assert.ok(out.themes.some(x => x.relationStatus === 'boundary'))
+  assert.ok(!out.themes.some(x => x.relationStatus === 'repaired' || x.relationStatus === 'agreed'))
+  assert.doesNotMatch(out.block + out.hint, /关系·已核实|已经说开/)
+  assert.deepEqual(snapshotTree(w.root), before)
+  const repair = '我们关于催问的误会已经说开了'
+  assert.equal((await w.host({note: repair, kind: 'explicit', quote: repair}, {provenance: w.prov('合成原话：' + repair, now - 1000)})).grantedKind, 'explicit')
+  assert.ok(read().themes.some(x => x.relationStatus === 'repaired'))
+  assert.equal((await w.host({remove: repair})).ok, true)
+  assert.ok(read().themes.some(x => x.relationStatus === 'unresolved'))
+  assert.equal(read().themes.some(x => x.relationStatus === 'repaired'), false)
+})
+
+test('production pcImpression add/remove: positive current correction supersedes negative and withdrawal restores unchanged source', async t => {
+  const w = world(t), now = Date.now()
+  const original = '他不喜欢喝咖啡'
+  const correction = '他以前不喜欢喝咖啡，现在喜欢了'
+  const add = async (note, observedAt) => {
+    const result = await w.host({note, kind: 'explicit', quote: note}, {provenance: w.prov('合成用户原话：' + note, observedAt)})
+    assert.equal(result.ok, true)
+    assert.equal(result.grantedKind, 'explicit')
+  }
+  await add(original, now - 2000)
+  const originalSource = source.document(w.read(), source.scope(w.role, w.ws)).items[0]
+  await add(correction, now - 1000)
+  const before = snapshotTree(w.root)
+  const out = relation.build({wsDir: w.ws, roleId: w.role, userText: '喝咖啡吗？', memory, now})
+  assert.ok(out.block.includes('[当前·喜欢]'))
+  assert.ok(out.themes.some(x => x.state === 'current' && x.polarity === 1))
+  assert.deepEqual(snapshotTree(w.root), before, 'reading never rewrites original archive or memory')
+  const removed = await w.host({remove: correction})
+  assert.equal(removed.ok, true)
+  assert.equal(removed.removed, 1)
+  const remaining = source.document(w.read(), source.scope(w.role, w.ws)).items.find(x => x.text === original)
+  assert.deepEqual(remaining, originalSource, 'old text and sealed provenance survive unchanged')
+  const afterRemove = snapshotTree(w.root)
+  const restored = relation.build({wsDir: w.ws, roleId: w.role, userText: '喝咖啡吗？', memory, now})
+  assert.equal(restored.themes.find(x => x.conceptIds.includes('coffee')).polarity, -1)
+  assert.equal(restored.block.includes('[当前·喜欢]'), false)
+  assert.deepEqual(snapshotTree(w.root), afterRemove)
+})
+
 function decodeMeta (raw) {
   const line = raw.split(/\r?\n/).find((l) => l.trim().startsWith('<!-- ryza-impression-v2:'))
   assert.ok(line, 'v2 metadata marker present')
@@ -926,7 +983,7 @@ test('mixed reminder ranking: formed+temporary ranks by temporary before ordinar
   // Current and conflict outrank active temporary; their reminders stay unchanged.
   const wCur = world(t)
   assert.equal(wCur.explicit('他喜欢喝咖啡', { observedAt: base }).grantedKind, 'explicit')
-  assert.equal(wCur.explicit('他以前喜欢喝咖啡，现在不喜欢了', { observedAt: base }).grantedKind, 'explicit')
+  assert.equal(wCur.explicit('他以前喜欢喝咖啡，现在不喜欢了', { observedAt: base + 1 }).grantedKind, 'explicit')
   assert.equal(wCur.apply({ note: '他今天有点不想喝咖啡', kind: 'temporary', quote: '今天有点不想喝咖啡' }, { turnText: '我今天有点不想喝咖啡。', observedAt: base, now: base }).grantedKind, 'temporary')
   const cur = relation.build({ wsDir: wCur.ws, roleId: wCur.role, userText: '要喝咖啡吗？', memory, now: base + 1000 })
   const curTheme = cur.themes.find(x => x.conceptIds.includes('coffee'))

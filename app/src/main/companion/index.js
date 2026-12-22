@@ -405,16 +405,7 @@ function lifeBlocksNow (roleId, userText, context = {}) {
   // user's words explicitly name the role's writing/work.  Generic topic
   // changes stay conversation-local and must not erase unseen candidates.
   try {
-    const focus = context.focus
-    const focusBound = focus?.mode === 'drop' && focus?.workspace === ws &&
-      focus.roleId === id && focus.previous
-    const explicit = focus?.mode === 'drop' && require('../../shared/conversationFocus.cjs').activityDrop(userText)
-    if (focusBound || explicit) {
-      require('./activityReturn').dropUserDeclined({
-        dir: ws, roleId: id, activityId: focusBound ? focus.previous : '', now,
-        why: 'user-declined'
-      })
-    }
+    require('./activityReturn').userDeclined({dir: ws, roleId: id, text: userText, focus: context.focus, now})
   } catch { }
   try { blocks.timeContext = dayflow.nowBlockOf(now) } catch { }
   try {
@@ -3802,6 +3793,10 @@ function noteOwnActivityIntent (text) {
 
 function onUserSpoke (text, opts) {
   let prefReceipt = null
+  try {
+    const ws = opts?.workspace || curWsDir
+    if (ws === curWsDir) require('./activityReturn').userDeclined({dir: ws, roleId: curRoleId(), text})
+  } catch { }
   require('./inferBus').singleton.cancelBackground('user-talking')
   try { autonomyInst?.pause() } catch { }
   try { stageInst?.invalidate('user-talking') } catch { }

@@ -329,7 +329,7 @@ function startHost (w, over = {}) {
     character:{get:()=>({id:s.scope})},getPresence:()=>({get:()=>({since:start,declaredAway:s.declaredAway})}),
     getRoleAway:()=>({active:()=>false}),activeExpressionGate:()=>({ok:false,why:'focused'}),expression:{raise(){}},
     selfMod:{getTastes:()=>[],promptBlock:()=>''},writeMemoBlock:()=>'',writeMemoSources:()=>({sources:[]}),
-    getGoals:()=>null,getProjects:()=>s.project,log:text=>s.logs.push(text),sayNarration:async()=>{calls.voice++},
+    getGoals:()=>null,getProjects:()=>s.project,getNeeds:()=>require('../src/main/companion/needs').create({wsDir:()=>w.dir}),log:text=>s.logs.push(text),sayNarration:async()=>{calls.voice++},
     getLocalTalkTask:()=>w.localTask,talkResources:{status:()=>s.resources,refresh:async()=>{calls.gpu++}},
     localLlm:{writingModels:()=>s.cfg.localLlmOn?s.models:[],probe:async()=>{calls.probes++;return s.cfg.localLlmOn&&!!s.models.length}},
     require:n=>{assert.ok(modules[n],n);return modules[n]}}

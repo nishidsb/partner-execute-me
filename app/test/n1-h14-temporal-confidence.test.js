@@ -419,7 +419,7 @@ test('reminder precedence: current>conflict>temporary>formed>tentative>stale>spe
   const now = 1800000000000
   const fresh = { observedAt: now, now }
   // current
-  assert.equal(w.explicit('他喜欢喝咖啡', fresh).ok, true)
+  assert.equal(w.explicit('他喜欢喝咖啡', { observedAt: now - 1, now }).ok, true)
   assert.equal(w.explicit('他以前喜欢喝咖啡，现在不喜欢了', fresh).ok, true)
   // conflict
   assert.equal(w.explicit('他特别喜欢听音乐', fresh).ok, true)

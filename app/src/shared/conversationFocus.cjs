@@ -4,7 +4,7 @@
 // old utterance as a query or an instruction. The activity owner supplies facts.
 const TTL_MS = 10 * 60 * 1000
 const RETURN = /^(?:好[的啊]?[,， ]*)?(?:我们|咱们)?(?:还是)?(?:接着|继续|回到|说回|聊回)(?:说说?|聊聊?|谈谈?|讲讲?)?(?:刚才|刚刚|之前|先前|原来)(?:没[说聊讲]完的|[说聊讲]的|那个|那件|那段|的)?(?:话题|事情|事|内容|部分)?(?:接着|继续)?(?:说说?|聊聊?|讲讲?|谈谈?)?(?:吧|呢|呀|啊)?[。！？.!?~～]*$/u
-const DROP = /(?:不想再?|先不|不再|不用再?|别再?|不要再?|停止|算了|不)(?:继续|接着)?(?:说|谈|提|聊|讲|讨论)|换(?:个|一个)?话题|聊点别的|(?:先|就此)(?:放下|放一放|搁置|打住|到这)|到此为止|^(?:算了|打住|不继续了|先这样)[吧了。.!！]*$/u
+const DROP = /(?:不想再?|先不|不再|不用再?|别再?|不要再?|停止|算了|不)(?:继续|接着)?(?:说|谈|提|聊|讲|听|讨论)|换(?:个|一个)?话题|聊点别的|(?:先|就此)(?:放下|放一放|搁置|打住|到这)|到此为止|^(?:算了|打住|不继续了|先这样)[吧了。.!！]*$/u
 const ASIDE = /^(?:顺便|顺带|插(?:一)?句|打断一下|先问|另外问|对了[,，])|[?？吗呢么][。！!]*$/u
 const ACK = /^(?:嗯+|哦+|好[的啊]?|原来如此|知道了|明白了|行|收到|这样啊)[。！.!~～]*$/u
 const SET_ASIDE = /(?:放(?:到|在)?一[边旁]|放一放|搁(?:置|一搁|一边)|[聊谈讲说]到这[里儿]?|到此结束)(?:吧|啦|了|啊)?(?:$|[。！？.!?,，、；;\s])/u
@@ -91,10 +91,16 @@ function create () {
 // Explicitly activity-directed dismissals are separate from generic
 // conversation changes ("换个话题", "算了").  The host uses this narrow
 // predicate only when no activity focus is currently bound.
+function directDrop (text) {
+  const t = String(text || '').trim()
+  if (!t || intent(t) !== 'drop' || otherOwner(t)) return false
+  return !/^[「“"'『>]|(?:如果|假如|假设|要是|比如|例如|他说|她说|朋友说|同事说|小说|台词|引用)|不是.{0,6}(?:不想听|别提|不聊)/u.test(t)
+}
+
 function activityDrop (text) {
   const t = String(text || '').trim()
-  if (!t || intent(t) !== 'drop') return false
+  if (!directDrop(t)) return false
   return /(?:稿子|稿件|作品|手记|笔记|你写的|你那篇|你写那篇|写的东西|读的材料|阅读材料|你做的(?:东西|项目)?|这份稿|那份稿)/u.test(t)
 }
 
-module.exports = { create, intent, canDiscuss, activityDrop }
+module.exports = { create, intent, canDiscuss, activityDrop, directDrop }

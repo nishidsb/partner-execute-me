@@ -66,8 +66,6 @@ const QUOTE_RE = /(他说|她说|他们说|别人说|同事说|朋友说|我妈�
 const HYPOTHETICAL_RE = /(如果|假如|要是|万一|假设)[^。！？]{0,24}(说|让|叫|要求)|会怎样|会怎么办|是不是就/u
 /* 纠正：作用于刚才那条偏好 */
 const CORRECT_RE = /(其实|不过|话说回来|刚刚|刚才|前面|说错|收回|改一下)/u
-/* 撤销 */
-const REVOKE_RE = /(算了|当我没说过|当我没说|取消|撤销|恢复(以前|原来|之前)?那样|改回(以前|原来|之前)?)/u
 /* 显式撤销动词压过“安静”等瞬时护栏；但“别/不要取消…”仍是否定，不算撤销。 */
 const EXPLICIT_REVOKE_RE = /(取消|撤销|恢复(?:以前|原来|之前)?那样|改回(?:以前|原来|之前)?)/u
 const NEGATED_REVOKE_RE = /(?:先别|别再|别|不要|不用|不必|不想|不能|不许|不准|不需要|无需)(?:再|急着|马上)?[^，。！？；,]{0,4}(?:取消|撤销|改回|恢复)/u
@@ -76,89 +74,99 @@ const isExplicitRevoke = (t) => EXPLICIT_REVOKE_RE.test(t) && PREFERENCE_TARGET_
 /* 忙/换题/当下停止：不是对长期相处规则的纠正或撤销 */
 const TRANSIENT_RE = /(换题|换个话题|别问了|别追|别说了|闭嘴|别吵|安静|先别|我(?:有点|在)?忙(?!完|好|结束)|停一下)/u
 
-/* 提取规则：祈使 + 对象。顺序即优先级。 */
-const RULES = [
-  /* 双否要先于单否命中：「不要少提醒」不是「少提醒」 */
-  { re: /(不要|别|不用|别再)[^，。！？]{0,4}(少|减少|降低)[^，。！？]{0,6}(提醒|打扰|催我|叫我|找我|弹窗)/u, scope: 'nudge', action: 'more', why: '别减少提醒' },
-  /* 「别不找我」是双重否定=多找我，不能被下面的单否吞掉。 */
-  { re: /(?:不要|别|不用|别再)(?:再|老是|老|总|总是|一直|经常)?不(?:再|用)?(?:多|来)?找我/u, scope: 'nudge', action: 'more', why: '别不找我' },
-  /* 礼貌/顾虑谓词支配的否定：否定词后可带程度/频率副词与“对我/跟我/给我/和你…”介词短语，
-     礼貌/顾虑谓词可带“我/麻烦我/给我添麻烦”等宾语补语；后面正向“多+对象”是请求 → more，排在泛单否前。 */
-  { re: /(?:不必|不要|不用|别再|别|少)(?:太|过于|这么|那么|老是|总是|总|一直|经常|常常)*(?:[跟对和给与同向为替][我你他她])?(?:太|过于|这么|那么|老是|总是|总|一直|经常|常常)*(?:不好意思|害羞|见外|拘束|拘谨|局促|扭捏|腼腆|矜持|生分|外道|多礼|客气|怕麻烦|嫌(?:我|你)?(?:烦|麻烦)|担心|害怕|不敢|不愿|怕|过意不去|放在心上|介意|在意|在乎)(?:给我添麻烦|给你添麻烦|麻烦我|麻烦你|添麻烦|麻烦|我|你)?[，,、\s]*多(?:提醒|催我|催|找我|找你|打扰|弹窗|叫我)/u, scope: 'nudge', action: 'more', why: '多提醒' },
-  /* 否定直接修饰动作：找我与提醒/打扰/催我/叫我/弹窗一视同仁，中间允许任意不含标点的自然状语（≤20 字）与“多”，排在正向 more 前。 */
-  { re: /(?:别再|不必|不要|不用|别|少|减少)[^，。！？；;,.]{0,20}?(?:多)?(?:提醒|打扰|催我|催|找我|叫我|弹窗)/u, scope: 'nudge', action: 'less', why: '少提醒' },
-  { re: /(提醒|打扰|催)[^，。！？]{0,6}(少一点|少些|少来|别来|不要)/u, scope: 'nudge', action: 'less', why: '少提醒' },
-  { re: /(多提醒|多催|多找我)/u, scope: 'nudge', action: 'more', why: '多提醒' },
-  { re: /(提醒|叫我|找我)[^，。！？]{0,4}(多一点|勤一点|频繁一点)/u, scope: 'nudge', action: 'more', why: '多提醒' },
-  { re: /(别|不要|少)[^，。！？]{0,6}(问|追问|盘问|打听)/u, scope: 'question', action: 'less', why: '少追问' },
-  { re: /(多问|追问多|多关心我)/u, scope: 'question', action: 'more', why: '多问一点' },
-  { re: /(安静|静一点|别说话|少说话|少打扰)/u, scope: 'proactive', action: 'less', why: '安静一点' },
-  { re: /(多说|多讲|多聊|多分享|主动一点|活泼一点)/u, scope: 'proactive', action: 'more', why: '多说一点' },
-  { re: /(别|不用|不要)[^，。！？]{0,6}(打招呼|问好|迎我)/u, scope: 'greeting', action: 'less', why: '少打招呼' },
-  { re: /(多打招呼|主动问好|每次回来.*(说|迎))/u, scope: 'greeting', action: 'more', why: '多打招呼' }
+/* These are lexical action objects, not polarity rules. Every action below
+ * goes through the same clause-local composer; there is no per-surface regex
+ * fallback. Longest matches keep 问好/打声招呼/说说话 intact. */
+const SURFACES = [
+  { scope: 'greeting', re: /打(?:个|声)?招呼|问好|迎我|问候|早安|晚安/u },
+  { scope: 'nudge', re: /提醒|催促|催(?:我)?|打扰|弹窗|叫我|找[我你]/u },
+  { scope: 'question', re: /追问|盘问|打听|关心我|问(?!题|候|好)(?:问)?(?:我)?/u },
+  { scope: 'proactive', re: /说说话|说话|搭话|自语|聊天|分享|讲讲|聊聊|主动一点|活泼一点|安静(?:一点)?|静一点|闭嘴|说(?!错|过)|讲|(?<!无)聊/u }
 ]
+const POLITE_WORD_RE = /不好意思|害羞|见外|拘束|拘谨|局促|扭捏|腼腆|矜持|生分|外道|多礼|客气|嫌(?:我|你)?(?:烦|麻烦)|担心|害怕|不敢|不愿|过意不去|放在心上|介意|在意|在乎|怕/u
+const NEGATIVE_WORD_RE = /不要|不用|不必|无须|无需|不需要|别再|别|不再|减少|降低|少/gu
+const POSITIVE_WORD_RE = /多|主动|勤一点|频繁一点|积极一点|热情一点|经常|每次|总是/u
+const MEMORY_WORD_RE = /忘记|忘了?|记得/u
+const CURRENT_STOP_RE = /换题|换个话题|先别|停一下|(?:现在|今天|此刻|这会儿|眼下|暂时)[^，,。！？；;]{0,8}(?:别|不要|少|安静)/u
+const STOP_RE = /别问了|别追(?:问)?了|别说了|闭嘴|别吵|我(?:有点|在)?忙(?!完|好|结束)/u
+const RETURN_TIME_RE = /(?:回来|进门|回家)(?:的)?(?:时候|时)|每次(?:我)?(?:回来|进门|回家)|早晚/u
+const ANY_SCENE_RE = /任何时候|不分时段|不论什么时候/u
+const LIFETIME_DURABLE_RE = /以后|往后|今后|长期|始终|一直|平时|一般/u
+const LABELS = {
+  nudge: { more: '多提醒', less: '少提醒' },
+  question: { more: '多问一点', less: '少追问' },
+  proactive: { more: '多说一点', less: '安静一点' },
+  greeting: { more: '多打招呼', less: '少打招呼' }
+}
 
-/*
- * All four interaction surfaces share the same polarity pass.  Keeping this
- * separate from the legacy RULES table is intentional: the table is part of
- * the on-disk/consumer contract, while this pass resolves the Chinese scope
- * and polarity before a narrower historical rule can accidentally win (for
- * example “别不好意思追问我” must be more-question, not less-question).
- */
-const POLITE_NEGATION_RE = /(?:别|不要|不用|不必|无须|无需|少)[^，。！？；;]{0,14}(?:客气|不好意思|害羞|见外|拘束|拘谨|局促|扭捏|腼腆|生分|外道|怕麻烦|嫌(?:我|你)?(?:烦|麻烦)|担心|害怕|不敢|不愿|怕|过意不去|介意|在意|在乎)/u
-const OBLIGATION_RE = /(?:别|不要|不用|不必|无须|无需)[^，。！？；;]{0,5}(?:忘(?:了|记)?|记得|忘记)[^，。！？；;]{0,16}/u
-const OPPOSITE_QUANTITY_RE = /(?:别|不要|不用|不必|无须|无需)[^，。！？；;]{0,4}(?:少|减少|降低)/u
-/* Keep the second negation adjacent to the requested action.  A broad
-   “别…不…” match misread ordinary adverbs such as 动不动/不方便 as a double
-   negative and flipped direct-less requests into more. */
-const DOUBLE_NEGATIVE_RE = /(?:别|不要|不用|不必|无须|无需)[^，。！？；;]{0,4}(?:不(?:再|要|用)?)(?:多|少|找|提醒|催|问|追问|说|聊|打招呼|问好|关心|叫|弹窗)/u
-const POLARITY_NEGATIVE_RE = /(?:别|不要|不用|不必|无须|无需|少|减少|降低|安静|静一点)/u
-const POLARITY_POSITIVE_RE = /(?:多|主动|勤一点|频繁一点|积极一点|热情一点|经常|每次|总是)/u
+function clausesOf (text) {
+  // A contrast/correction starts a new local operator scope even without a
+  // comma. Ordinary adverbs such as 动不动/时不时 remain inside their clause.
+  return text.replace(/(?=但是|但(?:别|不要|不用|多|少)|不过|不对|其实|而是|改成|改为)/gu, '，')
+    .split(/[，,。！？；;、]/u).map(s => s.trim()).filter(Boolean)
+}
 
-function structuredRule (t) {
-  const has = (re) => re.test(t)
-  /* Explicit object words take precedence over broad “说/问” cues. */
-  const nudge = /提醒|催我|催促|打扰|弹窗|叫我|找我/u
-  const question = /追问|问问?我|盘问|打听|多关心我|关心我/u
-  const greeting = /打招呼|打声招呼|问好|迎我|问候|早安|晚安|回来|进门|回家/u
-  const proactive = /自语|搭话|聊天|多聊|多分享|多说|说说话|说话|讲讲|安静|静一点/u
-
-  let scope = null
-  if (has(nudge)) scope = 'nudge'
-  else if (has(question)) scope = 'question'
-  /* A return/home cue plus a speaking cue is a greeting request.  Without a
-     return cue, ordinary “多说/多聊” stays on proactive. */
-  else if (has(/打招呼|打声招呼|问好|迎我|问候|早安|晚安/u) ||
-      (has(/回来|进门|回家/u) && has(/说|讲|聊/u))) scope = 'greeting'
-  else if (has(proactive)) scope = 'proactive'
-  if (!scope) return null
-
-  const target = {
-    nudge: '提醒',
-    question: '多问一点',
-    proactive: '多说一点',
-    greeting: '多打招呼'
+function actionsOf (clause, greetingContext = false) {
+  const hits = SURFACES.flatMap((rule, rank) => [...clause.matchAll(new RegExp(rule.re.source, 'gu'))]
+    .map(m => ({ scope: rule.scope, word: m[0], at: m.index, end: m.index + m[0].length, rank })))
+    .sort((a, b) => a.at - b.at || b.word.length - a.word.length || a.rank - b.rank)
+  const out = []
+  for (const hit of hits) {
+    if (out.length && hit.at < out[out.length - 1].end) continue
+    const scope = hit.scope === 'proactive' && greetingContext && /说|讲|聊|搭话/u.test(hit.word) ? 'greeting' : hit.scope
+    out.push({ ...hit, scope })
   }
+  return out
+}
 
-  /* “别忘了/不要忘了” and “别不…” are obligations/double negatives. */
-  if (has(OBLIGATION_RE) || has(OPPOSITE_QUANTITY_RE) || has(DOUBLE_NEGATIVE_RE)) {
-    return { scope, action: 'more', why: target[scope] }
-  }
-  /* A politeness/hesitation negation governs the following positive action,
-     even where “多” is omitted: “别不好意思追问我”. */
-  if (has(POLITE_NEGATION_RE)) {
-    return { scope, action: 'more', why: target[scope] }
-  }
+function negativeWords (text) {
+  const words = [...text.matchAll(NEGATIVE_WORD_RE)]
+  // Bare 不 is an operator only next to this action, not in the condition
+  // 不方便 or adverbs 动不动/时不时. The longer tokens above already count 不再.
+  const adjacent = text.match(/不(?:再|来|用|要)?(?:跟我|对我|给我)?(?:多|少)?$/u)
+  if (adjacent && !words.some(m => adjacent.index >= m.index && adjacent.index < m.index + m[0].length)) words.push(adjacent)
+  return words
+}
 
-  /* Direct negative/quantity requests are less.  Check this before a generic
-     positive cue so “不要多提醒我” cannot become more. */
-  if (has(POLARITY_NEGATIVE_RE)) {
-    return { scope, action: 'less', why: scope === 'proactive' ? '安静一点' : scope === 'question' ? '少追问' : scope === 'greeting' ? '少打招呼' : '少提醒' }
+function withoutPoliteNegation (prefix) {
+  let rest = prefix, polite = false
+  for (let rounds = 0; rounds < 4; rounds++) {
+    const word = rest.match(POLITE_WORD_RE)
+    if (!word) break
+    const before = rest.slice(0, word.index)
+    const neg = negativeWords(before).at(-1)
+    // The negation belongs to the hesitation predicate. Remove only that
+    // predicate; a later 少/不要 remains and still controls the actual action.
+    if (!neg || word.index - neg.index - neg[0].length > 14) break
+    const tail = rest.slice(word.index + word[0].length)
+    const complement = tail.match(/^(?:给[我你]添麻烦|麻烦[我你]?|添麻烦|[我你])?/u)[0]
+    rest = rest.slice(0, neg.index) + tail.slice(complement.length)
+    polite = true
   }
-  if (has(POLARITY_POSITIVE_RE)) {
-    return { scope, action: 'more', why: target[scope] }
+  return { text: rest, polite }
+}
+
+function polarityOf (prefix, suffix, word) {
+  const stripped = withoutPoliteNegation(prefix)
+  let before = stripped.text, memorySign = 1, memory = false
+  let obligation = before.match(MEMORY_WORD_RE)
+  while (obligation) {
+    const outer = negativeWords(before.slice(0, obligation.index)).length
+    memorySign *= (obligation[0].startsWith('忘') ? -1 : 1) * (outer % 2 ? -1 : 1)
+    before = before.slice(obligation.index + obligation[0].length)
+    memory = true
+    obligation = before.match(MEMORY_WORD_RE)
   }
-  return null
+  const negatives = negativeWords(before).length
+  // A quantity after the action belongs to it only near the object, before
+  // a topic noun phrase. This preserves 这类提醒少一点 / 追问多一点.
+  const after = suffix.match(/^(?:[我你]|一点|一些|都|也|就|要|得|可以|最好|尽量|的次数|的频率|次数|频率|稍微|再|请)*\s*(少一点|少一些|少些|少来|别来|不要|多一点|多一些|勤一点|频繁一点|多)/u)
+  const inherent = /^(?:安静|静一点|闭嘴)/u.test(word) ? -1 : /^(?:主动一点|活泼一点)$/u.test(word) ? 1 : 0
+  const afterSign = after ? (/^(?:少|别|不要)/u.test(after[1]) ? -1 : 1) : 0
+  const hasDirection = negatives > 0 || POSITIVE_WORD_RE.test(before) || afterSign || inherent || memory || stripped.polite
+  if (!hasDirection) return null
+  const sign = memorySign * (negatives % 2 ? -1 : 1) * (afterSign || inherent || 1)
+  return sign < 0 ? 'less' : 'more'
 }
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
@@ -244,71 +252,106 @@ function appliesTo (item, scene) {
 function extract (text, ctx) {
   const instruction = require('../../shared/memoryRevision.cjs').currentInstruction(txt(text))
   const t = txt(instruction)
-  if (/^[「“"『>]/.test(t)) return []
-  if (!t || t.length > 200) return []
-  const x = ctx || {}
-  const items = Array.isArray(x.items) ? x.items : []
-  const now = num(x.now) || Date.now()
-  const live = items.filter((i) => activeAt(i, now))
-  if (QUOTE_RE.test(t)) return []          // 「他说让我少说话」不是他的要求
-  if (HYPOTHETICAL_RE.test(t)) return []   // 「如果我说少提醒，你会怎样」
-  /* “别/不要取消……” is a refusal to revoke the existing preference, not a
-     new less/more request.  Keep this guard ahead of scope/polarity parsing,
-     including when a leading “以后” would otherwise make it look sustained. */
-  if (NEGATED_REVOKE_RE.test(t)) return []
+  if (!t || t.length > 200 || /^[「“"『>]/.test(t)) return []
+  if (QUOTE_RE.test(t) || HYPOTHETICAL_RE.test(t) || /[?？]|难道|岂不是/u.test(t)) return []
+  const x = ctx || {}, now = num(x.now) || Date.now()
+  const live = (Array.isArray(x.items) ? x.items : []).filter(i => activeAt(i, now))
+  const recent = scope => live.slice().reverse().filter(i => !scope || i.scope === scope).sort((a, b) => num(b.at) - num(a.at))[0]
+  const clauses = clausesOf(t)
+  const details = clauses.map((clause, index) => ({
+    clause,
+    scene: sceneFromText(clause) !== 'any' ? sceneFromText(clause)
+      : actionsOf(clause).length ? 'any' : sceneFromText(clause + '，' + (clauses[index + 1] || ''))
+  }))
+  // A standalone trailing environment clause can qualify the request before
+  // it (安静一点，我在工作). A later request's own scene cannot reach backward
+  // and narrow an earlier global preference.
+  const scenes = [...new Set(details.filter(d => !actionsOf(d.clause).length).map(d => d.scene).filter(scene => scene !== 'any'))]
+  const fallbackScene = scenes.length === 1 ? scenes[0] : 'any'
+  const state = { sustained: false, retention: 'temporary', scene: 'any', returning: false }
+  const out = new Map()
+  let last = null, correctionPending = false
 
-  const sustained = SUSTAIN_RE.test(t)
-  const scene = sceneFromText(t)
-  const out = []
-
-  /* 撤销：只作用于「最近改过的那一条」，避免一句话把所有偏好清空 */
-  if (REVOKE_RE.test(t) && !/(少|多)/.test(t) && (!TRANSIENT_RE.test(t) || isExplicitRevoke(t))) {
-    const last = live.slice().sort((a, b) => num(b.at) - num(a.at))[0]
-    if (last) {
-      out.push({
-        scope: last.scope,
-        action: 'reset',
-        scene: last.scene || 'any',
-        retention: retentionOf(last),
-        label: (SCOPES[last.scope] || last.scope) + '：恢复默认',
-        evidence: t.slice(0, 80),
-        why: '撤销'
-      })
+  for (const { clause, scene: explicitScene } of details) {
+    if (NEGATED_REVOKE_RE.test(clause)) continue
+    const localSustained = SUSTAIN_RE.test(clause) || DURABLE_RE.test(clause) || TEMPORARY_RE.test(clause)
+    if (localSustained) {
+      if (TEMPORARY_RE.test(clause)) state.retention = 'temporary'
+      else if (LIFETIME_DURABLE_RE.test(clause) || (!state.sustained && DURABLE_RE.test(clause))) state.retention = 'until-superseded'
+      state.sustained = true
     }
-    return out
-  }
+    if (ANY_SCENE_RE.test(clause)) state.scene = 'any'
+    else if (explicitScene !== 'any') state.scene = explicitScene
+    const scene = ANY_SCENE_RE.test(clause) ? 'any' : state.scene !== 'any' ? state.scene : fallbackScene
+    const returning = RETURN_TIME_RE.test(clause) || state.returning
+    let actions = actionsOf(clause, returning)
 
-  /* 纠正：「其实你可以多说一点」——短句、没有场景词，但有明确方向 + 刚才那条同面偏好 */
-  const isCorrection = CORRECT_RE.test(t) ||
-    (!sustained && !TRANSIENT_RE.test(t) && !sceneFromText(t).match(/^(work|leisure)$/) && live.length > 0 && t.length <= 24)
-  let target = structuredRule(t)
-  if (!target) {
-    for (const r of RULES) {
-      if (!r.re.test(t)) continue
-      if (!target) target = { scope: r.scope, action: r.action, why: r.why }
-      /* 同一作用面只取第一条命中的规则（双否规则已经排在前面） */
+    /* Explicit rule revocation may name its surface, including “取消少问的
+       偏好”. A bare “算了/取消吧” still only touches the latest live change.
+       Cancelling today's reminder/topic is outside this preference owner. */
+    const genericRevoke = /^(?:算了|(?:算了)?当我没说(?:过)?|取消吧?|撤销吧?|恢复(?:以前|原来|之前)?那样|改回(?:以前|原来|之前)?)$/u.test(clause)
+    const reset = isExplicitRevoke(clause) || (genericRevoke && (last || !TRANSIENT_RE.test(t)))
+    if (reset) {
+      const named = actions[0]?.scope
+      if (last?.action === 'reset' && (!named || last.scope === named)) continue
+      // Retraction of this very utterance removes its uncommitted candidate
+      // before consulting stored history, even if another surface was the
+      // most recently persisted preference.
+      if (last && (!named || last.scope === named)) {
+        out.delete(last.scope + '|' + last.scene + '|' + last.retention)
+        last = [...out.values()].at(-1) || null
+        continue
+      }
+      const previous = recent(named)
+      if (previous) {
+        const key = previous.scope + '|' + (previous.scene || 'any') + '|' + retentionOf(previous)
+        const item = { scope: previous.scope, action: 'reset', scene: previous.scene || 'any', retention: retentionOf(previous),
+          label: (SCOPES[previous.scope] || previous.scope) + '：恢复默认', evidence: t.slice(0, 80), why: '撤销' }
+        out.set(key, item); last = item
+      }
+      continue
     }
+
+    /* A current stop cannot inherit an earlier “以后” and turn into a durable
+       reversal. Quiet/安静 itself remains a valid explicitly sustained rule. */
+    if (CURRENT_STOP_RE.test(clause) || (!localSustained && STOP_RE.test(clause)) ||
+        (!state.sustained && TRANSIENT_RE.test(clause))) continue
+    const correction = correctionPending || CORRECT_RE.test(clause) || /不对|改成|改为|而是/u.test(clause)
+    if (!actions.length) {
+      const reference = last || recent()
+      if (correction && reference && polarityOf(clause, '', '')) actions = [{ ...reference, word: '', at: clause.length, end: clause.length, elliptical: true }]
+      else {
+        correctionPending = correction
+        state.returning = RETURN_TIME_RE.test(clause)
+        continue
+      }
+    }
+
+    for (let index = 0; index < actions.length; index++) {
+      const action = actions[index]
+      const prefix = clause.slice(index ? actions[index - 1].end : 0, action.at)
+      const suffix = clause.slice(action.end, actions[index + 1]?.at ?? clause.length)
+      const direction = polarityOf(prefix, suffix, action.word)
+      if (!direction) continue
+      const prior = [...out.values()].filter(i => i.scope === action.scope).at(-1) || recent(action.scope)
+      const shortCorrection = !state.sustained && !TRANSIENT_RE.test(clause) && explicitScene === 'any' && clause.length <= 24
+      if (!state.sustained && (!(correction || shortCorrection) || !prior)) continue
+      const inherited = !state.sustained && prior
+      const itemScene = action.elliptical && last ? last.scene : inherited ? prior.scene || 'any' : scene
+      const retention = action.elliptical && last ? last.retention : inherited ? retentionOf(prior) : state.retention
+      const item = { scope: action.scope, action: direction, scene: itemScene, retention,
+        label: SCOPES[action.scope] + '：' + LABELS[action.scope][direction] +
+          (itemScene !== 'any' ? '（' + SCENES[itemScene] + '）' : ''),
+        evidence: t.slice(0, 80), why: correction || inherited ? '纠正' : '祈使' }
+      // Same surface/scene/lifetime: only the final local correction is a
+      // write. A temporary layer and its durable baseline remain distinct.
+      out.set(item.scope + '|' + item.scene + '|' + item.retention, item)
+      last = item
+    }
+    correctionPending = false
+    state.returning = false
   }
-  if (!target) return []
-
-  /* 有没有「刚刚那条」可以纠正：取该作用面最近的 live 条目 */
-  const recentSame = live.filter((i) => i.scope === target.scope).sort((a, b) => num(b.at) - num(a.at))[0]
-  if (!sustained && !isCorrection) return []       // 没有持续语境、也不是纠正 → 当下的话
-  if (!sustained && isCorrection && !recentSame) return []  // 想纠正却没有可纠正的条目
-
-  out.push({
-    scope: target.scope,
-    action: target.action,
-    scene: isCorrection && !sustained && recentSame ? (recentSame.scene || 'any') : scene,
-    retention: isCorrection && !sustained && recentSame
-      ? retentionOf(recentSame)
-      : (!TEMPORARY_RE.test(t) && DURABLE_RE.test(t) ? 'until-superseded' : 'temporary'),
-    label: (SCOPES[target.scope] || target.scope) + '：' + target.why +
-      (scene !== 'any' && !isCorrection ? '（' + (SCENES[scene] || scene) + '）' : ''),
-    evidence: t.slice(0, 80),
-    why: isCorrection ? '纠正' : '祈使'
-  })
-  return out
+  return [...out.values()]
 }
 
 function fileOf (ws) { return ws ? path.join(ws, FILE) : '' }
@@ -468,7 +511,7 @@ function summary (ws, now, scene) {
 }
 
 module.exports = {
-  FILE, TTL_MS, MAX_ITEMS, SCOPES, SCENES, RULES, SUSTAIN_RE, DURABLE_RE, TEMPORARY_RE,
+  FILE, TTL_MS, MAX_ITEMS, SCOPES, SCENES, SUSTAIN_RE, DURABLE_RE, TEMPORARY_RE,
   extract, load, save, apply, currentOf, allows, summary,
   sceneOf, sceneFromText, appliesTo,
   /* 0.92.0：sceneNow 补导出——assistant/index.js 的 question 作用面消费者在调

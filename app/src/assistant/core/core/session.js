@@ -951,7 +951,7 @@ export class Session {
       let previousHistoryDay = ''
       const historyDay = (at) => {
         const n = Number(at)
-        if (!Number.isFinite(n) || n <= 0) return ''
+        if (!Number.isFinite(n) || n <= 0 || !Number.isFinite(new Date(n).getTime())) return ''
         const d = new Date(n)
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
       }
@@ -965,8 +965,9 @@ export class Session {
         // Tool protocol records do not establish a conversational calendar
         // boundary.  A marker is attached only to user text, so the assistant
         // can never learn to repeat it as its own voice.  The marker depends
-        // solely on the message's fixed `at` and its preceding non-tool day.
-        if (out && out.role !== 'tool') {
+        // solely on fixed user dates. An assistant crossing midnight must not
+        // suppress the next user anchor; assistant/tool bodies stay untouched.
+        if (out && out.role === 'user') {
           const day = historyDay(out.at)
           if (day && day !== previousHistoryDay && out.role === 'user' && typeof out.content === 'string') {
             out = { ...out, content: '[历史消息·' + day + '] ' + out.content }

@@ -35,14 +35,12 @@ const MAX_BYTES = 2 * 1024 * 1024
 const MAX_ROWS = 400
 
 /** 明确是「这一场没写成」的收尾原因（网络/模型、空输出、落盘/阶段保存、重复输出）。 */
-// Keep the two historical local labels readable for old ledgers and explicit
-// genuine failures. The current stage runner classifies presence/game/resource
-// denials before they reach this projection (human-return/game/resource-busy/
-// writing-unavailable), so courtesy yields never enter this set. This preserves
-// legacy rows without turning a new environmental pause into a retry streak.
+// Legacy local pause labels conflate courtesy yields with generation failures.
+// Without positive failure evidence they must break a streak, never shelve or
+// abandon an old manuscript. New genuine attempts use explicit labels below.
 const RETRYABLE_FAILURES = new Set([
   'gen-failed', 'empty-output', 'save-failed', 'duplicate-output',
-  'phase-save-failed', 'local-writing-paused', 'local-4b-writing-unavailable'
+  'phase-save-failed'
 ])
 
 const LABELS = {

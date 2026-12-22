@@ -34,15 +34,13 @@ function pauseWrite (ws, id, why, at) {
   return activity.finish(id, { dir: ws, status: 'paused', why, now: at, waitMs: 0, text: '这次没写进去' })
 }
 
-test('H1.6-share: 七种真实写作失败的收尾各自说出具体卡在哪，不冒充新进展也不抹掉旧进度', (t) => {
+test('H1.6-share: 五种真实写作失败的收尾各自说出具体卡在哪，不冒充新进展也不抹掉旧进度', (t) => {
   const expected = {
     'gen-failed': /模型没有给出可用的结果/,
     'empty-output': /写出来的内容是空的/,
     'save-failed': /没能保存进文件/,
     'duplicate-output': /和之前重复了/,
-    'phase-save-failed': /阶段的写作进展没保存成功/,
-    'local-writing-paused': /写作没有完成/,
-    'local-4b-writing-unavailable': /没有可用的写作通道/
+    'phase-save-failed': /阶段的写作进展没保存成功/
   }
   for (const [why, re] of Object.entries(expected)) {
     const ws = workspace(t)
@@ -66,7 +64,7 @@ test('H1.6-share: 七种真实写作失败的收尾各自说出具体卡在哪�
 })
 
 test('H1.6-share 配对反例: 中断/重启/放下/完成及非写作活动不伪装成失败，过期不补演', (t) => {
-  for (const why of ['user-talking', 'user-interrupt', 'human-return', 'game', 'role-switch', 'app-restart', 'interrupted', 'artifact-conflict', '']) {
+  for (const why of ['local-writing-paused', 'local-4b-writing-unavailable', 'user-present', 'stage-unavailable', 'user-talking', 'user-interrupt', 'human-return', 'game', 'role-switch', 'app-restart', 'interrupted', 'artifact-conflict', '']) {
     const ws = workspace(t)
     const id = beginWrite(ws)
     const cur = pauseWrite(ws, id, why, T + 3600e3)

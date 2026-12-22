@@ -44,7 +44,7 @@ function world (t) {
     current: () => currentRole === role && currentWs === ws,
     switchRole: (id) => { currentRole = id },
     switchWorkspace: (v) => { currentWs = v },
-    clock: Date.now(),
+    clock: Date.now() - 1000,
     prov: (turnText, observedAt = w.clock, roleId = role) => ({ v: 1, roleId, turnText, turnSha256: sha(turnText), observedAt }),
     // H1.4 regression fixtures model explicit statements from a real user
     // turn: the host-verified provenance + verbatim quote are supplied here,
@@ -54,7 +54,8 @@ function world (t) {
       const explicitTurn = typeof entry.note === 'string' && entry.note.length > 0
       const turnText = explicitTurn ? '合成对话原话：' + entry.note : ''
       const normalized = explicitTurn ? { kind: 'explicit', quote: entry.note, ...entry } : entry
-      return profile.applyImpression(ws, normalized, { roleId: role, memory, isCurrent: w.current, provenance: explicitTurn ? w.prov(turnText) : null })
+      // Separate synthetic turns have increasing fixed observation times.
+      return profile.applyImpression(ws, normalized, { roleId: role, memory, isCurrent: w.current, provenance: explicitTurn ? w.prov(turnText, ++w.clock) : null })
     },
     read: () => { try { return fs.readFileSync(path.join(ws, 'pc', 'impression.md'), 'utf8') } catch { return null } }
   }
