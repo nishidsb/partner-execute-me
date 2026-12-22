@@ -732,6 +732,21 @@ export function createToolSourceContext (roleId, turn, isCurrent) {
 
 export function releaseToolSourceContext (token) { return toolSourceContexts.delete(token) }
 
+// Host-side read of the current real-user-turn token. The token itself never
+// leaves this module; callers receive only the verified turn facts they need
+// to hand to the host for a sealed provenance check.
+export function resolveToolSourceContext (token, roleId) {
+  const captured = token && typeof token === 'object' ? toolSourceContexts.get(token) : null
+  if (!captured) return Object.freeze({ ok: false, reason: 'source-context-unavailable' })
+  try {
+    if (captured.isCurrent() !== true) return Object.freeze({ ok: false, reason: 'source-context-stale' })
+    if (!memorySource.validate(captured.envelope, sourceScope(roleId)).ok) return Object.freeze({ ok: false, reason: 'source-context-scope-mismatch' })
+    const source = captured.envelope.sources.find(s => s.origin === 'user-utterance')
+    if (!source || typeof source.text !== 'string' || !source.text.trim() || !Number.isFinite(source.at)) return Object.freeze({ ok: false, reason: 'source-context-invalid' })
+    return Object.freeze({ ok: true, roleId: String(roleId), turnText: source.text, turnSha256: sha(source.text), observedAt: source.at })
+  } catch { return Object.freeze({ ok: false, reason: 'source-context-invalid' }) }
+}
+
 export function rememberToolProposal (roleId, text, { sourceContext, section = 'fact' } = {}, now) {
   const modelText = String(text || '').trim(), at = now || Date.now()
   if (!modelText) return { ok: false, committed: false, error: '记忆内容不能为空' }
@@ -791,6 +806,7 @@ export const memory = {
   observeUser,
   createToolSourceContext,
   releaseToolSourceContext,
+  resolveToolSourceContext,
   rememberToolProposal,
   forgetToolMemories,
   projectText(roleId,text) { return revision.project(text,projectionFacts(roleId)) },

@@ -359,12 +359,12 @@ async function init ({ logDir, dataRoot: root, bcast } = {}) {
   }
   // S6.5：开程序 / 开游戏 / 游戏模式
   if (tools && typeof tools.setSystemBridge === 'function') {
-    tools.setSystemBridge((name, args) => require('../systemBridge').invoke(name, args))
+    tools.setSystemBridge((name, args, ctx) => require('../systemBridge').invoke(name, args, ctx))
   }
   // 0.24.0：电脑画像两工具（pc_profile / pc_refresh）——同样是只读档案，
   // 走 systemBridge 同一个实现，不再单独开一套桥
   if (tools && typeof tools.setProfileBridge === 'function') {
-    tools.setProfileBridge((name, args) => require('../systemBridge').invoke(name, args))
+    tools.setProfileBridge((name, args, ctx) => require('../systemBridge').invoke(name, args, ctx))
   }
   // 0.24.0：健康记录两工具（health_log / health_read）——写自家的 jsonl，走独立桥
   if (tools && typeof tools.setHealthBridge === 'function') {

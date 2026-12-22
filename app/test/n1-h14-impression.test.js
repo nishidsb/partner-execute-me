@@ -11,6 +11,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const crypto = require('node:crypto')
 const vm = require('node:vm')
 const { pathToFileURL } = require('node:url')
 const { createRequire } = require('node:module')
@@ -25,6 +26,7 @@ const profile = require('../src/main/profile')
 const relation = require('../src/main/companion/relationMemory')
 const source = require('../src/main/profile/impressionSource')
 const originalBase = character.base
+const sha = (value) => crypto.createHash('sha256').update(String(value)).digest('hex')
 const imp = (p) => import(pathToFileURL(path.resolve(APP, 'src/assistant/core', p)).href)
 const companionRequire = createRequire(path.join(APP, 'src/main/companion/index.js'))
 
@@ -42,7 +44,18 @@ function world (t) {
     current: () => currentRole === role && currentWs === ws,
     switchRole: (id) => { currentRole = id },
     switchWorkspace: (v) => { currentWs = v },
-    apply: (entry) => profile.applyImpression(ws, entry, { roleId: role, memory, isCurrent: w.current }),
+    clock: Date.now(),
+    prov: (turnText, observedAt = w.clock, roleId = role) => ({ v: 1, roleId, turnText, turnSha256: sha(turnText), observedAt }),
+    // H1.4 regression fixtures model explicit statements from a real user
+    // turn: the host-verified provenance + verbatim quote are supplied here,
+    // never through model args. Evidence-type specifics live in the separate
+    // n1-h14-evidence-types.test.js.
+    apply: (entry) => {
+      const explicitTurn = typeof entry.note === 'string' && entry.note.length > 0
+      const turnText = explicitTurn ? '合成对话原话：' + entry.note : ''
+      const normalized = explicitTurn ? { kind: 'explicit', quote: entry.note, ...entry } : entry
+      return profile.applyImpression(ws, normalized, { roleId: role, memory, isCurrent: w.current, provenance: explicitTurn ? w.prov(turnText) : null })
+    },
     read: () => { try { return fs.readFileSync(path.join(ws, 'pc', 'impression.md'), 'utf8') } catch { return null } }
   }
   t.after(() => { character.base = originalBase; fs.rmSync(root, { recursive: true, force: true }) })
@@ -222,7 +235,7 @@ test('H1.4 isolation and safety: legacy source-less lines ignored, corrupted met
   assert.equal(relation.build({ wsDir: w.ws, roleId: w.role, memory }).count, 0, 'legacy unmarked lines are not promoted')
   w.apply({ note: '他偏好晚上写代码' })
   const before = raw(w.file)
-  const corrupt = before.replace(/<!-- ryza-impression-v1:[A-Za-z0-9_-]+ -->/, '<!-- ryza-impression-v1:!!!not-base64!!! -->')
+  const corrupt = before.replace(/<!-- ryza-impression-v([12]):[A-Za-z0-9_-]+ -->/, '<!-- ryza-impression-v$1:!!!not-base64!!! -->')
   assert.notEqual(corrupt, before, 'fixture actually corrupts metadata')
   fs.writeFileSync(w.file, corrupt, 'utf8')
   assert.equal(relation.build({ wsDir: w.ws, roleId: w.role, memory }).count, 0, 'corrupt metadata yields no impression')
@@ -480,7 +493,11 @@ test('H1.4 cross-role isolation holds for separate formed spicy and music projec
   assert.equal(w.apply({ note: '他爱吃辣，也愿意尝试不同川菜' }).ok, true)
   const roleB = 'role-b'
   const wsB = path.join(w.root, 'assistant', 'workspaces', roleB)
-  const applyB = (entry) => profile.applyImpression(wsB, entry, { roleId: roleB, memory, isCurrent: () => true })
+  const applyB = (entry) => {
+    const turnText = '合成角色B对话原话：' + entry.note
+    const provenance = { v: 1, roleId: roleB, turnText, turnSha256: sha(turnText), observedAt: Date.now() }
+    return profile.applyImpression(wsB, { kind: 'explicit', quote: entry.note, ...entry }, { roleId: roleB, memory, isCurrent: () => true, provenance })
+  }
   assert.equal(applyB({ note: '喜欢听爵士乐、老唱片' }).ok, true)
   assert.equal(applyB({ note: '习惯放轻快的音乐' }).ok, true)
 

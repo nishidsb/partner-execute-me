@@ -24,7 +24,10 @@ function world(t) {
   userData = root; character.base = () => path.join(root, 'companion')
   const w = { root, role, ws, file: path.join(ws, 'pc/impression.md'), ledger: path.join(root, 'companion', role, 'memory.json'),
     core: path.join(root, 'assistant/memory', role + '.json'), current: () => currentRole === role && currentWs === ws,
-    switchRole: id => { currentRole = id }, switchWorkspace: value => { currentWs = value } }
+    switchRole: id => { currentRole = id }, switchWorkspace: value => { currentWs = value },
+    // Host-built provenance for the real current-user-turn token (the old
+    // fixture never needed to model the real turn; typed evidence does).
+    prov: (turnText, observedAt = Date.now()) => ({ v: 1, roleId: role, turnText, turnSha256: sha(turnText), observedAt }) }
   const context = { currentWs: () => currentWs, log() {}, require: name => name === './profile' ? profile : name === './companion/memory' ? memory
     : name === './companion/character' ? { get: () => ({ id: currentRole }) } : name === './assistant' ? { commitWorkspace() {} } : (() => { throw Error(name) })() }
   w.host = vm.runInNewContext('(' + hostSource + ')', context)
@@ -67,8 +70,12 @@ test('real host source deletion removes its derivative from actual recall and su
 test('retry receipts, remove+note and explicit re-add preserve distinct source generations', async t => {
   const w = world(t), a = await w.host({ note }), again = await w.host({ note })
   assert.equal(again.duplicate, true); assert.equal(again.operationId, a.operationId); assert.equal(memory.get(w.role).events.length, 1)
-  const replaced = await w.host({ remove: note, note: '合成用户现在喝温水' }); assert.equal(replaced.ok, true)
-  const retry = await w.host({ remove: note, note: '合成用户现在喝温水' }); assert.equal(retry.operationId, replaced.operationId)
+  // remove+note is a correction: it now requires a verified explicit quote from
+  // the current real user turn (host provenance, not model args).
+  const turnText = '不用喝茶了，合成用户现在只喝温水。', quote = '合成用户现在只喝温水', ctx = { provenance: w.prov(turnText) }
+  const replaced = await w.host({ remove: note, note: '合成用户现在喝温水', kind: 'explicit', quote }, ctx); assert.equal(replaced.ok, true)
+  assert.equal(replaced.grantedKind, 'explicit'); assert.equal(replaced.downgraded, false)
+  const retry = await w.host({ remove: note, note: '合成用户现在喝温水', kind: 'explicit', quote }, ctx); assert.equal(retry.operationId, replaced.operationId)
   const newer = await w.host({ note }); assert.equal(newer.ok, true)
   const copies = memory.get(w.role).events.filter(e => e.text === note)
   assert.equal(copies.length, 2); assert.notEqual(copies[0].profileSource.id, copies[1].profileSource.id)
@@ -110,7 +117,7 @@ for (const broken of ['profile', 'own-ledger', 'peer-ledger', 'source-metadata']
   const w = world(t); assert.equal(w.apply({ note }).ok, true)
   const file = broken === 'own-ledger' ? w.ledger : broken === 'peer-ledger' ? w.core : w.file
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, broken === 'source-metadata' ? raw(w.file).replace(/ryza-impression-v1:[^ ]+/, 'ryza-impression-v1:e30') : '{broken-A1')
+  fs.writeFileSync(file, broken === 'source-metadata' ? raw(w.file).replace(/ryza-impression-v([12]):[^ ]+/, 'ryza-impression-v$1:e30') : '{broken-A1')
   const before = [raw(w.file), raw(w.ledger), raw(w.core)], r = w.apply({ remove: note })
   assert.equal(r.ok, false); assert.deepEqual([raw(w.file), raw(w.ledger), raw(w.core)], before)
   observe('broken-' + broken, w, r)

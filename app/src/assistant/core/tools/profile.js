@@ -7,15 +7,24 @@
  * 全线只读：没有任何写文件 / 改设置 / 执行命令的能力。
  */
 import { register } from './registry.js'
+import { resolveToolSourceContext } from '../memory/memoryStore.js'
 
 let bridge = null
 
-/** 宿主注入：fn(name, args) → Promise<result> */
+/** 宿主注入：fn(name, args, ctx) → Promise<result> */
 export function setProfileBridge (fn) { bridge = typeof fn === 'function' ? fn : null }
 
-async function call (name, args) {
+async function call (name, args, ctx = {}) {
   if (!bridge) throw new Error('电脑画像还没接上（宿主未就绪）')
-  return await bridge(name, args)
+  return await bridge(name, args, ctx)
+}
+
+// Provenance is minted only from the opaque real-user-turn token Session lent
+// to this tool call. Model-authored args (kind/quote/note) never enter it.
+function turnProvenance (ctx = {}) {
+  const resolved = resolveToolSourceContext(ctx.memorySourceContext, ctx.roleId)
+  if (!resolved.ok) return null
+  return Object.freeze({ v: 1, roleId: resolved.roleId, turnText: resolved.turnText, turnSha256: resolved.turnSha256, observedAt: resolved.observedAt })
 }
 
 register({
@@ -57,7 +66,11 @@ register({
   name: 'pc_impression',
   description: '记下一条你对主人的新认识（写进你自己的印象档案，以后每次对话都会看到）。' +
     '**只在真的了解到关于他的新东西时用**：习惯、喜好、忌讳、身体状况、在意的事、上次说过的话。' +
-    '他纠正你的时候，用 remove 抹掉旧的、同时 note 写新的。' +
+    '用 kind 标明证据类型：explicit=对方这条消息里明确说出的（必须同时给 quote，逐字摘自对方当前消息原文，能支持 note 的最短片段）；' +
+    'temporary=对方明确说出的暂时状态（同样必须给 quote，宿主要限定保留 6 小时）；inferred=你自己的观察或推测（默认）。' +
+    '只有 quote 真能在对方这条消息里逐字核对到时才按 explicit/temporary 记，否则会自动降为未核实的推测。' +
+    '他明确纠正你的时候，用 remove 抹掉旧的、同时 note 写新的，并且必须显式 kind=explicit 带上他纠正的原话 quote；否则宿主会拒绝替换。' +
+    '只撤回不再成立的旧印象可以只传 remove。' +
     '不要拿它记流水账（「今天聊了游戏」这种没用的别记），也不要每次对话都记。',
   parameters: {
     type: 'object',
@@ -68,11 +81,20 @@ register({
       },
       remove: {
         type: 'string',
-        description: '可选：要删掉的旧印象里的关键词（他说「不对/不是这样」时用）。带上 note 就是「用新的替换旧的」。'
+        description: '可选：要删掉的旧印象里的关键词（他说「不对/不是这样」时用）。只传 remove 表示撤回；要同时带 note 替换旧印象，必须 kind=explicit 且 quote 是对方当前消息里能逐字核对的明确纠正。'
+      },
+      kind: {
+        type: 'string',
+        enum: ['explicit', 'inferred', 'temporary'],
+        description: '证据类型：explicit=对方当前消息明确陈述；temporary=对方明确说出的暂时状态（宿主保留 6 小时）；inferred=你的推测或不确定（省略时默认 inferred）。'
+      },
+      quote: {
+        type: 'string',
+        description: '仅 explicit/temporary 需要：从对方当前这条消息里逐字摘取的原文子串（不要改写、不要加引号）；无法逐字引用就不要声明 explicit/temporary。'
       }
     },
     required: []
   },
   risk: 'low',
-  exec: async (args) => call('pc_impression', args || {})
+  exec: async (args, ctx = {}) => call('pc_impression', args || {}, { provenance: turnProvenance(ctx) })
 })

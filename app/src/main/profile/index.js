@@ -143,7 +143,7 @@ function writeImpression (wsDir, entry = {}) {
     const source = require('./impressionSource')
     // A legacy caller cannot silently strip managed identities or bypass the
     // source/derivative receipt protocol used by the real host entry.
-    if (raw.includes(source.MARK)) return { ok: false, error: 'profile-source-coordinator-required' }
+    if ((source.MARKS || [source.MARK]).some((mark) => raw.includes(mark))) return { ok: false, error: 'profile-source-coordinator-required' }
     items = source.document(raw, { roleId: 'legacy', workspace: path.resolve(wsDir) }).items
   } catch (e) { if (e.code !== 'ENOENT') return { ok: false, error: e.code || 'profile-read-unconfirmed' } }
 
@@ -183,8 +183,8 @@ function writeImpression (wsDir, entry = {}) {
   return { ok: true, added, removed, folded, total: items.length }
 }
 
-function applyImpression (wsDir, entry, { roleId, memory, isCurrent } = {}) {
-  return require('./impressionSource').apply({ file: impressionFile(wsDir), workspace: wsDir, roleId, entry, memory, isCurrent, max: IMPRESSION_MAX })
+function applyImpression (wsDir, entry, { roleId, memory, isCurrent, provenance, now } = {}) {
+  return require('./impressionSource').apply({ file: impressionFile(wsDir), workspace: wsDir, roleId, entry, memory, isCurrent, max: IMPRESSION_MAX, provenance, now })
 }
 
 /* ------------------------------------------------------------- 摘要生成 */
@@ -808,8 +808,9 @@ function readSection (wsDir, section) {
   try {
     const raw = fs.readFileSync(path.join(dir, f), 'utf8')
     if (f !== 'impression.md') return raw
-    const mark = require('./impressionSource').MARK
-    return raw.includes(mark) ? raw.split(/\r?\n/).filter(line => !line.trim().startsWith(mark)).join('\n') : raw
+    const source = require('./impressionSource')
+    const marks = source.MARKS || [source.MARK]
+    return marks.some((mark) => raw.includes(mark)) ? raw.split(/\r?\n/).filter(line => !marks.some((mark) => line.trim().startsWith(mark))).join('\n') : raw
   } catch { return '' }
 }
 

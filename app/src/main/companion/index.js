@@ -519,6 +519,7 @@ function lifeBlocksNow (roleId, userText, context = {}) {
       wsDir: ws,
       roleId: id,
       userText,
+      now,
       memory: require('./memory')
     })
     if (rm.block) blocks.impressionMemory = rm.block

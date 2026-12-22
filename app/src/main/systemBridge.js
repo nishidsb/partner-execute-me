@@ -105,7 +105,7 @@ async function pcRefresh () {
 }
 
 /** pc_impression：把她自己的观察写进印象档案（这是「了解」能累积的唯一入口） */
-async function pcImpression ({ note, remove } = {}) {
+async function pcImpression ({ note, remove, kind, quote } = {}, ctx = {}) {
   const profile = require('./profile')
   const character = require('./companion/character')
   const memory = require('./companion/memory')
@@ -115,13 +115,18 @@ async function pcImpression ({ note, remove } = {}) {
   // All preparation/commit stages are synchronous. Never rebind a derivative
   // to whichever role happens to be current after a deferred callback.
   const isCurrent = () => character.get()?.id === role && currentWs() === ws
-  const r = profile.applyImpression(ws, { note, remove }, { roleId: role, memory, isCurrent })
+  // Provenance arrives only through the host bridge context built from the
+  // real-user-turn token; `kind`/`quote` inside args are unverified proposals.
+  const provenance = ctx && typeof ctx === 'object' ? ctx.provenance : null
+  const r = profile.applyImpression(ws, { note, remove, kind, quote }, { roleId: role, memory, isCurrent, provenance })
   if (!r.ok) return { ...r, ok: false, message: r.message || r.error || '写入未确认' }
   const bits = []
   if (r.duplicate) bits.push('这次来源操作已经完成，未重复写入')
   if (r.added) bits.push('记下了')
   if (r.removed) bits.push('抹掉了 ' + r.removed + ' 条旧的')
   if (!r.added && !r.removed) bits.push('这条已经记过了，没重复写')
+  if (r.downgraded) bits.push('（没能用对方原话核对为明确陈述，已按未核实的推测记下）')
+  else if (r.grantedKind === 'temporary') bits.push('（记为 6 小时内的临时状态，不当成长期认识）')
   if (r.folded) bits.push('（太旧的 ' + r.folded + ' 条折叠了）')
   log('[profile] 印象更新 added=' + r.added + ' removed=' + r.removed + ' total=' + r.total)
   // applyImpression confirms both source and exact derived-ledger settlement;
@@ -139,6 +144,11 @@ async function pcImpression ({ note, remove } = {}) {
     operationId: r.operationId,
     duplicate: r.duplicate === true,
     recovered: r.recovered === true,
+    requestedKind: r.requestedKind || null,
+    grantedKind: r.grantedKind || null,
+    downgraded: r.downgraded === true,
+    downgradeReason: r.downgradeReason || null,
+    recordedKind: r.recordedKind || null,
     message: bits.join('，') + '（现在一共 ' + r.total + ' 条）'
   }
 }
@@ -290,7 +300,7 @@ async function showDesktop () {
   return { ok: true, note: '窗口已收起（再叫一次会恢复）' }
 }
 
-async function invoke (name, args = {}) {
+async function invoke (name, args = {}, ctx = {}) {
   switch (name) {
     case 'open_app': return openApp(args)
     case 'launch_game': return launchGame(args)
@@ -301,7 +311,7 @@ async function invoke (name, args = {}) {
     case 'show_desktop': return showDesktop(args)
     case 'pc_profile': return pcProfile(args)
     case 'pc_refresh': return pcRefresh()
-    case 'pc_impression': return pcImpression(args)
+    case 'pc_impression': return pcImpression(args, ctx)
     default: throw new Error('未知的系统工具: ' + name)
   }
 }
