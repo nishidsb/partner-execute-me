@@ -144,10 +144,7 @@ async function verifyOverlayNativeCycle (BrowserWindow) {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
   })
   try {
-    await win.loadURL('about:blank')
-    await win.webContents.executeJavaScript(`
-      document.body.innerHTML = '<input id="smoke-input"><button id="smoke-button">ok</button>'
-    `, true)
+    await win.loadFile(path.join(__dirname, 'smokeOverlayNative.html'))
     const hwnd = Number(win.getNativeWindowHandle().readBigUInt64LE())
     const exStyle = () => Number(getWindowLongPtr(hwnd, -20)) >>> 0
     const transparent = () => (exStyle() & 0x20) !== 0 // WS_EX_TRANSPARENT
