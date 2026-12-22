@@ -164,9 +164,9 @@ function enter (reason, opt) {
     saved.muted = true
     bcast('pet:cmd', { kind: 'quiet', on: true })
   }
-  // 0.38.0 游戏弹幕层：进游戏模式就把「飘的弹幕 + 弹幕框」拉起来，
-  // 她的话改从弹幕走（气泡在工作娱乐里够用，打游戏时挡视线）
-  if (c.danmakuOn !== false) {
+  // 0.38.0 游戏弹幕层（A-afmf21 调整）：仅当用户显式开启 danmakuOn===true 时才在进游戏时拉起，
+  // 避免默认在游戏主屏偷偷铺设透明置顶弹幕窗踢掉 DXGI 独立翻转与 AFMF 2.1。
+  if (c.danmakuOn === true) {
     try { require('./danmaku').start('game') } catch (e) { log('[gameMode] 弹幕层启动失败:', e && e.message) }
   }
   if (c.gameModeGreet !== false && !resume) {

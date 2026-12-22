@@ -28,7 +28,7 @@ test('T2-S1: fullscreen hide -> cursor sweep while hidden -> restore -> stage & 
   const hideFn = mainSrc.match(/function hideOverlayWindow \(key, w\) \{[\s\S]*?\n\}/)?.[0]
   const syncHitFn = mainSrc.match(/function syncOverlayHitNow \(key, w\) \{[\s\S]*?\n\}/)?.[0]
   const restoreFn = mainSrc.match(/function restoreOverlayWindow \(key, w, opts = \{\}\) \{[\s\S]*?\n\}/)?.[0]
-  const syncFsFn = mainSrc.match(/function syncOverlaysFullscreen \(isFull\) \{[\s\S]*?\n\}/)?.[0]
+  const syncFsFn = mainSrc.match(/function syncOverlaysFullscreen \(isFull[^)]*\) \{[\s\S]*?\n\}/)?.[0]
   const toggleFn = mainSrc.match(/function toggleOverlays \(\) \{[\s\S]*?\n\}/)?.[0]
   const showIfHiddenFn = mainSrc.match(/function showOverlaysIfHidden \(\) \{[\s\S]*?\n\}/)?.[0]
   const chatFocusFn = mainSrc.match(/ipcMain\.handle\('pet:chat-focus',[\s\S]*?\n  \}\)/)?.[0]

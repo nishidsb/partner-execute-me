@@ -4948,8 +4948,11 @@ function applyGlobalPos () {
     const bubble = $('petBubble'); if (bubble) bubble.hidden = true
     return
   }
-  const wx = window.screenX, wy = window.screenY
-  const ww = window.innerWidth, wh = window.innerHeight
+  const wb = window.__overlayWinBounds
+  const wx = wb && Number.isFinite(wb.x) ? wb.x : window.screenX
+  const wy = wb && Number.isFinite(wb.y) ? wb.y : window.screenY
+  const ww = wb && Number.isFinite(wb.width) && wb.width >= 10 ? wb.width : window.innerWidth
+  const wh = wb && Number.isFinite(wb.height) && wb.height >= 10 ? wb.height : window.innerHeight
   if (!(ww >= 10 && wh >= 10)) return // 隐藏/分辨率瞬时抖动窗口尺寸为 0 时不误判 petHosted=false
   const inX = petGlobal.x >= wx - 2 && petGlobal.x <= wx + ww + 2
   const inY = petGlobal.y >= wy - 2 && petGlobal.y <= wy + wh + 2
@@ -4957,8 +4960,9 @@ function applyGlobalPos () {
   // 11-04 17:42/17:54 两次实锤整只消失）：原判定 inX&&inY 两屏都不接管 → 隐身。
   // 主进程随 pet:pos 下发最近屏提示 hostBounds；本窗就是提示屏时照常接管，
   // stage 超出窗口的部分自然裁剪（与跨屏拖拽的裁剪语义一致）。无提示保持原判定。
+  // A-afmf21 有界原生窗模式下全进程唯一宿主窗，始终由本窗接管。
   const hostIsMe = !!petHostHint && Math.abs(petHostHint.x - wx) <= 2 && Math.abs(petHostHint.y - wy) <= 2
-  const inside = petHostHint ? (hostIsMe || (inX && inY)) : (inX && inY)
+  const inside = window.__overlayBounded ? true : (petHostHint ? (hostIsMe || (inX && inY)) : (inX && inY))
   // 「住在角色」与「显示角色」是两件事：
   //  · petHosted（音频/麦克风/气泡的所有者）永远只有锚点所在那块屏
   //  · 显示则分两种：平时只让宿主画（省一份渲染）；拖拽期间两块屏都画
@@ -5005,8 +5009,8 @@ function applyGlobalPos () {
   measureStage()
   // 0.45.50 亚像素落位：Math.round 在走路速度下每 33ms 顿 1~2px（视觉抖动），
   // 交给 .petstage 的 70ms linear 过渡插值平滑；拖拽时切 .dragging 关过渡保跟手
-  const right = window.innerWidth - (petGlobal.x - wx) - stageSize.w / 2
-  const bottom = window.innerHeight - (petGlobal.y - wy)
+  const right = ww - (petGlobal.x - wx) - stageSize.w / 2
+  const bottom = wh - (petGlobal.y - wy)
   try { el.classList.toggle('dragging', !!dragging) } catch { }
   applyPos(right, bottom)
 }
@@ -5096,6 +5100,9 @@ function setupDrag () {
       window.__petDragging = false
       window.__petDragActive = false
       if (onTapHook) { onTapHook(e.clientX, e.clientY); return }
+      if (typeof petDiagOnce === 'function' && typeof vrmRuntime !== 'undefined' && !vrmRuntime) {
+        petDiagOnce('tap-no-hook', 'tap 到达但 onTapHook=null（hosted=' + petHosted + ' suspend=' + petSuspendHidden + '）')
+      }
       vrmTapHit(e.clientX, e.clientY)
       return
     }
@@ -5226,6 +5233,18 @@ function setupDrag () {
       bar.style.top = Math.round(d.y - wy) + 'px'
       bar.style.width = Math.max(60, Math.round(d.w || 200)) + 'px'
       bar.hidden = false
+    })
+  }
+  if (window.aura.onBounds) {
+    window.aura.onBounds((b) => {
+      if (b && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+        window.__overlayWinBounds = b
+        if (!petSuspendHidden && petGlobal) {
+          applyGlobalPos()
+          if (!$('petChat').hidden) requestAnimationFrame(positionChat)
+          if (!$('petBubble').hidden) requestAnimationFrame(positionBubble)
+        }
+      }
     })
   }
   if (window.aura.onRestored) {

@@ -140,9 +140,7 @@ async function verifySettingsVersionDom (BrowserWindow) {
 
 async function verifyOverlayNativeCycle (BrowserWindow) {
   if (process.platform !== 'win32') return { supported: false, passed: true, reason: 'windows-only' }
-  const koffi = require('koffi')
-  const user32 = koffi.load('user32.dll')
-  const getWindowLongPtr = user32.func('intptr_t GetWindowLongPtrW(void *hwnd, int index)')
+  const win32Overlay = require('./win32Overlay')
   const win = new BrowserWindow({
     width: 280,
     height: 120,
@@ -159,13 +157,28 @@ async function verifyOverlayNativeCycle (BrowserWindow) {
       sandbox: true
     }
   })
+  const competitor = new BrowserWindow({
+    width: 280,
+    height: 120,
+    frame: false,
+    transparent: false,
+    backgroundColor: '#111111',
+    focusable: false,
+    skipTaskbar: true,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      sandbox: true
+    }
+  })
   try {
-    const hwnd = Number(win.getNativeWindowHandle().readBigUInt64LE())
-    const exStyle = () => Number(getWindowLongPtr(hwnd, -20)) >>> 0
+    const exStyle = () => win32Overlay.getExStyle(win) || 0
     const transparent = () => (exStyle() & 0x20) !== 0 // WS_EX_TRANSPARENT
     const noActivate = () => (exStyle() & 0x08000000) !== 0 // WS_EX_NOACTIVATE
 
-    // Keep the real probe window completely outside the current virtual desktop.
+    // Keep both real probe windows completely outside the current virtual desktop (negative x/y).
     let x = -1000
     let y = -1000
     try {
@@ -173,45 +186,66 @@ async function verifyOverlayNativeCycle (BrowserWindow) {
       x = Math.min(...displays.map(d => d.bounds.x)) - 400
       y = Math.min(...displays.map(d => d.bounds.y)) - 400
     } catch {}
+    competitor.setBounds({ x, y, width: 280, height: 120 })
     win.setBounds({ x, y, width: 280, height: 120 })
+    await competitor.loadURL('about:blank')
     await win.loadURL('about:blank')
     await win.webContents.executeJavaScript(`
       document.body.insertAdjacentHTML('beforeend', '<input id="smoke-input" aria-label="smoke input"><button id="smoke-button" type="button">ok</button>')
     `, true)
+
+    competitor.showInactive()
+    competitor.setAlwaysOnTop(true, 'screen-saver')
 
     win.setFocusable(false)
     win.setIgnoreMouseEvents(true)
     const hiddenPassThrough = transparent()
     const hiddenNoActivate = noActivate()
     win.showInactive()
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win32Overlay.raiseTopmost(win)
     const shownWithoutActivation = win.isVisible() && !win.isFocused()
+
+    // Focus cycle + Z-order recovery over competing screen-saver window
     win.setFocusable(true)
     win.setIgnoreMouseEvents(false)
+    win32Overlay.raiseTopmost(win)
     const inputFocus = await win.webContents.executeJavaScript(`
       (() => { const el = document.getElementById('smoke-input'); el.focus(); return document.activeElement === el })()
     `, true)
     const interactiveStyle = !transparent() && !noActivate()
+    const aboveCompInteractive = win32Overlay.isAboveWindow(win, competitor) === true
 
+    // Hide while competitor re-raises, then restore + verify setFocusable(false) + raiseTopmost
     win.hide()
+    competitor.setAlwaysOnTop(true, 'screen-saver')
     win.setFocusable(false)
     win.setIgnoreMouseEvents(true)
     const hiddenRestoredStyle = transparent() && noActivate()
     win.showInactive()
+    win.setFocusable(false)
+    win.setIgnoreMouseEvents(true)
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win32Overlay.raiseTopmost(win)
     const restoredVisible = win.isVisible()
+    const restoredAboveComp = win32Overlay.isAboveWindow(win, competitor) === true
     return {
       supported: true,
-      passed: hiddenPassThrough && hiddenNoActivate && shownWithoutActivation && inputFocus && interactiveStyle && hiddenRestoredStyle && restoredVisible,
+      passed: hiddenPassThrough && hiddenNoActivate && shownWithoutActivation && inputFocus && interactiveStyle && aboveCompInteractive && hiddenRestoredStyle && restoredVisible && restoredAboveComp,
       hiddenPassThrough,
       hiddenNoActivate,
       shownWithoutActivation,
       inputFocus,
       interactiveStyle,
+      aboveCompInteractive,
       hiddenRestoredStyle,
       restoredVisible,
-      nativeChecks: { wsExTransparent: '0x20', wsExNoActivate: '0x08000000' }
+      restoredAboveComp,
+      nativeChecks: { wsExTransparent: '0x20', wsExNoActivate: '0x08000000', zOrderTopmost: true }
     }
   } finally {
     if (!win.isDestroyed()) win.destroy()
+    if (!competitor.isDestroyed()) competitor.destroy()
   }
 }
 

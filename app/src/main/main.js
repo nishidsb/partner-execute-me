@@ -27,6 +27,8 @@ const companion = require('./companion') // 仅用其角色资产/语音/ASR 基
 const assistant = require('./assistant')
 const gameLib = require('./gameLib')
 const gameMode = require('./gameMode')
+const boundedOverlay = require('./boundedOverlay')
+const win32Overlay = require('./win32Overlay')
 const { log } = require('./logger')
 const buildInfo = require('./buildInfo')
 
@@ -55,8 +57,56 @@ const winKey = new Map() // webContents.id -> key
 const hotRectsByWin = new Map()
 const overlayInteractive = new Map() // key -> bool（避免重复 SetWindowLong）
 const overlayFocusHold = new Map() // key -> timeout；输入条刚打开时的有界首次点击租约
+let boundedExtras = null // 有界原生窗模式下，渲染层上报的可见附属浮层全局并集 {left,top,right,bottom}
 let cuaParked = false // CUA 动作执行期间 poll 不得把窗口翻回可交互
 let rebuildTimer = null
+
+function overlayWindowMode () {
+  if (CAPTURE) return 'fullscreen'
+  try {
+    const g = store.get()
+    const c = (g.global && g.global.companion) || {}
+    if (c.overlayWindowMode === 'fullscreen' || (g.global && g.global.overlayWindowMode === 'fullscreen')) {
+      return 'fullscreen'
+    }
+  } catch {}
+  return 'bounded'
+}
+
+function diagOverlay (stage, key, w, extra = '') {
+  try {
+    const b = w && !w.isDestroyed() && typeof w.getBounds === 'function' ? w.getBounds() : null
+    const bStr = b ? `${b.width}x${b.height}@${b.x},${b.y}` : 'none'
+    const ex = w && !w.isDestroyed() ? win32Overlay.formatExStyle(w) : 'n/a'
+    log(`[diag-ov] ${stage} key=${key || '-'} bounds=${bStr} ex=${ex}${extra ? ' ' + extra : ''}`)
+  } catch {}
+}
+
+function syncBoundedOverlayBounds (opts = {}) {
+  if (overlayWindowMode() !== 'bounded') return false
+  const win = overlayWins.get('bounded')
+  if (!win || win.isDestroyed()) return false
+  try {
+    const displays = screen.getAllDisplays()
+    const g = store.get()
+    const c = (g.global && g.global.companion) || {}
+    const petMod = (() => { try { return require('./companion/pet') } catch { return null } })()
+    const pos = opts.pos || (petMod && typeof petMod.getPos === 'function' && petMod.getPos()) || c.petPos || boundedOverlay.defaultAnchor(displays)
+    const scale = Number(c.petScale) || 1
+    const dragging = opts.dragging != null ? !!opts.dragging : isPetDragging()
+    const rect = boundedOverlay.computeBoundedRect({ pos, scale, displays, extras: boundedExtras, dragging })
+    const cur = win.getBounds()
+    if (!boundedOverlay.boundsEqual(cur, rect, 1)) {
+      win.setBounds({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+      try { win.webContents.send('overlay:bounds', { x: rect.x, y: rect.y, width: rect.width, height: rect.height }) } catch {}
+      return true
+    }
+    if (opts.forceNotify) {
+      try { win.webContents.send('overlay:bounds', { x: cur.x, y: cur.y, width: cur.width, height: cur.height }) } catch {}
+    }
+  } catch {}
+  return false
+}
 
 /** 恢复 overlay 的穿透基线：始终不转发鼠标事件；热区由主进程光标轮询驱动。 */
 function overlayBaseline (win) {
@@ -204,6 +254,10 @@ function obsSource () {
     const w = key && overlayWins.get(key)
     return w && !w.isDestroyed() ? w.webContents : null
   }
+  if (overlayWins.has('bounded')) {
+    const bw = pick('bounded')
+    if (bw) return bw
+  }
   // 0.24.0：优先抓「角色现在所在屏」的 overlay——非宿主屏空闲时会把角色隐藏，
   // 固定抓某块屏拿到的是空壁纸（手机上看就是一片黑）；每帧都取，跨屏自动跟
   try {
@@ -308,21 +362,38 @@ function syncObs () {
 /** 组装给渲染进程的载荷（路径统一转成 aura:// URL）——精简版：桌面层只剩壁纸/缩放/桌宠 */
 function payloadForKey (key) {
   const cfg = store.get()
-  const display = key === 'demo'
-    ? { id: 'demo', bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, primary: true }
-    : (screen.getAllDisplays().find((d) => displayKey(d) === key) || screen.getPrimaryDisplay())
+  const isBounded = key === 'bounded'
+  let display
+  if (key === 'demo') {
+    display = { id: 'demo', bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, primary: true }
+  } else if (isBounded) {
+    const displays = screen.getAllDisplays()
+    const w = overlayWins.get('bounded')
+    const b = w && !w.isDestroyed() ? w.getBounds() : null
+    const pt = b ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : ((cfg.global && cfg.global.companion && cfg.global.companion.petPos) || null)
+    display = boundedOverlay.findDisplayForPoint(pt, displays) || screen.getPrimaryDisplay()
+  } else {
+    display = screen.getAllDisplays().find((d) => displayKey(d) === key) || screen.getPrimaryDisplay()
+  }
 
-  let dcfg = store.displayCfg(key)
+  const cfgKey = isBounded ? displayKey(display) : key
+  let dcfg = store.displayCfg(cfgKey)
 
   // 跟随主屏：只镜像壁纸，界面开关与缩放任然独立
   const pk = primaryKey()
-  if (key !== 'demo' && key !== pk && dcfg.followPrimary && store.get().displays[pk]) {
+  if (cfgKey !== 'demo' && cfgKey !== pk && dcfg.followPrimary && store.get().displays[pk]) {
     const p = store.get().displays[pk]
     dcfg = { ...dcfg, wallpaper: p.wallpaper }
   }
 
+  const winBounds = isBounded && overlayWins.get('bounded') && !overlayWins.get('bounded').isDestroyed()
+    ? overlayWins.get('bounded').getBounds()
+    : null
+
   return {
     key,
+    bounded: isBounded,
+    winBounds,
     screen: {
       width: display.bounds.width,
       height: display.bounds.height,
@@ -348,6 +419,9 @@ function applyTopLevel (win) {
   if (!win || win.isDestroyed()) return
   const on = !!store.get().global.alwaysOnTop
   try { win.setAlwaysOnTop(on, on ? 'screen-saver' : 'normal') } catch {}
+  if (on && typeof win32Overlay !== 'undefined') {
+    try { win32Overlay.raiseTopmost(win) } catch {}
+  }
 }
 
 /* 拖拽期间禁止再动窗口层级：SetAlwaysOnTop/SetIgnoreMouseEvents 会改变窗口的
@@ -365,8 +439,11 @@ function raiseOverlays (force) {
   if (!force && isPetDragging()) return
   for (const [, w] of overlayWins) {
     if (w.isDestroyed() || !w.isVisible()) continue
-    // 重复设置同一个层级 = 一次 HWND_TOPMOST 的 SetWindowPos，把窗口提到同级队首
+    // 重复设置同一个层级 + Win32 SetWindowPos(HWND_TOPMOST)，确保稳压同级 screen-saver 窗口之上
     try { w.setAlwaysOnTop(true, 'screen-saver') } catch {}
+    if (typeof win32Overlay !== 'undefined') {
+      try { win32Overlay.raiseTopmost(w) } catch {}
+    }
   }
 }
 
@@ -386,8 +463,11 @@ function petFullscreenHideOn () {
   try {
     const g = store.get()
     const c = (g.global && g.global.companion) || {}
+    // A-afmf21：有界原生小窗模式下默认游戏期保持角色可见，不再因全屏游戏强行隐藏角色；
+    // 仅显式配置 petFullscreenHideInBounded=true 或回退整屏模式时启用全屏隐藏。
+    if (overlayWindowMode() === 'bounded') return c.petFullscreenHideInBounded === true
     return c.petFullscreenHide !== false
-  } catch { return true }
+  } catch { return false }
 }
 function hideOverlayWindow (key, w) {
   if (!w || w.isDestroyed()) return false
@@ -439,7 +519,9 @@ function syncOverlayHitNow (key, w) {
 function restoreOverlayWindow (key, w, opts = {}) {
   if (!w || w.isDestroyed()) return false
   try {
-    if (key && key !== 'demo') {
+    if (key === 'bounded' && typeof syncBoundedOverlayBounds === 'function') {
+      syncBoundedOverlayBounds({ forceNotify: true })
+    } else if (key && key !== 'demo') {
       const d = screen.getAllDisplays().find((x) => displayKey(x) === key)
       if (d) { try { w.setBounds(d.bounds) } catch {} }
     }
@@ -452,6 +534,7 @@ function restoreOverlayWindow (key, w, opts = {}) {
       try { require('./companion/pet').pushTo(w) } catch {}
     }
     syncOverlayHitNow(key, w)
+    if (typeof diagOverlay === 'function') diagOverlay('restore', key, w)
     return true
   } catch (e) {
     log('[overlay] 恢复窗口失败 key=' + key + ':', e && e.message)
@@ -459,11 +542,13 @@ function restoreOverlayWindow (key, w, opts = {}) {
   }
 }
 
-function syncOverlaysFullscreen (isFull) {
+function syncOverlaysFullscreen (isFull, fsInfo) {
   if (CAPTURE) return
   // 开关关着 → 全屏按 NORMAL 处理；之前因全屏收起的层会走下面的放回分支
   if (isFull && !petFullscreenHideOn()) isFull = false
   if (isPetDragging()) return // 拖拽铁律：期间禁动窗口层级（收起/放回都一样）
+  const displays = (() => { try { return screen.getAllDisplays() } catch { return [] } })()
+  const mon = fsInfo && fsInfo.monitor ? fsInfo.monitor : null
   if (!isFull && !userHidesOverlays) {
     try { require('./companion/pet').setSuspended(false) } catch {}
   }
@@ -472,13 +557,18 @@ function syncOverlaysFullscreen (isFull) {
     if (!w || w.isDestroyed()) continue
     try {
       if (isFull) {
+        // 按显示器精准判定：右屏全屏游戏绝不连坐隐藏左屏角色！
+        if (mon && typeof boundedOverlay !== 'undefined' && typeof w.getBounds === 'function' &&
+            !boundedOverlay.isWindowOnMonitor(w.getBounds(), mon, displays)) {
+          continue
+        }
         if (fsHidden.has(key)) {
           overlayInteractive.set(key, false)
           continue
         }
         fsHidden.add(key)
         if (w.isVisible()) {
-          log('[fullscreen] overlay 整层让位 key=' + key + '（防全屏视频黑帧/闪屏）')
+          log('[fullscreen] overlay 让位 key=' + key + '（同屏全屏防黑帧）')
         }
         hideOverlayWindow(key, w)
       } else if (fsHidden.has(key)) {
@@ -561,7 +651,13 @@ function createOverlay (key, display, opts = {}) {
     const fsMod = require('./fullscreen')
     const showNow = () => {
       if (win.isDestroyed()) return
-      if (!CAPTURE && fsMod.isFull()) { fsHidden.add(key); return }
+      const fsHide = typeof petFullscreenHideOn === 'function' ? petFullscreenHideOn() : true
+      if (!CAPTURE && fsHide && fsMod.isFull()) {
+        const fi = typeof fsMod.info === 'function' ? fsMod.info() : null
+        const sameMon = !fi || !fi.monitor || typeof boundedOverlay === 'undefined' ||
+          boundedOverlay.isWindowOnMonitor(win.getBounds(), fi.monitor, screen.getAllDisplays())
+        if (sameMon) { fsHidden.add(key); return }
+      }
       win.showInactive()
       // 等待全屏检测期间 poll 可能已经命中。恢复穿透时同步清掉缓存，
       // 否则光标仍在角色上时，下一拍会误以为原生窗口已经可交互。
@@ -572,16 +668,16 @@ function createOverlay (key, display, opts = {}) {
       applyTopLevel(win)
       if (CAPTURE) win.setAlwaysOnTop(true, 'screen-saver')
       raiseOverlays()
-      // 合成兜底：周期性强制触发一次合成帧调度。透明常驻窗口被 Chromium 判为
-      // 「无自主上屏需求」时，invalidate 是把 BeginFrame 叫醒的最直接手段。
-      // 频率必须很低：invalidate 是全窗重画，40ms 一次 × 每块屏会把 GPU/DWM 打满，
-      // 系统光标开始发飘（0.5.2 实测 GPU 进程占 64%）。1s 一次足够，动画帧由渲染层
-      // 自己的 setInterval 驱动；窗口不可见/最小化时跳过。
-      setInterval(() => {
-        try {
-          if (!win.isDestroyed() && win.isVisible() && !win.isMinimized()) win.webContents.invalidate()
-        } catch {}
-      }, 1000)
+      // A-afmf21：移除默认 1s 全窗 webContents.invalidate()（每秒重绘会打扰 DWM 合成与 AFMF 2.1）。
+      // 仅当显式开启诊断开关 overlayDiagInvalidate=true 时启用。
+      const diagInv = (() => { try { return typeof store !== 'undefined' && store.get().global?.companion?.overlayDiagInvalidate === true } catch { return false } })()
+      if (diagInv) {
+        setInterval(() => {
+          try {
+            if (!win.isDestroyed() && win.isVisible() && !win.isMinimized()) win.webContents.invalidate()
+          } catch {}
+        }, 1000)
+      }
     }
     Promise.race([fsMod.whenChecked(), new Promise((ok) => setTimeout(ok, 4000))]).then(showNow)
   })
@@ -604,6 +700,7 @@ function createOverlay (key, display, opts = {}) {
       clearTimeout(focusTimer)
       overlayFocusHold.delete(key)
       try { win.setFocusable(false) } catch {}
+      applyTopLevel(win)
       const rects = hotRectsByWin.get(key)
       if (rects && rects.length) {
         try { syncOverlayHitNow(key, win) } catch {}
@@ -647,23 +744,37 @@ function buildOverlays () {
   for (const d of displays) {
     const key = displayKey(d)
     const cfg = store.ensureDisplay(key, { primary: key === pKey, primaryKey: pKey })
-    // 记录几何信息（含摆放位置），供 EDID 变化/拿不到 EDID（display.id 漂移）后
-    // 按分辨率+位置找回配置。只记 w/h 会让同分辨率双屏的重对变成掷硬币
     const lb = { w: d.bounds.width, h: d.bounds.height, x: d.bounds.x, y: d.bounds.y }
     if (!cfg.lastBounds || cfg.lastBounds.w !== lb.w || cfg.lastBounds.h !== lb.h ||
         cfg.lastBounds.x !== lb.x || cfg.lastBounds.y !== lb.y) {
       cfg.lastBounds = lb
       store.save()
     }
-    // 每屏独立开关：关掉的那块屏不建窗口，连透明覆盖层都没有。
-    // 必须留痕——2026-10-20 跨屏拖拽查了四版，最后发现是这块屏的开关被关了
-    if (cfg.ui && cfg.ui.enabled === false) {
-      log('[overlay] 屏幕 key=' + key + ' 显示开关=关 → 不创建窗口（config.json 里 ui.enabled）')
-      continue
+  }
+
+  if (overlayWindowMode() === 'bounded') {
+    const g = store.get()
+    const cc = (g.global && g.global.companion) || {}
+    const petMod = (() => { try { return require('./companion/pet') } catch { return null } })()
+    const pos = (petMod && typeof petMod.getPos === 'function' && petMod.getPos()) || cc.petPos || boundedOverlay.defaultAnchor(displays)
+    const rect = boundedOverlay.computeBoundedRect({ pos, scale: Number(cc.petScale) || 1, displays, extras: boundedExtras, dragging: isPetDragging() })
+    const hostDisp = displays.find((d) => d.id === rect.displayId) || screen.getPrimaryDisplay()
+    present.add('bounded')
+    log('[overlay] 有界原生窗 key=bounded ' + rect.width + 'x' + rect.height + '@' + rect.x + ',' + rect.y +
+      '（宿主屏 ' + hostDisp.bounds.width + 'x' + hostDisp.bounds.height + '@' + hostDisp.bounds.x + ',' + hostDisp.bounds.y + '，其余屏零覆盖）')
+    createOverlay('bounded', { ...hostDisp, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } })
+  } else {
+    for (const d of displays) {
+      const key = displayKey(d)
+      const cfg = store.ensureDisplay(key, { primary: key === pKey, primaryKey: pKey })
+      if (cfg.ui && cfg.ui.enabled === false) {
+        log('[overlay] 屏幕 key=' + key + ' 显示开关=关 → 不创建窗口（config.json 里 ui.enabled）')
+        continue
+      }
+      present.add(key)
+      log('[overlay] 屏幕 key=' + key + ' ' + d.bounds.width + 'x' + d.bounds.height + '@' + d.bounds.x + ',' + d.bounds.y + ' → 创建窗口')
+      createOverlay(key, d)
     }
-    present.add(key)
-    log('[overlay] 屏幕 key=' + key + ' ' + d.bounds.width + 'x' + d.bounds.height + '@' + d.bounds.x + ',' + d.bounds.y + ' → 创建窗口')
-    createOverlay(key, d)
   }
 
   for (const [key, win] of [...overlayWins]) {
@@ -682,6 +793,10 @@ function buildOverlays () {
 }
 
 function syncBounds () {
+  if (overlayWindowMode() === 'bounded') {
+    syncBoundedOverlayBounds({ forceNotify: true })
+    return
+  }
   for (const [key, win] of overlayWins) {
     if (key === 'demo' || win.isDestroyed()) continue
     const d = screen.getAllDisplays().find((x) => displayKey(x) === key)
@@ -1070,19 +1185,28 @@ app.whenReady().then(async () => {
       }
     } catch (e) { log('[gameAuto] tick 失败: ' + (e && e.message)) }
   }
-  fullscreen.start((isFull) => {
-    try { require('./companion/pet').setSuspended(isFull) } catch { }
-    try { syncOverlaysFullscreen(isFull) } catch (e) { log('[fullscreen] 整层让位失败:', e && e.message) }
+  fullscreen.start((isFull, info) => {
+    const fsHide = petFullscreenHideOn()
+    let suspendPet = false
+    if (isFull && fsHide) {
+      const petPos = (() => { try { return require('./companion/pet').getPos() } catch { return null } })()
+      const mon = info && info.monitor ? info.monitor : null
+      if (!mon || !petPos) suspendPet = true
+      else {
+        const d = boundedOverlay.findDisplayForPoint(petPos, screen.getAllDisplays())
+        suspendPet = !d || (Math.abs(d.bounds.x - mon.x) <= 2 && Math.abs(d.bounds.y - mon.y) <= 2)
+      }
+    }
+    try { require('./companion/pet').setSuspended(suspendPet) } catch { }
+    try { syncOverlaysFullscreen(isFull, info) } catch (e) { log('[fullscreen] 整层让位失败:', e && e.message) }
     // 全屏状态变化时也评一次（延迟半秒等探测进程把进程名吐出来）
     setTimeout(gameAutoTick, 600)
   })
   setInterval(gameAutoTick, 30 * 1000)
   // 0.55.0 音频会话探测：静音/耳机/窗口化看片时唯一还在的证据（判「有没有流在往扬声器送数据」）
   try { require('./audioSession').start() } catch (e) { log('[audio] 启动失败（降级）:', e && e.message) }
-  // 0.80.3 慢启动·游戏不卡：重启卡顿的根源是「透明 BrowserWindow 创建 + 渲染层
-  // 资产加载（GLTF/spine）+ GPU 抢上下文」全挤进游戏帧。启动瞬间前台正全屏的话，
-  // 整层延到全屏退出再建——反正全屏期间整层本来就让位（fsHidden），晚建不损失
-  // 任何体验，只免掉重启瞬间游戏卡一下。
+  // 0.80.3 慢启动·游戏不卡：仅在启用全屏隐藏（旧整屏模式）且当前屏正全屏时延后建层；
+  // A-afmf21 有界原生小窗模式下默认游戏期保持角色可见，直接建窗。
   const startOverlays = () => {
     buildOverlays()
     // OBS 导出要在桌面层建好之后才拿得到窗口；开关关着时这里什么也不做
@@ -1090,7 +1214,7 @@ app.whenReady().then(async () => {
   }
   const bootWait = (ms) => new Promise((r) => setTimeout(r, ms))
   try { await Promise.race([fullscreen.whenChecked(), bootWait(2500)]) } catch { }
-  if (!CAPTURE && fullscreen.isFull()) {
+  if (!CAPTURE && petFullscreenHideOn() && fullscreen.isFull()) {
     log('[boot] 启动时前台全屏（' + ((fullscreen.info() || {}).name || '未知') + '）→ 桌面层延到全屏退出再建，游戏零感知重启')
     const poke = setInterval(() => {
       if (fullscreen.isFull()) return
@@ -1191,6 +1315,9 @@ app.whenReady().then(async () => {
   // 桌宠（overlay 内嵌版）：注入向 overlay 广播的通道，再启动拉初始角色
   const petMod = require('./companion/pet')
   petMod.setBroadcast((ch, data) => {
+    if (ch === 'pet:pos' && data && Number.isFinite(data.x) && Number.isFinite(data.y)) {
+      syncBoundedOverlayBounds({ pos: { x: data.x, y: data.y }, dragging: !!data.dragging })
+    }
     let n = 0
     for (const [, w] of overlayWins) if (!w.isDestroyed()) { w.webContents.send(ch, data); n++ }
     if (ch === 'pet:furniture') log('[pet] broadcast ' + ch + ': items=' + (data && data.items ? data.items.length : '?') + ' → ' + n + ' 窗')
@@ -1325,7 +1452,12 @@ app.whenReady().then(async () => {
       const ignore = cuaParked || (!isPetDragging() && !interactive)
       w.setIgnoreMouseEvents(ignore)
       if (!isPetDragging()) overlayInteractive.set(key, !ignore)
+      // Windows SetFocusable 会把透明覆盖层压到同级 screen-saver 置顶窗（AuraDesk）之下，必须立刻提回队首
+      if (typeof applyTopLevel === 'function' && typeof store !== 'undefined' && store.get().global?.alwaysOnTop) {
+        applyTopLevel(w)
+      }
       if (on && !w.isFocused()) w.focus()
+      if (typeof diagOverlay === 'function') diagOverlay('chat-focus', key, w, `on=${!!on} ignore=${ignore}`)
       return true
     } catch { return false }
   })
@@ -1335,6 +1467,7 @@ app.whenReady().then(async () => {
   // 渲染层不再依赖 forward 转发的 mousemove —— 全屏鼠标消息不再进 Electron。
   {
     const hotZoneByWin = new WeakMap()
+    const lastHotRaiseByWin = new WeakMap()
     let lastX = -1
     let lastY = -1
     setInterval(() => {
@@ -1410,6 +1543,13 @@ app.whenReady().then(async () => {
           } else if (entered && (zone === 'petStage' || zone === 'petChat')) {
             // 跨缝时 hot 始终为真。同级底栏可能已重新置顶，只在进入目标区时提升该屏。
             if (w.isVisible() && store.get().global.alwaysOnTop) applyTopLevel(w)
+          } else if (hot && w.isVisible() && store.get().global.alwaysOnTop && typeof win32Overlay !== 'undefined') {
+            // 持续悬停/打字期间定期（500ms）确保压在同级 screen-saver 窗（AuraDesk）之上，不丢点击
+            const now = Date.now()
+            if (now - (lastHotRaiseByWin.get(w) || 0) >= 500) {
+              lastHotRaiseByWin.set(w, now)
+              try { win32Overlay.raiseTopmost(w) } catch {}
+            }
           }
         }
       } catch {}
@@ -1539,6 +1679,17 @@ ipcMain.handle('pet:voice-clips', () => {
 /* 输入穿透：v0.3.38 起弃用 setShape（SetWindowRgn 会裁剪视觉——热区矩形同时是
    可见区域，导致角色区域灰框、拖动时被裁）。窗口保持完整矩形；当前由主进程
    光标轮询命中热区并切换穿透，不把全屏鼠标移动事件转发到透明渲染层。 */
+ipcMain.on('overlay:bounded-extras', (_e, rect) => {
+  if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.top) &&
+      Number.isFinite(rect.right) && Number.isFinite(rect.bottom) &&
+      rect.right > rect.left && rect.bottom > rect.top) {
+    boundedExtras = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+  } else {
+    boundedExtras = null
+  }
+  syncBoundedOverlayBounds()
+})
+
 ipcMain.on('overlay:hot-rects', (e, rects) => {
   const key = winKey.get(e.sender.id)
   const win = key && overlayWins.get(key)

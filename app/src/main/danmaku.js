@@ -240,7 +240,9 @@ function start (reason) {
     if (w && !w.isDestroyed()) { try { w.destroy() } catch { } }
   }
   try {
-    createFly()
+    // A-afmf21：默认不在主屏铺设 2560x1440 整屏透明 fly 弹幕窗（会直接踢掉 DXGI 独立翻转与 AFMF 2.1）。
+    // 仅显式开启 danmakuFlyOn=true 时创建整屏飘弹幕；否则只启轻量小窗弹幕框或交由角色气泡。
+    if (cfg().danmakuFlyOn === true) createFly()
     createBox()
   } catch (e) {
     log('[danmaku] 建窗口失败: ' + (e && e.message))

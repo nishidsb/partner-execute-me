@@ -24,8 +24,8 @@ window.addEventListener('unhandledrejection', (e) => {
 /* -------------------------------------------------------- 缩放与壁纸 */
 
 function applyScale () {
-  const h = window.innerHeight || 1080
-  const w = window.innerWidth || 1920
+  const h = (S && S.screen && S.screen.height) || window.innerHeight || 1080
+  const w = (S && S.screen && S.screen.width) || window.innerWidth || 1920
   let ui = h / 1080
   ui = Math.min(1.34, Math.max(0.76, ui))
   // 超宽屏不要跟着高度无限放大
@@ -159,6 +159,34 @@ function applyMouseHot (hot) {
 }
 
 let lastReport = '' // 上报去重：内容没变不发 IPC（走路时 33ms 一次 computeShape）
+let lastExtrasReport = ''
+
+function reportBoundedExtras () {
+  if (!window.__overlayBounded || !window.aura || typeof window.aura.setBoundedExtras !== 'function') return
+  const wb = window.__overlayWinBounds
+  const wx = wb && Number.isFinite(wb.x) ? wb.x : (window.screenX || 0)
+  const wy = wb && Number.isFinite(wb.y) ? wb.y : (window.screenY || 0)
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+  const ids = ['petBubble', 'petStatus', 'petChat', 'petAsk', 'petMenu', 'petLedge']
+  for (const id of ids) {
+    const el = document.getElementById(id)
+    if (!el || el.hidden || el.closest('[hidden]')) continue
+    const r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2) continue
+    left = Math.min(left, wx + r.left)
+    top = Math.min(top, wy + r.top)
+    right = Math.max(right, wx + r.right)
+    bottom = Math.max(bottom, wy + r.bottom)
+  }
+  const payload = isFinite(left) && right > left && bottom > top
+    ? { left: Math.floor(left), top: Math.floor(top), right: Math.ceil(right), bottom: Math.ceil(bottom) }
+    : null
+  const sig = payload ? `${payload.left},${payload.top},${payload.right},${payload.bottom}` : 'null'
+  if (sig !== lastExtrasReport) {
+    lastExtrasReport = sig
+    try { window.aura.setBoundedExtras(payload) } catch {}
+  }
+}
 
 function hitPetChatBridge (x, y) {
   return hotRects.some(r => r.zone === 'chatBridge' && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
@@ -219,6 +247,7 @@ function computeShape () {
     lastReport = sig
     try { window.aura.setHotRects && window.aura.setHotRects(payload) } catch {}
   }
+  if (typeof reportBoundedExtras === 'function') reportBoundedExtras()
   // 布局变化后光标命中状态可能翻转（如面板弹出/收起），立即校正一次
   applyMouseHot(hitHot(lastMouse.x, lastMouse.y))
 }
@@ -267,6 +296,14 @@ function bindShape () {
       requestAnimationFrame(forceHotRects)
     })
   }
+  if (window.aura.onBounds) {
+    window.aura.onBounds((b) => {
+      if (b && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+        window.__overlayWinBounds = b
+        scheduleShape()
+      }
+    })
+  }
 
   computeShape()
   // 角色会播动画/换装，掩码跟着低频刷新（0.5s 一次足够跟手）；
@@ -292,6 +329,8 @@ async function boot () {
   S.cfg = S.cfg || {}
   S.cfg.ui = S.cfg.ui || {}
   S.cfg.wallpaper = S.cfg.wallpaper || {}
+  window.__overlayBounded = !!S.bounded
+  if (S.winBounds && Number.isFinite(S.winBounds.x)) window.__overlayWinBounds = S.winBounds
 
   await new Promise((r) => requestAnimationFrame(r))
   render()
