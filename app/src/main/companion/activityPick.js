@@ -33,6 +33,7 @@ const INTEREST_WINDOW_MS = 3 * 24 * 3600 * 1000
 const EXPLORE_RATE = 0.08
 /* 「新材料」：她地盘里 48 小时内新增/改过的文件 */
 const NEW_MATERIAL_MS = 48 * 3600 * 1000
+const MATERIAL_RETRY_MS = 20 * 60 * 1000
 /* 环境权重（白天、不在游戏、没有更好的事时）：保留原来「偏好看、其次写字」的手感 */
 const ENV_WEIGHTS = [['bili', 0.38], ['write', 0.26], ['files', 0.24], ['daze', 0.12]]
 
@@ -66,6 +67,9 @@ function resumeCandidate (p, now) {
   if (!p || p.status !== 'paused') return null
   const kind = String(p.kind || '')
   if (!RESUME_KINDS.includes(kind)) return null
+  // Material work has its own source/result contract. A failed renderer line
+  // is not proof of progress; the bounded material decision below owns resume.
+  if (p.goal?.type === 'material-reading') return null
   if (!hasProgress(p)) return null
   const age = pausedAgeMs(p, now)
   if (age > RESUME_FRESH_MS) return null
@@ -151,9 +155,78 @@ function newMaterialOf (o) {
   const list = Array.isArray(x.files) ? x.files : []
   const now = num(x.now) || Date.now()
   const win = num(x.windowMs) || NEW_MATERIAL_MS
-  const fresh = list.filter((f) => f && now - num(f.mtime) <= win && num(f.mtime) > 0)
+  const fresh = list.filter((f) => f && /\.(md|txt|log)$/i.test(String(f.name || '')) &&
+    (f.size === undefined || num(f.size) > 0) && now >= num(f.mtime) && now - num(f.mtime) <= win && num(f.mtime) > 0)
   if (!fresh.length) return null
   return { kind: 'files', count: fresh.length, at: Math.max.apply(null, fresh.map((f) => num(f.mtime))) }
+}
+
+function materialSourceSame (a, b) {
+  return !!(a && b && a.space === b.space && a.relative === b.relative && a.sha256 === b.sha256)
+}
+
+/** A deterministic local choice over source snapshots and the existing activity
+ * ledger. No inference, second goal store or timer. The host alone certifies a
+ * readable source; this function cannot upgrade arbitrary filenames into one. */
+function materialChoice (o, now) {
+  if (!Array.isArray(o.materials)) return null // legacy callers keep their contract
+  const cur = o.current, history = (Array.isArray(o.materialHistory) ? o.materialHistory.slice(0, 400) : (Array.isArray(o.history) ? o.history : []).slice(-120))
+  const entries = o.materials.slice(0, 32).filter(m => m && typeof m.relative === 'string' &&
+    /^[a-f0-9]{64}$/.test(String(m.sha256 || '')) && num(m.bytes) > 0 && num(m.bytes) <= 256 * 1024 &&
+    num(m.mtime) > 0 && num(m.mtime) <= now)
+  const materialGoal = cur?.goal?.type === 'material-reading' && cur.goal.version === 1 ? cur.goal : null
+  const currentSource = materialGoal && entries.find(m => materialSourceSame(m, materialGoal.source))
+  const currentAge = cur ? pausedAgeMs(cur, now) : Infinity
+  const sourceRows = source => [cur, ...history].filter(row => row?.goal?.type === 'material-reading' &&
+    materialSourceSame(row.goal.source, source))
+  const latestResult = source => sourceRows(source).filter(row => row.goal.outcome?.status === 'blocked')
+    .sort((a, b) => num(b.goal.outcome.attempts) - num(a.goal.outcome.attempts) ||
+      num(b.goal.outcome.retryAt) - num(a.goal.outcome.retryAt))[0]?.goal.outcome
+  const sourceBlocked = source => {
+    const result = latestResult(source)
+    return !!(result && (num(result.attempts) >= 2 || now < num(result.retryAt)))
+  }
+  const consumed = source => sourceRows(source).some(row => row &&
+    (row.goal.outcome?.status === 'read' || (row.status === 'abandoned' && row.abandonWhy === 'user-changed-mind')))
+  const coveredSince = o.materialCoveredSince === Infinity ? Infinity : num(o.materialCoveredSince)
+  if (materialGoal && cur.status === 'paused' && currentSource && currentSource.mtime > coveredSince && currentAge <= RESUME_FRESH_MS) {
+    if (!sourceBlocked(currentSource) && !consumed(currentSource)) return { kind: 'files', tier: 1, why: 'material-resume', resumeFrom: cur,
+      material: currentSource, goal: materialGoal, label: '接着读《' + currentSource.relative.slice(0, 60) + '》' }
+  }
+  if (entries.length && coveredSince === Infinity) return { kind: 'files', tier: 1, why: 'material-history-unavailable', wait: true, label: '等阅读记录恢复后再选择' }
+  const choices = entries.filter(m => num(m.mtime) > coveredSince && !consumed(m) && !sourceBlocked(m) && !(materialGoal && materialSourceSame(m, materialGoal.source) &&
+    ['paused', 'running'].includes(cur.status))).filter(m => now - num(m.mtime) <= NEW_MATERIAL_MS)
+  const tasteRows = (Array.isArray(o.tastes) ? o.tastes : []).filter(t => t?.polarity === 'like' && t.reason)
+  const goals = (Array.isArray(o.goals) ? o.goals : []).filter(g => g?.status === 'active' && g.id).slice(0, 12)
+  const words = text => String(text || '').replace(/\.(md|txt|log)$/i, '').split(/[\s、，。,.!?！？/\\的]+/).filter(w => w.length >= 2)
+  function interest (m) {
+    const taste = tasteRows.find(t => ['翻文件', '读文件'].includes(t.what) || words(t.what).some(w => m.relative.includes(w)))
+    const goal = goals.find(g => words(g.title).some(w => m.relative.includes(w)))
+    return { score: (taste ? 2 : 0) + (goal ? 1 : 0), taste, goal }
+  }
+  choices.sort((a, b) => interest(b).score - interest(a).score || num(b.mtime) - num(a.mtime) || a.relative.localeCompare(b.relative))
+  if (choices.length) {
+    const material = choices[0], from = interest(material)
+    const motivation = from.taste ? { source: 'own-preference', evidence: String(from.taste.reason).slice(0, 120) }
+      : from.goal ? { source: 'own-goal', goalId: String(from.goal.id).slice(0, 80), evidence: String(from.goal.title).slice(0, 80) }
+        : { source: 'new-material', evidence: '自己的空间出现尚未读过的非空文本修订' }
+    const source = { space: material.space, relative: material.relative, sha256: material.sha256, bytes: material.bytes, mtime: material.mtime }
+    const goal = { type: 'material-reading', version: 1, source, motivation,
+      expected: 'read-source-excerpt', nextStep: '读取这一修订的开头，记录实际读到的范围',
+      persistWhy: '这是尚未处理的具体来源，不因普通新信号重头选择',
+      blockOn: ['user-request', 'scope-change', 'source-unavailable', 'resource-gate'],
+      reconsiderOn: ['source-content-revision', 'retry-after-20m-once', 'new-material', 'explicit-withdrawal'],
+      outcome: { status: 'pending', attempts: num(latestResult(material)?.attempts) } }
+    return { kind: 'files', tier: 2, why: 'material-intent', resumeFrom: null, material, goal,
+      label: '想读《' + material.relative.slice(0, 60) + '》（' + (from.taste ? '合乎自己的兴趣' : from.goal ? '和手头的目标相关' : '有了新内容') + '）' }
+  }
+  if (materialGoal && !consumed(materialGoal.source) && ['paused', 'running'].includes(cur.status) && currentAge <= RESUME_FRESH_MS) {
+    const result = latestResult(materialGoal.source) || materialGoal.outcome
+    const why = !currentSource ? 'material-unavailable' : num(result?.attempts) >= 2 ? 'material-retry-exhausted' : 'material-retry-wait'
+    return { kind: 'files', tier: 1, why, wait: true, resumeFrom: null,
+      label: '这份材料先放在检查点，等来源变化或允许的重试', retryAt: num(result?.retryAt) }
+  }
+  return { empty: true }
 }
 
 /** 项目的阶段是否已经走到最后一步（允许转移，不等于「完成」） */
@@ -235,7 +308,8 @@ function pick (o) {
       label: '刚才明确放下了' + kindLabel(cur.kind) + '，先歇一会儿再决定下一件事' }
   }
   const rp = resumeCandidate(cur, now)
-  const resumeLocked = !!(rp && prj && satisfied && String(rp.kind) === prjKind)
+  const resumeLocked = !!(rp && ((prj && satisfied && String(rp.kind) === prjKind) ||
+    (rp.kind === 'files' && Array.isArray(x.materials))))
   if (rp && !resumeLocked) {
     return {
       kind: String(rp.kind),
@@ -266,8 +340,11 @@ function pick (o) {
     }
   }
 
+  const materialPlan = materialChoice(x, now)
+  if (materialPlan && !materialPlan.empty) return materialPlan
+
   /* ③ 新材料：地盘里最近有新文件 → 翻文件有具体由头（连续翻太多次也要让位） */
-  const nm = newMaterialOf({ files: x.newMaterialFiles, now })
+  const nm = Array.isArray(x.materials) ? null : newMaterialOf({ files: x.newMaterialFiles, now })
   if (nm && repeatCount(x.lastKinds, 'files') < 2) {
     return {
       kind: 'files',
@@ -284,17 +361,17 @@ function pick (o) {
   const tasteKinds = { '写字': 'write', '写手记': 'write', '翻文件': 'files', '读文件': 'files', '看视频': 'bili', '刷B站': 'bili' }
   const taste = (Array.isArray(x.tastes) ? x.tastes : []).find(t => t && t.reason &&
     t.polarity === 'like' && tasteKinds[t.what] && repeatCount(x.lastKinds, tasteKinds[t.what]) < 2)
-  if (taste) return { kind: tasteKinds[taste.what], tier: 2, why: 'own-preference', resumeFrom: null,
+  if (taste && !(Array.isArray(x.materials) && tasteKinds[taste.what] === 'files')) return { kind: tasteKinds[taste.what], tier: 2, why: 'own-preference', resumeFrom: null,
     label: '想' + taste.what + '（依据：' + String(taste.reason).slice(0, 80) + '）' }
   const it = interestCandidate(x.history, now)
-  const itKind = it ? String(it.kind) : ''
+  const itKind = it && !(Array.isArray(x.materials) && it.kind === 'files') ? String(it.kind) : ''
   const itRepeated = itKind ? repeatCount(x.lastKinds, itKind) >= 2 : false
   const exploreRate = satisfied ? 0.35 : (itKind ? 0.18 : EXPLORE_RATE)
   const exploreHit = rand() < exploreRate
   if (exploreHit) {
     const done = new Set((Array.isArray(x.lastKinds) ? x.lastKinds : []).map(String))
     /* 先挑「最近没怎么做过」的；都被做过也还能挑重复最少的那个（不再是死路） */
-    const pool = RESUME_KINDS.filter(k=>k!=='cook') // cook requires an explicit simulation project
+    const pool = RESUME_KINDS.filter(k=>k!=='cook' && !(Array.isArray(x.materials) && k === 'files')) // strict sources cannot be bypassed by random exploration
     let fresh = pool.filter((k) => !done.has(k) && k !== itKind)
     if (!fresh.length) fresh = pool.filter((k) => repeatCount(x.lastKinds, k) < 2 && k !== itKind)
     if (!fresh.length) fresh = pool.filter((k) => k !== itKind)
@@ -316,6 +393,7 @@ function pick (o) {
 
   /* ⑥ 当前环境适合的轻量活动（没有新材料、也不探索时的正常一天） */
   const k = pickEnv(x, rand)
+  if (k === 'files' && Array.isArray(x.materials)) return { kind: 'daze', tier: 3, why: 'material-wait', resumeFrom: null, label: '暂时没有可读的新来源，安静歇一会儿' }
   return { kind: k, tier: 3, why: 'env', resumeFrom: null, label: kindLabel(k) }
 }
 
@@ -356,5 +434,6 @@ function shouldAbandon (p, o) {
 module.exports = {
   SCENE_KINDS, RESUME_KINDS, RESUME_FRESH_MS, ABANDON_MS, INTEREST_WINDOW_MS, EXPLORE_RATE, NEW_MATERIAL_MS,
   kindLabel, hasProgress, pausedAgeMs, resumeCandidate, interestCandidate, pick, shouldAbandon,
-  projectKindOf, stageSatisfied, needsClose, envOf, newMaterialOf, NEW_MATERIAL_MS
+  projectKindOf, stageSatisfied, needsClose, envOf, newMaterialOf, NEW_MATERIAL_MS,
+  materialChoice, materialSourceSame, MATERIAL_RETRY_MS
 }

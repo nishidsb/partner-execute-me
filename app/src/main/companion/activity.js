@@ -106,7 +106,7 @@ function writeJson (f, obj) {
 const EVENT_FIELDS = ['goal','sessionOutcome','workPlan','workedMs','workAt','returnEvent','completionEvidence','activityId', 'kind', 'status', 'reason', 'progress', 'nextStep', 'artifactRef', 'depth', 'sourceEventIds', 'pauseWhy', 'abandonWhy', 'offlineMs', 'finishedAt', 'startedAt', 'updatedAt', 'roleId', 'workspace', 'subject', 'step']
 function appendLedger (dir, op, proj, at) {
   const f = ledgerFile(dir)
-  if (!f) return
+  if (!f) return false
   ensureDir(dir)
   const row = { op, at }
   for (const k of EVENT_FIELDS) if (proj[k] !== undefined) row[k] = proj[k]
@@ -114,11 +114,15 @@ function appendLedger (dir, op, proj, at) {
     // 轮转：太大就把旧的归档一份（不丢历史，也不让它无限长）
     try {
       if (fs.statSync(f).size > LEDGER_MAX_BYTES) {
-        fs.renameSync(f, path.join(path.dirname(f), 'ledger.old-' + new Date(at).toISOString().slice(0, 10) + '.jsonl'))
+        const day = new Date(at).toISOString().slice(0, 10)
+        const target = path.join(path.dirname(f), 'ledger.old-' + day)
+        const suffix = fs.existsSync(target + '.jsonl') ? '-' + require('node:crypto').randomUUID() : ''
+        fs.renameSync(f, target + suffix + '.jsonl')
       }
     } catch { }
     fs.appendFileSync(f, JSON.stringify(row) + '\n', 'utf8')
-  } catch { }
+    return true
+  } catch { return false }
 }
 
 function idOf (t) {
@@ -545,6 +549,65 @@ function step (id, opts) {
   return next
 }
 
+function materialKey (source) {
+  return JSON.stringify([source.space, source.relative, source.sha256])
+}
+
+function withdrawnMaterial (row) {
+  return row.status === 'abandoned' && row.abandonWhy === 'user-changed-mind'
+}
+
+// A pause or reconcile event can carry stale current.json after the journal
+// succeeded but its projection did not. Compare facts before event times.
+function strongerMaterialRow (a, b) {
+  if (!a) return b
+  const rank = r => r.goal.outcome?.status === 'read' ? 3 : withdrawnMaterial(r) ? 2 : r.goal.outcome?.status === 'blocked' ? 1 : 0
+  const left = a.goal.outcome || {}, right = b.goal.outcome || {}
+  const order = rank(b) - rank(a) || (Number(right.attempts) || 0) - (Number(left.attempts) || 0) ||
+    (Number(right.retryAt) || 0) - (Number(left.retryAt) || 0) || Number(b.at) - Number(a.at)
+  return order > 0 ? b : a
+}
+
+// A durable receipt survives a failed projection without granting a new try.
+function recoverMaterialGoal (dir, cur, t) {
+  const goal = cur.goal
+  if (!goal.source) return null
+  const history = materialHistory({ dir })
+  if (history.coveredSince && !(goal.source.mtime > history.coveredSince)) return null
+  const key = materialKey(goal.source)
+  const saved = history.rows.find(row => materialKey(row.goal.source) === key)
+  const best = saved ? strongerMaterialRow(cur, saved) : cur
+  const outcome = best.goal.outcome || {}
+  if (withdrawnMaterial(best) || outcome.status === 'read' || outcome.attempts >= 2 || t < outcome.retryAt) return null
+  return { ...goal, outcome }
+}
+
+/** Result of the one material intent, kept in the existing activity owner and
+ * ledger. A late callback cannot revive paused/replaced/withdrawn work. */
+function noteMaterialResult (id, opts = {}) {
+  const cur = getById(opts.dir, id), goal = cur?.goal
+  if (!id || !cur || cur.status !== 'running' || cur.kind !== 'files' || goal?.type !== 'material-reading' || goal.version !== 1 ||
+    goal.expected !== 'read-source-excerpt' || !/^[a-f0-9]{64}$/.test(goal.source?.sha256 || '') ||
+    goal.source.sha256 !== opts.sourceSha256 || !['read', 'blocked'].includes(opts.status)) return null
+  if (opts.status === 'read' && (!Number.isSafeInteger(opts.readChars) || opts.readChars < 1 || opts.readChars > 600)) return null
+  const t = Number(opts.now) || Date.now()
+  if (goal.outcome?.status === 'read') return opts.status === 'read' && goal.outcome.readChars === opts.readChars ? cur : null
+  const previous = recoverMaterialGoal(opts.dir, cur, t)?.outcome
+  if (!previous) return null
+  const attempts = Math.min(2, Math.max(0, Number(previous.attempts) || 0) + (opts.status === 'blocked' ? 1 : 0))
+  const outcome = { status: opts.status, at: t, attempts,
+    ...(opts.status === 'read' ? { readChars: opts.readChars, sourceSha256: opts.sourceSha256 }
+      : { reason: String(opts.reason || 'source-unavailable').slice(0, 80), retryAt: t + 20 * 60 * 1000 }) }
+  const next = { ...cur, goal: { ...goal, outcome }, updatedAt: t }
+  // This new decision contract depends on durable source results. Journal the
+  // factual read before advancing the replaceable current projection. If the
+  // projection then fails, materialHistory still sees the original read fact;
+  // no completion is reported and no second result store is introduced.
+  if (!appendLedger(opts.dir, 'material-result', next, t)) return null
+  if (!save(opts.dir, next)) return null
+  return next
+}
+
 function pause (id, opts) {
   const o = opts || {}
   const t = Number(typeof o.now === 'function' ? o.now() : o.now) || Date.now()
@@ -565,6 +628,11 @@ function resume (id, opts) {
   const cur = getById(o.dir, id)
   if (!cur) return null
   if(cur.status!=='paused')return cur
+  if (cur.goal?.type === 'material-reading') {
+    const recovered = recoverMaterialGoal(o.dir, cur, t)
+    if (!recovered) return null
+    cur.goal = recovered
+  }
   const next = Object.assign({}, cur, { status: 'running', workAt:t,pauseWhy: '', updatedAt: t })
   if(!save(o.dir, next))return null
   appendLedger(o.dir, 'resume', next, t)
@@ -586,6 +654,11 @@ function finish (id, opts) {
   if (!cur) return null
   if(['done','abandoned'].includes(cur.status))return cur
   let status = ['done', 'abandoned', 'paused'].includes(o.status) ? o.status : 'done'
+  if (status === 'done' && cur.goal?.type === 'material-reading' &&
+    (cur.kind !== 'files' || !/^[a-f0-9]{64}$/.test(cur.goal.source?.sha256 || '') ||
+      cur.goal.version !== 1 || cur.goal.expected !== 'read-source-excerpt' ||
+      cur.goal.outcome?.status !== 'read' || cur.goal.outcome.sourceSha256 !== cur.goal.source?.sha256 ||
+      !Number.isSafeInteger(cur.goal.outcome.readChars) || !(cur.goal.outcome.readChars > 0 && cur.goal.outcome.readChars <= 600))) return null
   // 0.98.9: a project session ending is progress, not goal completion.
   const projectSession = status==='done' && cur.goal?.type==='project' && !require('./projects').validCompletion(cur,o.completionEvidence)
   if(status==='done'&&cur.workPlan?.supervised&&['write','cook'].includes(cur.kind)&&cur.goal?.type!=='project'&&!completeEvidence(cur,t))status='paused'
@@ -649,6 +722,48 @@ function recent (o) {
   } catch { return [] }
   const out = rows.filter((r) => !since || (Number(r.at) || 0) >= since)
   return out.slice(-limit)
+}
+
+/** Source-level view of the original ledger, rather than the last 120 event
+ * rows (one reading emits several rows). Nothing is persisted in a second
+ * store. Missing/oversized coverage fails closed for older source revisions. */
+function materialHistory ({ dir, since = 0 } = {}) {
+  const folder = dirOf(dir), rows = new Map()
+  let coveredSince = 0
+  if (!folder) return { rows: [], coveredSince: Infinity }
+  let names
+  try { names = fs.readdirSync(folder).filter(n => n === 'ledger.jsonl' || /^ledger\.old-.*\.jsonl$/.test(n)) }
+  catch (error) { return { rows: [], coveredSince: error.code === 'ENOENT' ? 0 : Infinity } }
+  if (!names.includes('ledger.jsonl') && fs.existsSync(currentFile(dir))) coveredSince = Infinity
+  const files = []
+  for (const name of names) {
+    try {
+      const stat = fs.lstatSync(path.join(folder, name))
+      if (!stat.isFile() || stat.isSymbolicLink()) { coveredSince = Infinity; continue }
+      files.push({ name, at: stat.mtimeMs, bytes: stat.size })
+    } catch { coveredSince = Infinity }
+  }
+  files.sort((a, b) => b.at - a.at)
+  let bytes = 0, read = 0
+  for (const file of files) {
+    if (read >= 4 || bytes + file.bytes > 2 * 1024 * 1024) { coveredSince = Math.max(coveredSince, file.at); continue }
+    bytes += file.bytes; read++
+    let sourceRows
+    try { sourceRows = fs.readFileSync(path.join(folder, file.name), 'utf8').split('\n') }
+    catch { coveredSince = Math.max(coveredSince, file.at); continue }
+    for (const line of sourceRows) {
+      if (!line.trim()) continue
+      let row; try { row = JSON.parse(line) } catch { coveredSince = Math.max(coveredSince, file.at); continue }
+      if (row?.goal?.type !== 'material-reading' || Number(row.at) < since) continue
+      const source = row.goal.source, outcome = row.goal.outcome
+      if (!source || !['read', 'blocked'].includes(outcome?.status) && !withdrawnMaterial(row)) continue
+      const key = materialKey(source)
+      rows.set(key, strongerMaterialRow(rows.get(key), row))
+    }
+  }
+  const result = [...rows.values()].sort((a, b) => Number(b.at) - Number(a.at))
+  if (result.length > 400) coveredSince = Math.max(coveredSince, Number(result[399].at))
+  return { rows: result.slice(0, 400), coveredSince }
 }
 
 /** 从事件流重放出最后一份投影（快照丢了用这个） */
@@ -856,5 +971,5 @@ function blockOf (proj, o) {
 
 module.exports = { generation, estimateWork, noteReturn, noteWritten, noteWork, checkpointWork, prepareWork, artifactSnapshot, artifactValid, completeEvidence, notePhase, noteClaimReview, noteReviewCandidate, attachPendingClaimReview, noteCorrectionAttempt, claimReviewContract:claimContract, readyPhase, stageRevision, workProjection, workDiscussion, discussionForActivity, workProjectionForActivity,
   STALE_MS, KIND_LABEL, setWsDir, setFinishSink, setReturnCancelSink, current, recent, currentFile, ledgerFile,
-  begin, step, pause, resume, finish, reconcile, rebuildFromLedger, blockOf, dirOf
+  begin, step, pause, resume, finish, reconcile, rebuildFromLedger, blockOf, dirOf, noteMaterialResult, materialHistory
 }

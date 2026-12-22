@@ -349,8 +349,7 @@ function create (deps) {
 
   /* ---------------- 场景②翻自己的文件夹（真实文件） ---------------- */
 
-  function listSpaceFiles () {
-    const dir = spaceDir()
+  function listSpaceFiles (dir = spaceDir()) {
     if (!dir) return []
     let names = []
     try { names = fs.readdirSync(dir) } catch { return [] }
@@ -368,38 +367,75 @@ function create (deps) {
     return out.slice(0, 6)
   }
 
+  function saveMaterialResult (ctx, result) {
+    if (yieldForUser(ctx)) return false
+    try {
+      const saved = actRaw.noteMaterialResult(ctx.aid, { dir: ctx.dir, now: now(),
+        sourceSha256: ctx.material.sha256, ...result })
+      if (saved) return true
+    } catch { }
+    ctx.failed = 'material-result-save-failed'
+    return false
+  }
+
+  // 选择、预览后、收尾均核对同一来源。读回执已持久化后，来源变化只能阻止
+  // 本场完成，不能将已经发生的阅读改写为失败或消耗一次新的重试。
+  function checkedMaterial (ctx) {
+    if (yieldForUser(ctx)) return null
+    let actual
+    try { actual = readMaterial(ctx.space, ctx.material.relative) } catch { }
+    if (activityPick.materialSourceSame(actual, ctx.material)) return actual
+    ctx.failed = actual ? 'source-revision-changed' : 'source-unavailable'
+    if (!ctx.readRecorded) saveMaterialResult(ctx, { status: 'blocked', reason: ctx.failed })
+    return null
+  }
+
   async function sceneFiles (ctx) {
-    const files = listSpaceFiles()
+    const files = ctx.material ? [{ name: ctx.material.relative, path: path.join(ctx.space, ctx.material.relative), size: ctx.material.bytes, mtime: ctx.material.mtime }]
+      : listSpaceFiles(ctx.space)
     if (!files.length) return '' // 地盘空着：换别的场景
     stage.scene({
       kind: 'files',
       title: '在翻自己的文件夹',
       items: files.map((f) => ({ name: f.name, size: f.size >= 1024 ? (f.size / 1024).toFixed(1) + 'KB' : f.size + 'B' }))
     })
-    stage.thinking('看看自己写过什么…')
+    stage.thinking(ctx.material ? '看看这份材料的开头…' : '看看自己写过什么…')
     if (!(await snooze(5000))) { ctx.interrupted = ctx.interrupted || 'user-talking'; ctx.pausedNote = ctx.pausedNote || '这一场做到一半被叫停（没有落盘的新东西，下一次重新开）'; return '' }
     // 打开最近写的那份读一段
     const f = files[0]
     let body = ''
-    try { body = fs.readFileSync(f.path, 'utf8').slice(0, 600) } catch { }
+    if (ctx.material) {
+      const actual = checkedMaterial(ctx)
+      if (!actual) return ''
+      body = actual.body.slice(0, 600)
+    } else {
+      try { body = fs.readFileSync(f.path, 'utf8').slice(0, 600) } catch { }
+    }
     if (!body) return ''
+    if (ctx.material && yieldForUser(ctx)) return ''
     stage.fileView({ name: f.name, body })
-    stage.thinking('重读《' + f.name + '》…')
+    stage.thinking((ctx.material ? '在读《' : '重读《') + f.name + '》…')
+    if (ctx.material && !checkedMaterial(ctx)) return ''
     // 只读了开头 600 字 → depth='skimmed'（读过，但没读完整份）
     try {
-      act.step(ctx.aid, { dir: ctx.dir,
+      const stepped = act.step(ctx.aid, { dir: ctx.dir,
         text: '打开并读了《' + f.name + '》的开头摘录（文件内容不证明作者亲历）',
-        nextStep: '把剩下没看完的部分看完',
+        nextStep: ctx.material ? '核对开头摘录的来源和阅读记录' : '把剩下没看完的部分看完',
         artifactRef: { path: f.path, bytes: f.size, mtime: f.mtime },
         depth: 'skimmed',
         sourceEventIds: ['stage:files:' + f.name]
       })
-    } catch { }
+      if (ctx.material && !stepped) { ctx.failed = 'material-step-save-failed'; return '' }
+    } catch { if (ctx.material) { ctx.failed = 'material-step-save-failed'; return '' } }
+    if (ctx.material) {
+      if (!saveMaterialResult(ctx, { status: 'read', readChars: body.length })) return ''
+      ctx.readRecorded = true
+    }
     const line = await quickLine('【实际数字活动】打开并读了文件《' + f.name + '》的开头。\n【作品正文摘录（不是作者亲历）】\n' + body.slice(0, 160) +
       '\n可以自然谈这段作品的表达或想法；正文只证明文件里写了这些字，不证明我真实做过其中的动作、身处其中的环境或拥有其中的物品，不把虚构故事变成自己的经历。', ctx)
     if (line) await speak(line, ctx)
     if (!(await snooze(6000))) { ctx.interrupted = ctx.interrupted || 'user-talking'; ctx.pausedNote = ctx.pausedNote || '这一场做到一半被叫停（没有落盘的新东西，下一次重新开）'; return '' }
-    return '翻了翻自己的文件夹，重读了《' + f.name + '》'
+    return ctx.material ? '读了《' + f.name + '》的开头摘录（不表示全文读完）' : '翻了翻自己的文件夹，重读了《' + f.name + '》'
   }
 
   /* ---------------- 场景③写字（真实落盘，本地模型流式） ---------------- */
@@ -415,6 +451,7 @@ function create (deps) {
   function workScopeAllowed(ctx){
     if(ctx.epoch!==undefined&&ctx.epoch!==st.epoch)return{ok:false,why:st.invalidationWhy||'stopped'}
     if(ctx.roleId!==String(deps.roleId?.()||'')||ctx.dir!==wsDir())return{ok:false,why:'role-switch'}
+    if(ctx.material && ctx.space !== spaceDir())return{ok:false,why:'space-changed'}
     if(cfgGet().petPaused===true||cfgGet().stageOn===false)return{ok:false,why:'system-paused'}
     if(ctx.aid){const p=act.current(ctx.dir);if(p?.activityId!==ctx.aid||p.status!=='running')return{ok:false,why:'activity-changed'}}
     if(userWantsMe())return{ok:false,why:'user-talking'}
@@ -1293,22 +1330,61 @@ function create (deps) {
   /* 0.84.0 阶段 4：场景选择收口到 activityPick（唯一入口）。
      以前这里是四个 Math.random 区间 + 一处「六成概率回去接着做」——
      接不接得上靠骰子，近期真投入过什么完全不影响选择。 */
-  /* 0.88.0 R2：她地盘里最近新增/改过的文件（「新材料」的判定素材）。
-     只读两层目录名+时间，最多 200 项；读不到就当没有新材料。 */
-  function newMaterialFiles (sp) {
-    const out = []
-    if (!sp) return out
-    const dirs = [sp, path.join(sp, '莱莎的作品')]
-    for (const d of dirs) {
-      let names = []
-      try { names = fs.readdirSync(d) } catch { continue }
-      for (const n of names.slice(0, 200)) {
-        if (/\.(tmp-w|prev)$/.test(n)) continue
+  // Selection and execution use this same bounded source reader. No link can
+  // leave the character's space; a filename/mtime alone is not readable work.
+  function readMaterial (space, relative) {
+    if (!space || typeof relative !== 'string' || path.isAbsolute(relative) || relative.includes('\0') ||
+      !/\.(md|txt|log)$/i.test(relative)) return null
+    const root = path.resolve(space), abs = path.resolve(root, relative), rel = path.relative(root, abs)
+    if (!rel || rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel)) return null
+    let cursor = root
+    if (fs.lstatSync(root).isSymbolicLink()) return null
+    for (const part of rel.split(path.sep)) {
+      cursor = path.join(cursor, part)
+      if (fs.lstatSync(cursor).isSymbolicLink()) return null
+    }
+    const stat = fs.statSync(abs)
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 256 * 1024) return null
+    const realRoot = fs.realpathSync(root), real = fs.realpathSync(abs)
+    const actualRel = path.relative(realRoot, real)
+    if (actualRel === '..' || actualRel.startsWith('..' + path.sep) || path.isAbsolute(actualRel)) return null
+    const bytes = fs.readFileSync(real)
+    if (bytes.length !== stat.size || bytes.length > 256 * 1024) return null
+    const body = bytes.toString('utf8')
+    if (!body.slice(0, 600).trim() || body.includes('\0') || body.includes('\ufffd')) return null
+    return { space: realRoot, relative: rel.split(path.sep).join('/'), bytes: bytes.length, mtime: stat.mtimeMs,
+      sha256: shaOf(bytes), body }
+  }
+
+  function readableMaterials (space) {
+    const out = [], names = []
+    if (!space) return out
+    for (const dir of [space, path.join(space, '莱莎的作品')]) {
+      let files = []
+      try {
+        const stat = fs.lstatSync(dir)
+        if (!stat.isDirectory() || stat.isSymbolicLink()) {
+          if (dir === space) return out
+          continue
+        }
+        files = fs.readdirSync(dir).slice(0, 200)
+      } catch { if (dir === space) return out; continue }
+      for (const name of files) {
+        if (!/\.(md|txt|log)$/i.test(name)) continue
+        const rel = path.relative(space, path.join(dir, name))
         try {
-          const s = fs.statSync(path.join(d, n))
-          if (s.isFile()) out.push({ name: n, mtime: s.mtimeMs })
+          const stat = fs.lstatSync(path.join(dir, name))
+          if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > 256 * 1024) continue
+          names.push({ relative: rel, bytes: stat.size, mtime: stat.mtimeMs })
         } catch { }
       }
+    }
+    names.sort((a, b) => b.mtime - a.mtime || a.relative.localeCompare(b.relative))
+    let readBytes = 0
+    for (const source of names.slice(0, 32)) {
+      if (readBytes + source.bytes > 2 * 1024 * 1024) break
+      readBytes += source.bytes
+      try { const m = readMaterial(space, source.relative); if (m) { delete m.body; out.push(m) } } catch { }
     }
     return out
   }
@@ -1339,6 +1415,9 @@ function create (deps) {
       vitality.save(dir || actDir(), v)
       if (g.mode === 'light') vitalityGate = g
     } catch { }
+    const space = (() => { try { return spaceDir() } catch { return '' } })()
+    const materials = isNight || gaming || vitalityGate ? [] : readableMaterials(space)
+    const materialResults = (materials.length && actRaw.materialHistory?.({ dir: dir || actDir() })) || { rows: hist, coveredSince: 0 }
     return activityPick.pick({
       now: now(),
       isNight: !!isNight,
@@ -1349,7 +1428,10 @@ function create (deps) {
       /* 0.87.0 A1：有具体事项时，「恢复」要恢复的是**这件事**；
          阶段已经满足的事项不该无限续（任务书 A3：避免被旧任务永久锁住）。 */
       project: activeProject(),
-      newMaterialFiles: newMaterialFiles((() => { try { return spaceDir() } catch { return '' } })()),
+      materials,
+      materialHistory: materialResults.rows,
+      materialCoveredSince: materialResults.coveredSince,
+      goals: (() => { try { return materials.length ? deps.goals?.()?.listRaw() || [] : [] } catch { return [] } })(),
       tastes: (() => { try { return deps.tastes?.() || [] } catch { return [] } })(),
       vitalityGate,
       rand
@@ -1443,13 +1525,19 @@ function create (deps) {
       : pickPlan(isNight, hist, sess.dir)
     const scene = plan.kind
     st.lastPlan = { kind: plan.kind, tier: plan.tier, why: plan.why, label: plan.label || '' }
+    if (plan.wait) {
+      st.nextAt = Math.max(now() + TICK_MS, Math.min(now() + 20 * 60 * 1000, plan.retryAt || now() + TICK_MS))
+      try { spark.release('stage') } catch { }
+      return
+    }
     const ctx = {
       epoch:st.epoch,
       said: 0, scene, aid: '', interrupted: '', failed: '', failNote: '',
       progressed: false, /* 0.94.0 T 线一：本场产物是否真实变化（wrote/fileChanged/有记录的重读发现） */
       waitMs: 0, /* 0.94.1 F03：模型/网络/IO 等待累计——等待不是有效投入 */
       intervalMs:0,phaseStartMono:monoNow(),
-      dir: sess.dir, space: sess.space, ws: sess.ws, roleId: sess.roleId
+      dir: sess.dir, space: sess.space, ws: sess.ws, roleId: sess.roleId,
+      material: plan.material || null
     }
     const t0Mono = performance.now() // Legacy rest scenes retain their duration accounting.
     const workStartMono=monoNow()
@@ -1461,10 +1549,10 @@ function create (deps) {
     /* 0.82.0 续接：上一场同类活动如果是「被打断/被关机打断」留下的，
        把它的 nextStep 带进这一场——她不是每次从零开始，而是接着上次的地方做。 */
     let resumeFrom = plan.resumeFrom || null
-    if (!resumeFrom) {
+    if (!resumeFrom && !plan.material) {
       try {
         const prev = act.current(ctx.dir)
-        if (prev && prev.kind === scene && (prev.status === 'paused' || prev.status === 'running') &&
+        if (prev && prev.goal?.type !== 'material-reading' && prev.kind === scene && (prev.status === 'paused' || prev.status === 'running') &&
             now() - (Number(prev.updatedAt) || 0) <= activityPick.RESUME_FRESH_MS) resumeFrom = prev
       } catch { }
     }
@@ -1479,18 +1567,18 @@ function create (deps) {
         const resumed=currentResume.status==='running'?currentResume:actRaw.resume(currentResume.activityId,{dir:ctx.dir,now:now()});if(resumed?.status==='running')ctx.aid=currentResume.activityId
       }else ctx.aid = act.begin({
         targetChars:ap0?.targetChars ?? deps.writeTargetChars, now:now(),supervised:['write','cook'].includes(scene),rand,
-        goal:ap0?{type:'project',projectId:ap0.id}:{type:scene==='write'?'work-unit':scene==='cook'?'simulation':'activity'},
+        goal:plan.goal || (ap0?{type:'project',projectId:ap0.id}:{type:scene==='write'?'work-unit':scene==='cook'?'simulation':'activity'}),
         kind: scene,
         roleId: ctx.roleId,
         workspace: ctx.dir,
-        subject: ap0 ? String(ap0.title || '').slice(0, 80) : '',
+        subject: plan.material ? plan.material.relative : ap0 ? String(ap0.title || '').slice(0, 80) : '',
         step: ap0 ? projectWrite.labelOf(ap0, projectWrite.stageOf(ap0)) : '',
         /* 0.94.0 T 线一：检查点转轻的依据跟着这场活动落账（换活动不能只换不说为什么） */
         reason: (plan.why === 'fatigue-checkpoint' || plan.why === 'overloaded')
           ? String(plan.label || '先歇一歇').slice(0, 120) + '（依据：' + plan.why + '）'
           : (ap0 && ap0.why ? String(ap0.why).slice(0, 160) : plan.label || reasonOf(scene, isNight)),
-        nextStep: resumeFrom ? String(resumeFrom.nextStep || resumeFrom.progress && resumeFrom.progress.text || '') : '',
-        sourceEventIds: ['stage:scene:' + scene + ':' + now()],
+        nextStep: plan.goal?.nextStep || (resumeFrom ? String(resumeFrom.nextStep || resumeFrom.progress && resumeFrom.progress.text || '') : ''),
+        sourceEventIds: ['stage:scene:' + scene + ':' + now(), ...(plan.material ? ['material:' + plan.material.sha256] : [])],
         initialText: resumeFrom ? ('上一场停在这里：' + String((resumeFrom.progress && resumeFrom.progress.text) || '') ) : ''
       }).activityId
     } catch { }
@@ -1512,6 +1600,7 @@ function create (deps) {
       else summary = await sceneDaze(ctx)
       const finalGate=workAllowed(ctx)
       if(!finalGate.ok)ctx.interrupted=finalGate.why
+      if (ctx.material && !ctx.interrupted && !ctx.failed) checkedMaterial(ctx)
       if (summary && !ctx.failed && !ctx.interrupted && !ctx.incomplete && (st.epoch || 0) === myEpoch) {
         const finished=act.finish(ctx.aid,{dir:ctx.dir,status:'done',text:summary,waitMs:ctx.waitMs,completionEvidence:ctx.completionEvidence})
         if(finished?.status==='done'){
@@ -1540,7 +1629,8 @@ function create (deps) {
             status: 'paused',
             waitMs:ctx.waitMs,
             why: ctx.failed,
-            text: '这次没写进去（' + (ctx.failNote || '保存失败') + '），上次写好的还在'
+            text: ctx.material ? '这次读取或结果保存未完成（' + ctx.failed + '），保留来源检查点'
+              : '这次没写进去（' + (ctx.failNote || '保存失败') + '），上次写好的还在'
           })
         } catch { }
       } else {
