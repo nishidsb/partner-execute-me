@@ -41,6 +41,9 @@ const KINDS = {
   back: { label: '他回来了', intent: 'welcome', ttlMs: 3 * 60e3, priority: 1 },
   leave: { label: '他走了', intent: 'notice', ttlMs: 10 * 60e3, priority: 1 },
   'activity-done': { label: '你做完了一件事', intent: 'share', ttlMs: 2 * 3600e3, priority: 2 },
+  /* H1.6-trouble：一次真实写作失败后留在检查点的困难；只作 45 分钟内可提可不提的候选，
+     每个角色每个本地日最多一条（id 按角色+本地日），到期自然咽回去，不催问、不固定汇报。 */
+  'activity-trouble': { label: '刚才有件事没做成', intent: 'share', ttlMs: 45 * 60e3, priority: 2, maxPerDay: 1 },
   due: { label: '约定到点了', intent: 'remind', ttlMs: 30 * 60e3, priority: 3 },
   // 问了没答：不是催问，是「这件事你还没接上」的当天事实
   unanswered: { label: '你问过的话他没答', intent: 'ask-after', ttlMs: 6 * 3600e3, priority: 2, maxPerDay: 2 }
@@ -615,7 +618,7 @@ function pendingBlock (o) {
   const max = Math.max(1, Number(x.max) || 2)
   // Direct chat reads the relevant activity from its owner. A pending share
   // still belongs to the autonomous outlet and is neither claimed nor dropped.
-  const kinds = x.includeActivity === false ? ['unanswered', 'leave'] : ['activity-done', 'unanswered', 'leave']
+  const kinds = x.includeActivity === false ? ['unanswered', 'leave'] : ['activity-done', 'activity-trouble', 'unanswered', 'leave']
   const list = due({ dir: x.dir, now, kinds, limit: max })
   if (!list.length) return ''
   const lines = list.map((c) => {
@@ -624,6 +627,11 @@ function pendingBlock (o) {
       const discussion = require('./workDiscussion').render(candidateDiscussion(c,{dir:x.dir}))
       return '· ' + hhmm(c.sourceAt) + ' ' + (ev.value || '你做完了一件事') +
         '——你要是想提就提一句，不想提就算了（别汇报进度）' + (discussion ? '\n' + discussion : '')
+    }
+    if (c.kind === 'activity-trouble') {
+      const note = String((c.data && c.data.note) || '').slice(0, 180) || '你刚才有件事没做成'
+      return '· ' + hhmm(c.sourceAt) + ' ' + note +
+        '——这会儿要是有自然的话头、他也方便听，可以轻轻提一句；不想提、他正忙或没这个话头就算了，别追着说，也别把这次说成做成了'
     }
     if (c.kind === 'leave') {
       return '· ' + hhmm(c.sourceAt) + ' 他离开了一会儿' +

@@ -928,9 +928,22 @@ function noteActivityWorkMemory (proj) {
   }
 }
 
+/* H1.6-trouble：真实写作失败留下检查点时登记一条有界「可提困难」候选（既有 expression 台账）；
+   成功或明确放下时由 clearTrouble 收起。不 poke、不保证模型一定提。 */
+function noteStageOutcome (proj) {
+  try {
+    const r = require('./activityReturn')
+    if (!proj || !proj.activityId) return null
+    if (proj.status === 'paused') return r.raiseTrouble(proj)
+    if (proj.status === 'done' || proj.status === 'abandoned') r.clearTrouble(proj)
+  } catch { }
+  return null
+}
+
 /** 活动收尾 → 候选（唯一入口：activity.setFinishSink 在 syncInner 里注册） */
 function noteActivityDone (proj) {
   void noteActivityWorkMemory(proj)
+  try { require('./activityReturn').clearTrouble(proj) } catch { }
   const r=require('./activityReturn').raise(proj)
   if(r&&proj.roleId===curRoleId()&&proj.workspace===curWsDir)getChatter().poke(r.id)
   return !!r
@@ -4498,6 +4511,8 @@ function startStage () {
     },
     // 0.82.0 活动投影：小屏的进度写进「她在做什么」那一份权威状态
     activity,
+    /* H1.6-trouble：失败切点与明确放下时通知宿主维护有界可提困难候选（仅写作非项目 paused 真实失败）。 */
+    noteActivityOutcome: (proj) => { try { noteStageOutcome(proj) } catch { } },
     goals: () => getGoals(),
     /* H1.5：轻歇完成后的扫兴余温结算走既有 needs owner（不新建状态账本）。 */
     needs: getNeeds(),

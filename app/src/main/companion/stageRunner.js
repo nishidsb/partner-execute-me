@@ -1508,6 +1508,7 @@ function create (deps) {
       try {
         const left = actRaw.finish(cur.activityId, { dir: ws0, status: 'abandoned', why: 'repeated-failures', text: attempt.label, now: now() })
         if (left) {
+          try { if (typeof deps.noteActivityOutcome === 'function') deps.noteActivityOutcome(left) } catch { }
           cur = actRaw.current(ws0) || left
           attempt = attemptFeedback.build({ wsDir: ws0, now: now(), current: cur })
         }
@@ -1775,7 +1776,7 @@ function create (deps) {
            记 paused（保留此前可信检查点），界面/投影/候选一致地「这次没写成」。 */
         log('[stage] 这一场没做成（' + ctx.failed + (ctx.failNote ? '：' + ctx.failNote : '') + '），不算完成')
         try {
-          act.finish(ctx.aid, {
+          const failedProj = act.finish(ctx.aid, {
             dir: ctx.dir,
             status: 'paused',
             waitMs:ctx.waitMs,
@@ -1783,6 +1784,9 @@ function create (deps) {
             text: ctx.material ? '这次读取或结果保存未完成（' + ctx.failed + '），保留来源检查点'
               : '这次没写进去（' + (ctx.failNote || '保存失败') + '），上次写好的还在'
           })
+          /* H1.6-trouble：真实失败已落成 paused 检查点后，通知宿主登记有界可提困难候选；
+             宿主未注入或非写作/项目稿时本回调无副作用。 */
+          try { if (failedProj && typeof deps.noteActivityOutcome === 'function') deps.noteActivityOutcome(failedProj) } catch { }
         } catch { }
       } else {
         log('[stage] 场景空转（无数据/无地盘），不记账')

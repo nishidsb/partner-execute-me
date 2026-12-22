@@ -70,4 +70,42 @@ function delivered({dir,candidate,roleId,receipt,text,now=Date.now()}={}){
  if(r.ok)activity.noteReturn(current.data.activityId,{dir,status:'said',traceId:receipt.traceId,now})
  return r.ok===true
 }
-module.exports={verified,raise,cancel,pending,current,delivered,TTL}
+
+/* H1.6-trouble：一次真实写作失败留下检查点后，登记最多一条 45 分钟内的「可提困难」候选。
+   每角色每本地日至多一条（id 按角色+本地日），只写既有 expression 台账；不 poke、不催问、
+   不引用旧 progress 正文；成功/明确放下时由 clearTrouble 收起，未说就到期自然咽回去。 */
+const TROUBLE_TTL=45*60*1000
+function localDay(t){const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function troubleId(roleId,at){return 'trouble:'+String(roleId)+':'+localDay(at)}
+function raiseTrouble(proj,{now=Date.now()}={}){
+ if(!proj||typeof proj.roleId!=='string'||!proj.roleId||typeof proj.workspace!=='string'||!proj.workspace)return null
+ if(proj.kind!=='write'||proj.status!=='paused'||proj.goal?.type==='project')return null
+ const at=Number(proj.finishedAt)||Number(proj.updatedAt)||0
+ if(!at||!Number.isFinite(Number(now))||at>Number(now))return null
+ const why=String(proj.pauseWhy||'')
+ const fb=require('./attemptFeedback')
+ if(!fb.RETRYABLE_FAILURES.has(why))return null
+ const reason=activity.FAILURE_WHY_LABEL[why]||'这次没写成'
+ const note='这份稿子刚才没写成：'+reason+'；写下的还在原处，不代表写完了'
+ let r=null
+ try{
+   r=expression.raise({dir:proj.workspace,roleId:proj.roleId,workspace:proj.workspace,
+     id:troubleId(proj.roleId,at),kind:'activity-trouble',sourceAt:at,ttlMs:TROUBLE_TTL,
+     evidence:[{label:'刚才那次尝试没做成',value:'这次没写成：'+reason,at,source:'activity/attempt-feedback'}],
+     data:{activityId:String(proj.activityId||''),why,note}})
+ }catch{return null}
+ return r&&r.created?r.item:null
+}
+function clearTrouble(proj,{now=Date.now()}={}){
+ if(!proj||typeof proj.roleId!=='string'||!proj.roleId||typeof proj.workspace!=='string'||!proj.workspace||!proj.activityId)return 0
+ let n=0
+ try{
+   for(const it of expression.list({dir:proj.workspace})){
+     if(it.kind!=='activity-trouble'||it.status!=='pending'||it.roleId!==proj.roleId||it.data?.activityId!==proj.activityId)continue
+     const r=expression.settle({dir:proj.workspace,id:it.id,status:'dropped',why:'activity-resolved',now})
+     if(r&&r.ok)n++
+   }
+ }catch{}
+ return n
+}
+module.exports={verified,raise,cancel,pending,current,delivered,TTL,raiseTrouble,clearTrouble}
