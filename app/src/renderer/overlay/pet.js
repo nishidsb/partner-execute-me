@@ -2122,10 +2122,13 @@ async function applyScale (s, reload) {
 
 async function assetUrl (p) { return p ? window.aura.assetUrl(p) : '' }
 
+let spineLoading = null // { sig, gen, promise }：showSpine 单飞锁，防同帧双发互相 disposeSpine()
+
 function disposeSpine () {
   onTapHook = null
   resetPendingTouch()
   spineVideoLoadGeneration++
+  if (typeof spineLoading !== 'undefined') spineLoading = null
   if (spineAnimCtx?.video) spineAnimCtx.video.dispose()
   if (spineRuntime) { spineRuntime.render = false; spineRuntime = null }
   spineTalkStop()   // 0.46.61 口型定时器跟着骨架一起失效（旧 state 引用不能再摸）
@@ -2304,10 +2307,16 @@ async function showSpine (v) {
   console.warn('[pet-ov] showSpine mode=' + spineSkelMode + ' skel=' + String(v.spine.skel || '').replace(/.*[\\\\/]/, '') + ' url=' + (skelUrl ? 'ok' : '空'))
   const sig = atlasUrl + skelUrl
   if (spineRuntime && spineRuntime.sig === sig) return
+  if (spineLoading && spineLoading.sig === sig && spineLoading.gen === spineVideoLoadGeneration) {
+    return spineLoading.promise
+  }
   currentSig = sig
   disposeSpine()
   const videoLoadGeneration = spineVideoLoadGeneration
+  const isStaleLoad = () => videoLoadGeneration !== spineVideoLoadGeneration || petSuspendHidden
+  const loadPromise = (async () => {
   const ver = await detectSpineVersion(skelUrl)
+  if (isStaleLoad()) return false
   // 优先 WebGL 运行时（GPU 画 mesh，无逐三角形裁剪开销）；初始化失败降级 canvas
   let GL = libs.AuraSpineGL && ver && libs.AuraSpineGL[ver]
   let SPINE = GL || (libs.AuraSpine && ver && libs.AuraSpine[ver]) || libs.SPINE
@@ -2391,16 +2400,20 @@ async function showSpine (v) {
   // 贴图页预转 dataURL（绕开 Image+crossOrigin 对自定义协议的 CORS 拦截），失败走主进程兜底
   try {
     const atlasText = await (await fetch(atlasUrl)).text()
+    if (isStaleLoad()) return false
     const prefix = atlasUrl.replace(/[^/]*$/, '')
     const diskDir = String(v.spine.atlas || '').replace(/\\/g, '/').replace(/[^/]*$/, '')
     const pages = [...new Set([...atlasText.matchAll(/([^\s"']+?\.(?:png|jpe?g|webp))/gi)].map((m) => m[1]))]
     for (const name of pages) {
+      if (isStaleLoad()) return false
       try {
         const full = prefix + name
         let dataUrl = null
         for (let i = 0; i < 3 && !dataUrl; i++) {
+          if (isStaleLoad()) return false
           try {
             const blob = await (await fetch(full)).blob()
+            if (isStaleLoad()) return false
             dataUrl = await new Promise((ok, bad) => {
               const r = new FileReader()
               r.onload = () => ok(r.result)
@@ -2415,12 +2428,14 @@ async function showSpine (v) {
             }
           }
         }
+        if (isStaleLoad()) return false
         if (!dataUrl) throw new Error('预载三次均失败')
         assetManager.downloader.rawDataUris[full] = dataUrl
         assetManager.downloader.rawDataUris[name] = dataUrl
       } catch (e) { console.warn('[pet-ov] 预载贴图失败', name, e.message) }
     }
   } catch (e) { console.warn('[pet-ov] atlas 预读失败', e.message) }
+  if (isStaleLoad()) return false
   assetManager.loadTextureAtlas(basename(decodeURIComponent(atlasUrl)))
   const skelName = basename(decodeURIComponent(skelUrl))
   if (/\.json$/i.test(skelName)) assetManager.loadText(skelName)
@@ -2428,6 +2443,7 @@ async function showSpine (v) {
   await new Promise((resolve, reject) => {
     const t0 = Date.now()
     const poll = () => {
+      if (isStaleLoad()) { resolve(); return }
       if (assetManager.isLoadingComplete()) {
         const errs = Object.values(assetManager.errors || {})
         if (errs.length) reject(new Error('Spine 资源加载失败: ' + String(errs[0]).slice(0, 200)))
@@ -2437,6 +2453,7 @@ async function showSpine (v) {
     }
     poll()
   })
+  if (isStaleLoad()) return false
   const atlas = assetManager.require(basename(decodeURIComponent(atlasUrl)))
   const skelData = assetManager.require(skelName)
   let skeletonData
@@ -2460,7 +2477,7 @@ async function showSpine (v) {
         : new SPINE.SkeletonBinary(new SPINE.AtlasAttachmentLoader(atlas)).readSkeletonData(skelData)
     }
   }
-  if (videoLoadGeneration !== spineVideoLoadGeneration) return
+  if (isStaleLoad()) return false
   // Keep the existing projection and bottom anchor, with room above the stage
   // for the calibrated standing silhouette. The native seated size stays fixed.
   let videoHeadroom = 0
@@ -2566,6 +2583,8 @@ async function showSpine (v) {
   startBlinkScheduler()
   // 0.76.0 骨架就绪后补切重载期间错过的姿态（pet:pose 早于骨架加载到达时被忽略）
   scheduleIdleRotate()
+  // WebGL 与 2D Canvas 降级路径共用同一套触摸命中逆投影入口与 onTapHook 上报闭环
+  let tapWorldFn = () => null
   // WebGL 路径：GPU 画 mesh，30fps 足够流畅且几乎不占主线程
   if (useGL) {
     const sceneRenderer = new GL.SceneRenderer(glCanvas, managedGl)
@@ -2688,6 +2707,7 @@ async function showSpine (v) {
       if (_v) { _v.x = p.x; _v.y = p.y; _v.z = 0; return _v }
       return { x: p.x, y: p.y, z: 0 }
     }
+    tapWorldFn = screenToSkeletonWorld
     /* 0.94.0 B 任务书 §5.2：开发者命中叠层（debugHitOverlay 时把区域轮廓与最近命中
      * 画在 2D 画布上；生产默认关）。骨架→css 与 screenToSkeletonWorld 互逆，同一相机。 */
     function drawHitOverlayFx () {
@@ -2968,65 +2988,6 @@ async function showSpine (v) {
       for (let i = 0, j = verts.length - 2; i < verts.length; j = i, i += 2) a += verts[j] * verts[i + 1] - verts[i] * verts[j + 1]
       return Math.abs(a) / 2
     }
-    /* ---- 触摸命中（0.94.0 B 任务书：感知与反馈解耦）----
-     * 区域派生 + 命中裁决走 shared/spine-parts.js（唯一权威实现，取证 harness 同款：
-     * 视觉层 mesh 优先、BB 哨兵兜底、private_area 穿透服装特判、背景不虚构）。
-     * 旧版在这里「找不到动作就 return」——把缺动作升级成了缺感知，部位事件整条丢失；
-     * 现在感知先上报（eventId/poseGen 随事件），动作只是尽力而为的即时反馈。 */
-    onTapHook = (cssX, cssY) => {
-      try {
-        const p = screenToSkeletonWorld(cssX, cssY)
-        if (!p) return
-        const Parts = window.RyzaSpineParts
-        if (!Parts) return
-        const offset = new SPINE.Vector2()
-        const size = new SPINE.Vector2()
-        skeleton.getBounds(offset, size, [])
-        const regions = Parts.deriveRegions(SPINE, skeleton, { boundsH: size.y || (skeleton.data && skeleton.data.height) || 800 })
-        const hit = Parts.hitTest(regions, p.x, p.y)
-        if (!hit) return // 透明背景/无部位处：不触发也不上报
-        if (hitDebug) lastHitFx = { regions, hit, at: Date.now() }
-        // ② 即时反馈（0.95.0 F3：反应表裁决，无任意兜底）——部位动作/中性表情/抑制
-        // 三选一；播什么、为什么，随感知上报给宿主（诊断链 C 段：反应计划）
-        let reactWhy = ''
-        let reactName = ''
-        try {
-          const TR = window.RyzaTouchReactions
-          if (TR) {
-            const r = TR.resolve(hit.part, hit.side, anims.map((x) => x.name))
-            if (r) {
-              reactWhy = r.why || r.kind
-              if (r.kind === 'anim') {
-                reactName = r.name
-              } else if (r.kind === 'neutral') {
-                reactName = r.name
-              } // suppress：无合适反馈，感知照样保留
-            }
-          }
-        } catch (e2) { console.warn('[pet-ov] 触摸反馈裁决失败:', e2 && e2.message) }
-        // ① 感知上报（宿主屏一次；eventId 供宿主去重，poseGen 供骨架重载判代次；
-        // reactName/reactWhy 供诊断链贯通「命中→实际播放」）
-        const eventId = 'tp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
-        if (petHosted) {
-          try {
-            window.aura.petTap && window.aura.petTap({
-              eventId, part: hit.part, side: hit.side, type: 'tap',
-              ts: Date.now(), poseGen: spineLoadGen, label: hit.label,
-              source: hit.source, uncertain: hit.kind === 'bb',
-              react: { name: reactName, why: reactWhy }
-            })
-          } catch { }
-        }
-        // The fact crosses IPC before feedback. Use the same production
-        // dispatcher as pet:cmd so limb reactions honor their own track and
-        // temporarily yield the persistent leg layer instead of losing intent.
-        const touchMotion = playTouchMotion(hit.part, hit.side)
-        // ③ 触摸语音反馈（canonical 无专属语音时 body 兜底；不打断感知）
-        const lk = legacyKeyOf(hit.part, hit.side)
-        speakTouch(hit.part, lk, touchMotion)
-      } catch (e) { console.warn('[pet-ov] 触摸反应失败:', e.message) }
-    }
-    spineLoadGen++ // 骨架重载 = 新代次（在途触摸事件的 poseGen 立刻过期）
     spineRuntime = {
       sig,
       render: true,
@@ -3090,15 +3051,51 @@ async function showSpine (v) {
       }
     }
   } else {
-    // canvas 兜底路径（仅 4.0/4.1 皮肤）
+    // canvas 兜底路径（4.0/4.1 皮肤或 WebGL 不可用降级）
     const videoBounds = videoResources ? { offset: new SPINE.Vector2(), size: new SPINE.Vector2() } : null
+    skeleton.updateWorldTransform(SPINE.Physics ? SPINE.Physics.none : undefined)
+    const initOffset = new SPINE.Vector2()
+    const initSize = new SPINE.Vector2()
+    skeleton.getBounds(initOffset, initSize, [])
     if (videoBounds) {
-      skeleton.updateWorldTransform(SPINE.Physics.none)
-      skeleton.getBounds(videoBounds.offset, videoBounds.size, [])
+      videoBounds.offset.set(initOffset.x, initOffset.y)
+      videoBounds.size.set(initSize.x, initSize.y)
+    }
+    const computeCanvasTransform = (offset, size) => {
+      const dpr = window.devicePixelRatio || 1
+      const baseHeight = videoResources && canvas.parentElement ? canvas.parentElement.clientHeight * dpr : canvas.height
+      const s = Math.min(canvas.width / (size.x || 1), baseHeight / (size.y || 1)) * 0.95
+      const tx = (canvas.width - size.x * s) / 2 - offset.x * s
+      const ty = canvas.height - 6 + offset.y * s
+      return { tx, ty, s }
+    }
+    let lastCanvasXform = computeCanvasTransform(initOffset, initSize)
+    tapWorldFn = (cssX, cssY) => {
+      const c = $('petSpineCanvas')
+      if (!c || !c.width || !c.height) return null
+      const r = c.getBoundingClientRect()
+      if (!r.width || !r.height) return null
+      const xf = lastCanvasXform
+      if (!xf || !isFinite(xf.s) || xf.s <= 0) return null
+      let u = (cssX - r.left) / r.width
+      if (isCanvasFlippedX(c)) u = 1 - u
+      const v = (cssY - r.top) / r.height
+      const px = u * c.width
+      const py = v * c.height
+      return { x: (px - xf.tx) / xf.s, y: (xf.ty - py) / xf.s, z: 0 }
     }
     spineRuntime = {
       sig,
       render: true,
+      resize () {
+        const w = Math.max(1, Math.round(canvas.clientWidth * (window.devicePixelRatio || 1)))
+        const h = Math.max(1, Math.round(canvas.clientHeight * (window.devicePixelRatio || 1)))
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+        const offset = videoBounds ? videoBounds.offset : new SPINE.Vector2()
+        const size = videoBounds ? videoBounds.size : new SPINE.Vector2()
+        if (!videoBounds) skeleton.getBounds(offset, size, [])
+        lastCanvasXform = computeCanvasTransform(offset, size)
+      },
       step (dt) {
         // 画布尺寸自愈（同 GL 路径）：hidden 时初始化 → clientWidth=0 → 永远画不出东西
         {
@@ -3119,16 +3116,16 @@ async function showSpine (v) {
         const offset = videoBounds ? videoBounds.offset : new SPINE.Vector2()
         const size = videoBounds ? videoBounds.size : new SPINE.Vector2()
         if (!videoBounds) skeleton.getBounds(offset, size, [])
-        const baseHeight = videoResources ? canvas.parentElement.clientHeight * (window.devicePixelRatio || 1) : canvas.height
-        const s = Math.min(canvas.width / (size.x || 1), baseHeight / (size.y || 1)) * 0.95
+        const xf = computeCanvasTransform(offset, size)
+        lastCanvasXform = xf
         ctx.save()
         // spine 世界坐标 y 向上、canvas y 向下：必须翻转 y 并把 bounds 底边对到画布底
-        ctx.translate((canvas.width - size.x * s) / 2 - offset.x * s, canvas.height - 6 + offset.y * s)
-        ctx.scale(s, -s)
+        ctx.translate(xf.tx, xf.ty)
+        ctx.scale(xf.s, -xf.s)
         const renderer = new SPINE.SkeletonRenderer(ctx)
         // 默认 drawImages 只画 Region 四边形、跳过 Mesh → 必须 triangleRendering
         renderer.triangleRendering = !spineAnimCtx?.video?.owns()
-        renderer.__scale = s
+        renderer.__scale = xf.s
         renderer.draw(skeleton)
         ctx.restore()
         drawVideoFade(ctx)
@@ -3139,6 +3136,54 @@ async function showSpine (v) {
       }
     }
   }
+  /* ---- 触摸命中（0.94.0 B 任务书：感知与反馈解耦；WebGL 与 2D Canvas 共用）---- */
+  const screenToSkeletonWorld = (cssX, cssY) => tapWorldFn(cssX, cssY)
+  onTapHook = (cssX, cssY) => {
+    try {
+      const p = screenToSkeletonWorld(cssX, cssY)
+      if (!p) return
+      const Parts = window.RyzaSpineParts
+      if (!Parts) return
+      const offset = new SPINE.Vector2()
+      const size = new SPINE.Vector2()
+      skeleton.getBounds(offset, size, [])
+      const regions = Parts.deriveRegions(SPINE, skeleton, { boundsH: size.y || (skeleton.data && skeleton.data.height) || 800 })
+      const hit = Parts.hitTest(regions, p.x, p.y)
+      if (!hit) return // 透明背景/无部位处：不触发也不上报
+      if (hitDebug) lastHitFx = { regions, hit, at: Date.now() }
+      let reactWhy = ''
+      let reactName = ''
+      try {
+        const TR = window.RyzaTouchReactions
+        if (TR) {
+          const r = TR.resolve(hit.part, hit.side, anims.map((x) => x.name))
+          if (r) {
+            reactWhy = r.why || r.kind
+            if (r.kind === 'anim') {
+              reactName = r.name
+            } else if (r.kind === 'neutral') {
+              reactName = r.name
+            }
+          }
+        }
+      } catch (e2) { console.warn('[pet-ov] 触摸反馈裁决失败:', e2 && e2.message) }
+      const eventId = 'tp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+      if (petHosted) {
+        try {
+          window.aura.petTap && window.aura.petTap({
+            eventId, part: hit.part, side: hit.side, type: 'tap',
+            ts: Date.now(), poseGen: spineLoadGen, label: hit.label,
+            source: hit.source, uncertain: hit.kind === 'bb',
+            react: { name: reactName, why: reactWhy }
+          })
+        } catch { }
+      }
+      const touchMotion = playTouchMotion(hit.part, hit.side)
+      const lk = legacyKeyOf(hit.part, hit.side)
+      speakTouch(hit.part, lk, touchMotion)
+    } catch (e) { console.warn('[pet-ov] 触摸反应失败:', e.message) }
+  }
+    spineLoadGen++ // 骨架重载 = 新代次（在途触摸事件的 poseGen 立刻过期）
   // Apply pending posture only after the camera has locked to the official bounds.
   if (pendingSkelMode && pendingSkelMode !== spineSkelMode) applySpineSkelMode(pendingSkelMode)
   if (walkState.on && spineAnimCtx?.video) spineAnimCtx.video.walk({ on: true, dir: walkState.dir, videoMotion: walkState.videoMotion })
@@ -3203,6 +3248,14 @@ async function showSpine (v) {
       }
     }
     spineTimer = setInterval(runSpine, spineMs)
+  }
+  return true
+  })()
+  spineLoading = { sig, gen: videoLoadGeneration, promise: loadPromise }
+  try {
+    return await loadPromise
+  } finally {
+    if (spineLoading && spineLoading.gen === videoLoadGeneration) spineLoading = null
   }
 }
 
@@ -3633,16 +3686,33 @@ function setupChat () {
   const manageBtn = $('petManageBtn')
   if (manageBtn) manageBtn.addEventListener('click', () => { hideInputPanel(); try { window.aura.openAssistant() } catch {} })
 
-  const send = () => {
+  let chatSendSeq = 0
+  const send = async () => {
     const t = input.value.trim()
     if (!t || generating) return
     input.value = ''
     input.style.height = 'auto'
     generating = true
+    const mySend = ++chatSendSeq
     // 发送新消息即打断正在播的语音（对齐参考 _cancelSpeechPlayback）
     cancelSpeechPlayback()
     // 0.49.0 等待期什么都不显示（主人拍板：气泡只留她说话的）——她开口才出现气泡
-    window.aura.petChatSend(t)
+    try {
+      const res = await window.aura.petChatSend(t)
+      if (res && res.ok === false && mySend === chatSendSeq) {
+        generating = false
+        if (!res.stale && (res.error || res.message)) {
+          statusSet('work', String(res.error || res.message).slice(0, 40))
+          setTimeout(() => { if (!generating && mySend === chatSendSeq) statusClear() }, 2400)
+        }
+      }
+    } catch (e) {
+      if (mySend === chatSendSeq) {
+        generating = false
+        statusSet('work', String((e && e.message) || '发送失败').slice(0, 40))
+        setTimeout(() => { if (!generating && mySend === chatSendSeq) statusClear() }, 2400)
+      }
+    }
   }
   sendBtn.addEventListener('click', send)
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } })
@@ -4843,9 +4913,16 @@ function measureStage () {
 function applyGlobalPos () {
   const el = $('petStage')
   if (!el || !petGlobal) return
+  if (petSuspendHidden) {
+    if (!el.hidden) el.hidden = true
+    const bubble = $('petBubble'); if (bubble) bubble.hidden = true
+    return
+  }
   const wx = window.screenX, wy = window.screenY
-  const inX = petGlobal.x >= wx - 2 && petGlobal.x <= wx + window.innerWidth + 2
-  const inY = petGlobal.y >= wy - 2 && petGlobal.y <= wy + window.innerHeight + 2
+  const ww = window.innerWidth, wh = window.innerHeight
+  if (!(ww >= 10 && wh >= 10)) return // 隐藏/分辨率瞬时抖动窗口尺寸为 0 时不误判 petHosted=false
+  const inX = petGlobal.x >= wx - 2 && petGlobal.x <= wx + ww + 2
+  const inY = petGlobal.y >= wy - 2 && petGlobal.y <= wy + wh + 2
   // 0.46.45 锚点纵向出屏（坐在贴屏底的卡片上，坐姿锚点=舞台底边会落到屏外，
   // 11-04 17:42/17:54 两次实锤整只消失）：原判定 inX&&inY 两屏都不接管 → 隐身。
   // 主进程随 pet:pos 下发最近屏提示 hostBounds；本窗就是提示屏时照常接管，
@@ -5121,20 +5198,50 @@ function setupDrag () {
       bar.hidden = false
     })
   }
+  if (window.aura.onRestored) {
+    window.aura.onRestored(() => {
+      if (petSuspendHidden) return
+      if (petGlobal) applyGlobalPos()
+      requestAnimationFrame(() => {
+        if (petSuspendHidden) return
+        measureStage()
+        if (petGlobal) applyGlobalPos()
+        try { if (spineRuntime && spineRuntime.resize) spineRuntime.resize() } catch {}
+        if (!$('petChat').hidden) positionChat()
+        if (!$('petBubble').hidden) positionBubble()
+      })
+    })
+  }
+  window.addEventListener('resize', () => {
+    if (!petSuspendHidden && petGlobal) applyGlobalPos()
+  })
   if (st && st.visible && st.char) await showVisual(st.char)
   window.aura.onPetState(async (s) => {
     if (!s || !s.visible) {
       // 0.65.0 记住「收起中」：期间到达的动作词全部暂存（见 stashSuspendActs）
       petSuspendHidden = true
-      disposeSpine(); disposeVrm(); currentSig = ''; if (chat) chat.hide(); return
+      disposeSpine(); disposeVrm(); disposeFigure(); currentSig = ''
+      const stageEl = $('petStage'); if (stageEl) stageEl.hidden = true
+      const spC = $('petSpineCanvas')
+      if (spC && spC.width && spC.height) {
+        try { const g = spC.getContext('2d'); if (g) g.clearRect(0, 0, spC.width, spC.height) } catch {}
+      }
+      const bubbleEl = $('petBubble'); if (bubbleEl) bubbleEl.hidden = true
+      const menuEl = $('petMenu'); if (menuEl) menuEl.hidden = true
+      const ledgeEl = $('petLedge'); if (ledgeEl) ledgeEl.hidden = true
+      if (chat) chat.hide()
+      try { if (window.__overlayForceHotRects) window.__overlayForceHotRects() } catch {}
+      return
     }
     // 0.65.0 角色回来：先按原流程重建，再补演收起期间没演成的动作
     petSuspendHidden = false
-    if (s.pos && isFinite(s.pos.x) && (!petGlobal || s.pos.x !== petGlobal.x || s.pos.y !== petGlobal.y)) {
+    if (s.pos && isFinite(s.pos.x)) {
       petGlobal = { x: s.pos.x, y: s.pos.y }
-      applyGlobalPos()
     }
+    if (petGlobal) applyGlobalPos()
     if (s.char) await showVisual(s.char)
+    try { if (spineRuntime && spineRuntime.resize) spineRuntime.resize() } catch {}
+    try { if (window.__overlayForceHotRects) window.__overlayForceHotRects() } catch {}
     replaySuspendActs()
   })
 })().catch((err) => { console.error('[pet-ov boot]', err); $('petFallback').hidden = false })

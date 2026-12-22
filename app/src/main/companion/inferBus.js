@@ -115,6 +115,7 @@ function createInferBus () {
    * 触发 setGameMode——所以推理层自己感知：探针为真时不驻留、不冷加载，让模型按 Ollama
    * 默认 keep_alive 自然滑出显存。 */
   let gameProbe = null
+  let gameActiveProbe = null
   let gameMode = false                 // FEATURE_054 ②：游戏模式 = 显存让位
   let sweepTimer = null
   /* 0.73.1 游戏退出延迟重驻留（21:00 实锤）：gameAuto 的 3 分钟宽限一到就立即重驻留，
@@ -157,7 +158,8 @@ function createInferBus () {
   // A lease starts before any queue wait and ends after the response body. Link
   // cancellation both to the owner and to foreground events, including cloud I/O.
   async function guard (fn, { signal, background = true } = {}) {
-    if (isGamePeriod()) throw Error('game-yield')
+    const blockedNow = () => (background ? isGamePeriod() : isGameActiveNow())
+    if (blockedNow()) throw Error('game-yield')
     signal?.throwIfAborted?.()
     if (signal?.aborted) throw Error('cancelled')
     const job = { ctrl: new AbortController(), background }
@@ -166,7 +168,7 @@ function createInferBus () {
     try {
       const result = await fn(linked)
       linked.throwIfAborted()
-      if (isGamePeriod()) throw Error('game-yield')
+      if (blockedNow()) throw Error('game-yield')
       return result
     } finally { pending.delete(job) }
   }
@@ -176,7 +178,7 @@ function createInferBus () {
     sideWaiters.splice(0).forEach((r) => r())
   }
 
-  /** 0.54.3 此刻是否游戏让位期（人工 gameMode 或 0.78.3 粘性探针判定） */
+  /** 0.54.3 此刻是否游戏让位期（人工 gameMode 或 0.78.3 粘性探针判定；含退游后 10min 后台保持期） */
   function isGamePeriod () {
     const on = gameMode || probeSticky()
     if (on !== blocked) {
@@ -187,6 +189,17 @@ function createInferBus () {
       }
     }
     return on
+  }
+
+  /** 活跃游戏判定（不含退游后 10min 后台保持期）：仅用于用户主动发起的前台聊天与语音输入 */
+  function isGameActiveNow () {
+    // 仍同步刷新粘性态，保证进游戏首拍照常触发 onGame 与后台取消
+    isGamePeriod()
+    if (gameActiveProbe) {
+      try { return !!gameActiveProbe() } catch { return false }
+    }
+    if (gameMode) return true
+    try { return !!gameProbe?.() } catch { return false }
   }
 
   /** 0.54.3 定时内存清理：查 /api/ps，白名单外已加载模型全部 keep_alive:0 卸载 */
@@ -287,7 +300,8 @@ function createInferBus () {
     if (!await waitUntil(() => !autoVision, { maxWaitMs: opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, signal: opts.signal })) throw Error('inferBus automatic vision reserved')
     if (kind === 'llm') await waitSideClear(opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, opts.signal)
     const h = await slot.acquire(kind, opts)
-    if (opts.signal.aborted || isGamePeriod()) { h.release(); throw Error('cancelled') }
+    const blockedNow = opts.background !== false ? isGamePeriod() : isGameActiveNow()
+    if (opts.signal.aborted || blockedNow) { h.release(); throw Error('cancelled') }
     if (autoVision) {
       h.release()
       if (!await waitUntil(() => !autoVision, { maxWaitMs: opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, signal: opts.signal })) throw Error('inferBus automatic vision reserved')
@@ -341,7 +355,8 @@ function createInferBus () {
 
     /** GPU 大活：tts/asr/llm 进互斥槽；llm 另外等 side 小活清空 */
     async run (kind, fn, opts = {}) {
-      return guard(signal => runInSlot(kind, fn, { ...opts, signal }), { ...opts, background: opts.background ?? kind === 'llm' })
+      const bg = opts.background ?? kind === 'llm'
+      return guard(signal => runInSlot(kind, fn, { ...opts, background: bg, signal }), { ...opts, background: bg })
     },
 
     async runSide (fn, opts = {}) {
@@ -367,6 +382,10 @@ function createInferBus () {
     },
 
     isGamePeriod,
+    isGameActiveNow,
+    setGameActiveProbe (fn) {
+      gameActiveProbe = typeof fn === 'function' ? fn : null
+    },
     async setGameMode (on) {
       if (!!on === gameMode) return { gameMode, noop: true }
       // Mode transitions can span hours without a fresh foreground event.
@@ -417,7 +436,7 @@ function createInferBus () {
       if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null }
     },
     _reset () {
-      bus.stop(); sideActive = 0; sideWaiters = []; kaFails = 0; gameMode = false; gameProbe = null
+      bus.stop(); sideActive = 0; sideWaiters = []; kaFails = 0; gameMode = false; gameProbe = null; gameActiveProbe = null
       blocked = false; gameSticky = { on: false, at: 0 }; gameHoldMs = GAME_SESSION_HOLD_MS
       local = { url: '', model: '' }; gameListeners.clear()
     },

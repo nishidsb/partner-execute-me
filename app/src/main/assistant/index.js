@@ -795,7 +795,7 @@ function langSettings () {
 async function handleSend (_e, text, images, voice, channel = 'desktop') {
   const bus = require('../companion/inferBus').singleton
   bus.cancelBackground('user-talking')
-  if (bus.isGamePeriod()) return { ok: false, silent: true, error: '游戏中已暂停模型调用' }
+  if (bus.isGameActiveNow()) return { ok: false, silent: true, error: '游戏中已暂停模型调用' }
   if (!ready) return { ok: false, error: '助手核心未就绪' }
   const turnScope = require('./turnScope').createTurnScope(cfgMod.getConfig().currentRole, workspaceDirFor, roleGeneration)
   const t = String(text || '').trim()

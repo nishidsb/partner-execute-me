@@ -4204,18 +4204,50 @@ function gameExeSet () {
   gameNames = { sources, names }
   return names
 }
-let gameNames = null, sampledWindow = null
+let gameNames = null, sampledWindow = null, lastGamePid = 0
 let stopGameGate = null
+function isPidAlive (pid) {
+  const n = Number(pid)
+  if (!Number.isInteger(n) || n <= 0) return false
+  if (typeof process === 'undefined' || !process || typeof process.kill !== 'function') return false
+  try {
+    process.kill(n, 0)
+    return true
+  } catch (e) {
+    return !!(e && e.code === 'EPERM')
+  }
+}
 function isGameHeavyNow () {
   try { if (require('../gameMode').state().on) return true } catch { }
   const f = require('../fullscreen')
   const fg = typeof sampledWindow !== 'undefined' && sampledWindow ? sampledWindow.fg : f.foreground()
-  return require('../windowIdentity').gameNow(fg, f.isFull(), gameExeSet())
+  const hit = require('../windowIdentity').gameNow(fg, f.isFull(), gameExeSet())
+  if (hit && fg && Number(fg.pid) > 0) lastGamePid = Number(fg.pid)
+  return hit
+}
+function isGameActiveNow () {
+  try {
+    const gm = require('../gameMode').state()
+    // 手动开启游戏模式仍按活跃处理；gameAuto 自动进入的 3 分钟宽限期内则以真实前台/进程存活为准
+    if (gm && gm.on && !/^auto\b/i.test(String(gm.by || ''))) return true
+  } catch { }
+  const f = require('../fullscreen')
+  const fg = typeof sampledWindow !== 'undefined' && sampledWindow ? sampledWindow.fg : f.foreground()
+  if (require('../windowIdentity').gameNow(fg, f.isFull(), gameExeSet())) {
+    if (fg && Number(fg.pid) > 0) lastGamePid = Number(fg.pid)
+    return true
+  }
+  if (lastGamePid > 0) {
+    if (isPidAlive(lastGamePid)) return true
+    lastGamePid = 0
+  }
+  return false
 }
 function startGameGate () {
   if (stopGameGate) return
   const bus = require('./inferBus').singleton
   bus.setGameProbe(isGameHeavyNow)
+  if (typeof bus.setGameActiveProbe === 'function') bus.setGameActiveProbe(isGameActiveNow)
   const off = require('../fullscreen').onSample(fg => {
     sampledWindow = { fg: fg && { pid: fg.pid, hwnd: fg.hwnd, cls: fg.cls, name: fg.name, own: fg.own } }
     bus.isGamePeriod()
@@ -4230,7 +4262,7 @@ function startGameGate () {
     try { autonomyInst?.pause('game') } catch {}
     try { cancelSpeech('game') } catch {}
   })
-  stopGameGate = () => { off(); unbind(); offGame(); sampledWindow = null; stopGameGate = null }
+  stopGameGate = () => { off(); unbind(); offGame(); sampledWindow = null; lastGamePid = 0; stopGameGate = null }
   bus.isGamePeriod()
 }
 
@@ -4885,7 +4917,7 @@ function habitAging (workspace) {
 
 /** 做梦一次。reason: manual | idle | boot | sleep */
 async function dreamRun (reason) {
-  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,error:'game-yield'}
   const capturedScope = Object.freeze({ workspace: curWsDir, roleId: curRoleId() })
   const ws=capturedScope.workspace
   if(!ws||!capturedScope.roleId||dreaming)return{ok:false,error:'busy'}
@@ -5705,7 +5737,7 @@ async function handleMessage (char, userText) {
   require('./inferBus').singleton.cancelBackground('user-talking')
   autonomyInst?.pause()
   stageInst?.invalidate('user-talking')
-  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,error:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,error:'game-yield'}
   const seq = Date.now()
   let history = null, ctrl = null, chatTurn = null, chatResult = 'done', full = ''
   try {
@@ -5917,7 +5949,7 @@ async function handleMessage (char, userText) {
 /* ---------------- ASR 转发（Whisper 兼容） ---------------- */
 
 async function transcribe (base64, mime, pcmB64, via) {
-  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
   const c = cfg()
   // 0.48.0 声纹：PCM 到了就验「是谁在说」（与转写互相独立——ASR 失败声纹照样算）。
   // 只认 global.companion.voiceprintOn !== false；enroll 模式下顺带把样本收进模板。
@@ -5934,7 +5966,7 @@ async function transcribe (base64, mime, pcmB64, via) {
       })
       if (!voiceprint.status().modelReady) {
         await voiceprint.ensureEngine(undefined, { allowDownload: c.voiceprintEnroll === true })
-        if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+        if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
       }
       const f32 = voiceprint.pcmFromB64(pcmB64)
       const r = voiceprint.verifyPcm(f32, voiceprint.TARGET_SR, vpVia)
@@ -5974,7 +6006,7 @@ async function transcribe (base64, mime, pcmB64, via) {
       if (c.vadOn !== false) {
         try {
           const vr = await vad.ensure()
-          if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+          if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
           if (!vr.ok) {
             log('[vad] 降级：' + (vr.reason || '未就绪') + '（本次闸不生效）')
           } else {
@@ -6053,7 +6085,7 @@ async function transcribeCloud (base64, mime, c) {
 let _cloudHintAt = 0
 
 async function transcribeBase (base64, mime) {
-  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
   const c = cfg()
   // 2.1 本地识别：麦克风录音直接喂 faster-whisper（与刷B站共用同一套 venv，完全离线）
   if (c.asrProvider === 'local') {
@@ -6079,7 +6111,7 @@ async function transcribeBase (base64, mime) {
         } catch { }
       }
     }
-    if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+    if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
     const tmpFiles = []
     try {
       const tr = require('../bili/transcribe')
@@ -6099,7 +6131,7 @@ async function transcribeBase (base64, mime) {
       const quick = await asrSvc.transcribe(home, f, { model, language })
       if (quick.ok) return { ok: true, text: quick.text, via: 'local-whisper-service', lang: quick.language, audioSec: quick.durationSec }
       log('[asr] 常驻服务不可用（' + quick.error + '），回退一次性转写')
-      if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+      if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
       const r = await tr.transcribeAudioFile(home, f, { model, language })
       if (!r.ok) return { ok: false, message: r.error }
       return { ok: true, text: r.text, via: 'local-whisper', audioSec: r.durationSec }
@@ -6524,7 +6556,7 @@ async function transcribeForIpc (base64, mime, pcmB64, via) {
   require('./inferBus').singleton.cancelBackground('user-voice')
   autonomyInst?.pause()
   stageInst?.invalidate('user-talking')
-  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,message:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
   const t0 = Date.now()
   if (asrQueue.length >= ASR_QUEUE_MAX) {
     log('[asr] 队列已满（' + asrQueue.length + ' 句在等），丢弃最新一段')

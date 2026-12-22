@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('aura', {
   // 0.45.29 光标离开热区（主进程 poll 翻回穿透）：穿透窗口收不到 pointerleave，
   // 渲染层的悬停 UI（聊天输入条/右键菜单）必须靠这条通知收起
   onHotLost: (cb) => ipcRenderer.on('overlay:hot-lost', () => cb()),
+  onRestored: (cb) => ipcRenderer.on('overlay:restored', () => cb()),
   petSettings: () => ipcRenderer.invoke('companion:settings'),
   // 气泡聊天走助手核心（assistant:send），回复经 assistant:delta/done 回流到气泡
   // 0.49.0 第三参 voice：语音消息标记（她在旁边听到的），模型可据此判断需不需要回应

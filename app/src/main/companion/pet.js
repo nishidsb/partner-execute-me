@@ -14,6 +14,7 @@ let patchCfgFnRef = null // registerIpc 注入：配置落盘
 
 let broadcast = null // main 注入：向所有 overlay 窗口发消息
 let windowCtl = null // main 注入：{ setInteractive(on) }——拖拽期间让全部桌面层窗口收鼠标
+let visibilityListener = null // main 注入：角色显隐变化时同步刷新托盘菜单
 // pos = 角色锚点（stage 底边中点）的全局屏幕坐标（DIP）。跨屏拖拽的核心：
 // 位置不再属于某个 overlay 窗口，而是全局状态——哪个屏包含该点，哪个屏渲染角色
 let state = { char: null, visible: false, pos: null }
@@ -87,6 +88,7 @@ function petCfg () {
 
 function setBroadcast (fn) { broadcast = fn }
 function setWindowCtl (ctl) { windowCtl = ctl }
+function setVisibilityListener (fn) { visibilityListener = typeof fn === 'function' ? fn : null }
 let wsDirGetter = null
 function setWsDirGetter (fn) { wsDirGetter = fn } // 0.75.8 缝③：家具休息回喂 mood 用
 /** 0.24.0 随身服务：手机上的部位点摸 → 走 grab/drop 同一条广播通道，
@@ -1369,11 +1371,25 @@ function applyVisible () {
     scheduleWander()
   }
   push()
+  try { if (visibilityListener) visibilityListener(vis) } catch {}
+}
+
+function isVisible () {
+  return !!state.visible
+}
+
+function ensureVisible (opts = {}) {
+  if (opts.clearSuspended && suspended) suspended = false
+  userVisible = true
+  if (opts.persist && patchCfgFnRef) {
+    try { patchCfgFnRef({ petOn: true }) } catch {}
+  }
+  applyVisible()
+  return !!state.visible
 }
 
 function show () {
-  userVisible = true
-  applyVisible()
+  ensureVisible({ clearSuspended: true, persist: false })
 }
 
 function hide () {
@@ -1500,7 +1516,8 @@ function registerIpc (getChar, patchCfgFn) {
 }
 
 module.exports = {
-  show, hide, refresh, registerIpc, boot, setBroadcast, setWindowCtl, setWsDirGetter, dragStart, dragEnd, pushTo, petCfg, remoteTouchTap,
+  show, hide, refresh, registerIpc, boot, setBroadcast, setWindowCtl, setVisibilityListener, setWsDirGetter, dragStart, dragEnd, pushTo, petCfg, remoteTouchTap,
+  isVisible, ensureVisible,
   // S2 行为层
   setSuspended, refreshBehavior,
   // S3 模型驱动

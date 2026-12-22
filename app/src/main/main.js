@@ -388,37 +388,90 @@ function petFullscreenHideOn () {
     return c.petFullscreenHide !== false
   } catch { return true }
 }
+function hideOverlayWindow (key, w) {
+  if (!w || w.isDestroyed()) return false
+  let didHide = false
+  try {
+    if (w.isVisible()) {
+      w.hide()
+      didHide = true
+    }
+    try { w.setFocusable(false) } catch {}
+    if (key) overlayInteractive.set(key, false)
+  } catch (e) { log('[overlay] 隐藏窗口失败 key=' + key + ':', e && e.message) }
+  return didHide
+}
+
+function syncOverlayHitNow (key, w) {
+  if (!key || !w || w.isDestroyed() || cuaParked || isPetDragging()) return false
+  if (typeof w.isVisible === 'function' && !w.isVisible()) return false
+  if (typeof fsHidden !== 'undefined' && fsHidden.has(key)) return false
+  if (typeof screen === 'undefined' || !screen || typeof screen.getCursorScreenPoint !== 'function') return false
+  const rects = hotRectsByWin.get(key)
+  if (!rects || !rects.length) return false
+  try {
+    const p = screen.getCursorScreenPoint()
+    const b = w.getBounds()
+    const hot = hitHotRects(rects, p.x - b.x, p.y - b.y)
+    if (overlayInteractive.get(key) !== hot) {
+      w.setIgnoreMouseEvents(!hot)
+      overlayInteractive.set(key, hot)
+      log('[hot] key=' + key + ' → ' + (hot ? '可交互' : '穿透') + '（立即校正）')
+      if (hot) { try { raiseOverlays(true) } catch {} }
+    }
+    return hot
+  } catch { return false }
+}
+
+function restoreOverlayWindow (key, w, opts = {}) {
+  if (!w || w.isDestroyed()) return false
+  try {
+    if (key && key !== 'demo') {
+      const d = screen.getAllDisplays().find((x) => displayKey(x) === key)
+      if (d) { try { w.setBounds(d.bounds) } catch {} }
+    }
+    w.showInactive()
+    try { w.setFocusable(false) } catch {}
+    overlayBaseline(w)
+    applyTopLevel(w)
+    try { w.webContents.send('overlay:restored') } catch {}
+    if (opts.pushPet !== false) {
+      try { require('./companion/pet').pushTo(w) } catch {}
+    }
+    syncOverlayHitNow(key, w)
+    return true
+  } catch (e) {
+    log('[overlay] 恢复窗口失败 key=' + key + ':', e && e.message)
+    return false
+  }
+}
+
 function syncOverlaysFullscreen (isFull) {
   if (CAPTURE) return
   // 开关关着 → 全屏按 NORMAL 处理；之前因全屏收起的层会走下面的放回分支
   if (isFull && !petFullscreenHideOn()) isFull = false
   if (isPetDragging()) return // 拖拽铁律：期间禁动窗口层级（收起/放回都一样）
+  if (!isFull && !userHidesOverlays) {
+    try { require('./companion/pet').setSuspended(false) } catch {}
+  }
   let restored = false
   for (const [key, w] of overlayWins) {
     if (!w || w.isDestroyed()) continue
     try {
       if (isFull) {
-        if (fsHidden.has(key)) continue
+        if (fsHidden.has(key)) {
+          overlayInteractive.set(key, false)
+          continue
+        }
         fsHidden.add(key)
         if (w.isVisible()) {
           log('[fullscreen] overlay 整层让位 key=' + key + '（防全屏视频黑帧/闪屏）')
-          w.hide()
         }
+        hideOverlayWindow(key, w)
       } else if (fsHidden.has(key)) {
         fsHidden.delete(key)
         if (!userHidesOverlays) {
-          restored = true
-          w.showInactive()
-          // v0.22.1 修复「全屏切回来后角色摸不到」：这里原来硬编码
-          // setIgnoreMouseEvents(true, { forward: true })，是 0.6.0 之前的
-          // 老基线残留。forward 穿透窗口点击会直接落到下层；而 80ms 光标轮询
-          // 的翻转条件是 overlayInteractive.get(key) !== hot——若隐藏前刚好
-          // 摸着角色（interactive=true）或 rects 恰好为空被 continue，这条
-          // forward 穿透就永远没机会被翻转 → 恢复显示后点角色全部穿透。
-          // 改走 overlayBaseline：重置 interactive=false + 按 0.6.0 基线设穿透。
-          overlayBaseline(w)
-          applyTopLevel(w)
-          try { require('./companion/pet').pushTo(w) } catch { }
+          if (restoreOverlayWindow(key, w, { pushPet: true })) restored = true
         }
       }
     } catch (e) { log('[fullscreen] overlay 让位失败:', e && e.message) }
@@ -478,6 +531,13 @@ function createOverlay (key, display, opts = {}) {
     // 此前第二块屏的渲染层比 boot 广播慢，永远错过角色卡 → 跨屏拖过去角色消失
     owc.on('did-finish-load', () => {
       try { require('./companion/pet').pushTo(win) } catch (e) { log('[overlay] 补发桌宠状态失败:', e.message) }
+      if (!win.isDestroyed() && win.isVisible()) {
+        overlayBaseline(win)
+        applyTopLevel(win)
+        try { win.webContents.send('overlay:restored') } catch {}
+        raiseOverlays(true)
+        syncOverlayHitNow(key, win)
+      }
     })
   }
 
@@ -640,13 +700,26 @@ function displayList () {
 let tray = null
 
 function toggleOverlays () {
-  const anyVisible = [...overlayWins.values()].some((w) => !w.isDestroyed() && w.isVisible())
-  for (const [, w] of overlayWins) {
-    if (w.isDestroyed()) continue
-    if (anyVisible) w.hide()
-    else w.showInactive()
+  const petMod = (() => { try { return require('./companion/pet') } catch { return null } })()
+  const petVis = !petMod || typeof petMod.isVisible !== 'function' ? true : petMod.isVisible()
+  const anyVisible = [...overlayWins.values()].some((w) => !w.isDestroyed() && w.isVisible()) && petVis
+  if (anyVisible) {
+    for (const [k, w] of overlayWins) {
+      if (w.isDestroyed()) continue
+      hideOverlayWindow(k, w)
+    }
+    userHidesOverlays = true // 手动全藏了：全屏让位恢复时别强行顶回去
+  } else {
+    userHidesOverlays = false
+    fsHidden.clear()
+    try { petMod && petMod.ensureVisible && petMod.ensureVisible({ clearSuspended: true, persist: true }) } catch {}
+    let restored = false
+    for (const [k, w] of overlayWins) {
+      if (w.isDestroyed()) continue
+      if (restoreOverlayWindow(k, w, { pushPet: true })) restored = true
+    }
+    if (restored) raiseOverlays(true)
   }
-  userHidesOverlays = !!anyVisible // 手动全藏了：全屏让位恢复时别强行顶回去
   refreshTrayMenu()
   return !anyVisible
 }
@@ -654,7 +727,8 @@ function toggleOverlays () {
 function refreshTrayMenu () {
   if (!tray || tray.isDestroyed()) return
   const g = store.get().global
-  const visible = [...overlayWins.values()].some((w) => !w.isDestroyed() && w.isVisible())
+  const petVis = (() => { try { const p = require('./companion/pet'); return typeof p.isVisible === 'function' ? p.isVisible() : true } catch { return true } })()
+  const visible = [...overlayWins.values()].some((w) => !w.isDestroyed() && w.isVisible()) && petVis
   tray.setContextMenu(Menu.buildFromTemplate([
     // 只有一个界面：聊天和角色是同一窗口的两个视图（不再分「角色管理」和「助手聊天」两个窗）
     { label: '打开 Partner.execute(me);（聊天）…', click: () => companion.createWindow('chat') },
@@ -782,15 +856,35 @@ function bcastOverlay (channel, payload) {
   }
 }
 
-/** 热键触发时如果桌面层被藏起来了，先放出来（否则录了音也看不见反应） */
+/** 热键触发时如果桌面层或角色被藏起来了，先完整放出来（否则录了音/打了字也看不见或点不动） */
 function showOverlaysIfHidden () {
+  const petMod = (() => { try { return require('./companion/pet') } catch { return null } })()
+  const petHidden = !!(petMod && typeof petMod.isVisible === 'function' && !petMod.isVisible())
   let anyHidden = false
   for (const [, w] of overlayWins) {
     if (!w || w.isDestroyed() || w.isVisible()) continue
     anyHidden = true
-    try { w.showInactive() } catch {}
+    break
   }
-  if (anyHidden) { userHidesOverlays = false; refreshTrayMenu() }
+  if (!anyHidden && !petHidden) return
+  userHidesOverlays = false
+  fsHidden.clear()
+  if (petHidden) {
+    try { petMod.ensureVisible && petMod.ensureVisible({ clearSuspended: true, persist: true }) } catch {}
+  }
+  let restored = false
+  for (const [k, w] of overlayWins) {
+    if (!w || w.isDestroyed()) continue
+    if (!w.isVisible() || petHidden) {
+      if (restoreOverlayWindow(k, w, { pushPet: true })) restored = true
+    } else {
+      applyTopLevel(w)
+      try { w.webContents.send('overlay:restored') } catch {}
+      syncOverlayHitNow(k, w)
+    }
+  }
+  if (restored) raiseOverlays(true)
+  refreshTrayMenu()
 }
 
 // Windows 原生遮挡计算会把置底/透明/穿透窗口判定为「被遮挡」而暂停其合成帧，
@@ -1088,6 +1182,9 @@ app.whenReady().then(async () => {
     }
   })
   petMod.boot()
+  if (typeof petMod.setVisibilityListener === 'function') {
+    petMod.setVisibilityListener(() => { try { refreshTrayMenu() } catch {} })
+  }
   // 拖拽状态：raiseOverlays / 定期提层都靠它让路，避免打断指针捕获
   isPetDragging = () => { try { return !!petMod.isDragging() } catch { return false } }
   // S3：桌宠六工具的宿主实现（模型能主动说话/走过来/做动作/改外观/安静）
@@ -1139,9 +1236,22 @@ app.whenReady().then(async () => {
     if (!w || w !== overlayWins.get(key) || w.isDestroyed() || w.webContents !== _e.sender) return false
     if (on && (cuaParked || isPetDragging() || !w.isVisible())) return false
     try {
-      // Windows 切换 NOACTIVATE 会改写扩展样式。只恢复发起屏的当前鼠标策略。
+      // Windows 切换 NOACTIVATE 会改写扩展样式。只恢复发起屏的当前鼠标策略，并同步缓存。
       w.setFocusable(!!on)
-      w.setIgnoreMouseEvents(cuaParked || (!isPetDragging() && !overlayInteractive.get(key)))
+      let interactive = !!overlayInteractive.get(key)
+      if (!cuaParked && !isPetDragging() && typeof screen !== 'undefined' && screen &&
+          typeof screen.getCursorScreenPoint === 'function' && typeof w.getBounds === 'function' &&
+          typeof hotRectsByWin !== 'undefined') {
+        const rects = hotRectsByWin.get(key)
+        if (rects && rects.length) {
+          const p = screen.getCursorScreenPoint()
+          const b = w.getBounds()
+          interactive = hitHotRects(rects, p.x - b.x, p.y - b.y)
+        }
+      }
+      const ignore = cuaParked || (!isPetDragging() && !interactive)
+      w.setIgnoreMouseEvents(ignore)
+      if (!isPetDragging()) overlayInteractive.set(key, !ignore)
       if (on && !w.isFocused()) w.focus()
       return true
     } catch { return false }
@@ -1160,12 +1270,21 @@ app.whenReady().then(async () => {
         if (p.x !== lastX || p.y !== lastY) {
           lastX = p.x
           lastY = p.y
-          for (const [, w] of overlayWins) if (!w.isDestroyed()) w.webContents.send('overlay:cursor', { x: p.x, y: p.y })
+          for (const [k, w] of overlayWins) {
+            if (w.isDestroyed()) continue
+            if ((typeof w.isVisible === 'function' && !w.isVisible()) || (typeof fsHidden !== 'undefined' && fsHidden.has(k))) continue
+            w.webContents.send('overlay:cursor', { x: p.x, y: p.y })
+          }
         }
         // 命中判定每 tick 都跑：光标不动但角色走过来/走过去时也要能翻转
         if (cuaParked || isPetDragging()) return
         for (const [k, w] of overlayWins) {
           if (w.isDestroyed()) continue
+          if ((typeof w.isVisible === 'function' && !w.isVisible()) || (typeof fsHidden !== 'undefined' && fsHidden.has(k))) {
+            if (overlayInteractive.get(k) === true) overlayInteractive.set(k, false)
+            hotZoneByWin.delete(w)
+            continue
+          }
           const rects = hotRectsByWin.get(k)
           if (!rects || !rects.length) {
             // v0.22.1 诊断：热区为空时窗口的穿透状态没人管（continue 跳过）。
@@ -1237,9 +1356,16 @@ app.whenReady().then(async () => {
 let gpuWasBad = false
 
 function reloadOverlays () {
+  let reloaded = false
   for (const [, w] of overlayWins) {
-    if (!w.isDestroyed() && w.isVisible()) w.webContents.reload()
+    if (!w.isDestroyed() && w.isVisible()) {
+      overlayBaseline(w)
+      applyTopLevel(w)
+      w.webContents.reload()
+      reloaded = true
+    }
   }
+  if (reloaded) raiseOverlays(true)
 }
 
 function startGpuWatchdog () {
@@ -1270,6 +1396,11 @@ function queueRebuild () {
   rebuildTimer = setTimeout(() => {
     buildOverlays()
     refreshAllOverlays()
+    for (const [k, w] of overlayWins) {
+      if (!w || w.isDestroyed() || !w.isVisible()) continue
+      try { w.webContents.send('overlay:restored') } catch {}
+      syncOverlayHitNow(k, w)
+    }
   }, 400)
 }
 
@@ -1331,6 +1462,8 @@ ipcMain.on('overlay:hot-rects', (e, rects) => {
   if (first) {
     try { win.setIgnoreMouseEvents(true) } catch {}
     overlayInteractive.set(key, false)
+  } else if (typeof syncOverlayHitNow === 'function') {
+    syncOverlayHitNow(key, win)
   }
 })
 
@@ -1373,7 +1506,8 @@ ipcMain.on('overlay:open-assistant', () => companion.createWindow('chat'))
 ipcMain.on('overlay:open-companion', () => companion.createWindow('char'))
 
 ipcMain.on('overlay:hide', () => {
-  for (const [, w] of overlayWins) if (!w.isDestroyed()) w.hide()
+  for (const [k, w] of overlayWins) if (!w.isDestroyed()) hideOverlayWindow(k, w)
+  userHidesOverlays = true
   refreshTrayMenu()
 })
 

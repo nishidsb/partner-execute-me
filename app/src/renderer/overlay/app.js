@@ -254,6 +254,20 @@ function bindShape () {
   // 又回到「AuraDesk 卡片压在上面、点击落到卡片」的老问题
   if (window.aura.onHotLost) window.aura.onHotLost(() => { mouseHot = false })
 
+  const forceHotRects = () => {
+    lastReport = ''
+    samplePetMask()
+    computeShape()
+  }
+  window.__overlayForceHotRects = forceHotRects
+  if (window.aura.onRestored) {
+    window.aura.onRestored(() => {
+      mouseHot = false
+      forceHotRects()
+      requestAnimationFrame(forceHotRects)
+    })
+  }
+
   computeShape()
   // 角色会播动画/换装，掩码跟着低频刷新（0.5s 一次足够跟手）；
   // 掩码变了热区 payload 也变 → computeShape 里的去重会自动把新掩码报给主进程

@@ -247,11 +247,20 @@ async function sendText () {
   lastDeltaSeq = null
   setBusy(true)
   if (!A) { setBusy(false); addMsg('', t('chat.notReady'), 'syserr'); return }
-  // 不等整个生成完成（事件流负责刷新界面），只兜住 IPC 层异常
-  Promise.resolve(A.send(v)).catch((e) => {
+  // 等待主进程返回结果：同步拒绝（如游戏门禁 { ok: false }）不广播 done/error，必须立刻解锁输入框
+  try {
+    const res = await Promise.resolve(A.send(v))
+    if (res && res.ok === false) {
+      setBusy(false)
+      if (!res.stale) {
+        const note = String(res.error || res.message || t('chat.sendFail')).trim()
+        if (note) addMsg('', note, 'syserr')
+      }
+    }
+  } catch (e) {
     setBusy(false)
     addMsg('', t('chat.sendFail') + (e && e.message), 'syserr')
-  })
+  }
 }
 $('btnSend').addEventListener('click', sendText)
 $('input').addEventListener('keydown', (e) => {
