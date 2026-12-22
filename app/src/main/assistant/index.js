@@ -490,6 +490,7 @@ const EVENT_KEYS = ['grab', 'drop', 'throw', 'crash']
 let touchBuf = []
 let touchTimer = null
 const touchSeen = new Set() // eventId 去重（渲染层重试/双路上报防重复计两次）
+let legacyTouchSeq = 0 // 旧字符串上报没有 eventId：每次调用补一个进程内递增、跨重启不撞的 id
 
 /** 上报载荷归一：对象 → parts.normalize；字符串 → 原始事件原样或旧名归一（兼容旧调用方）。
  *  0.94.1 F04：渲染层真实协议是 {part, side, eventId, ts, poseGen, type}——
@@ -521,7 +522,9 @@ function normTouch (p) {
   if (EVENT_KEYS.includes(s)) return { kind: 'raw', part: s, eventId: '', ts: Date.now() }
   const n = parts.normalize(s)
   if (!n) return null
-  return { kind: 'tap', part: n.part, side: n.side, unknown: !!n.unknown, eventId: '', ts: Date.now(), type: 'tap', poseGen: 0 }
+  const now = Date.now()
+  const eventId = 'legacy-' + now.toString(36) + '-' + (++legacyTouchSeq).toString(36) + '-' + require('node:crypto').randomUUID()
+  return { kind: 'tap', part: n.part, side: n.side, unknown: !!n.unknown, eventId, ts: now, type: 'tap', poseGen: 0 }
 }
 
 function flushTouch () {
