@@ -265,6 +265,8 @@ function needsClose (p) {
  *   afterglow（H1.5）：afterglow.build 产出的余温偏向。settle=先一小段轻歇再回去；
  *   open=不临时起意换新花样（跳过 explore，踏实做原本喜欢的/近期投入的）。
  *   环境与负荷检查点在它之前，余温不能推翻夜里/全屏/过载。
+ *   attempt（H1.6）：attemptFeedback.build 产出的尝试反馈。hold=true 时这场不选场景，
+ *   返回 wait 计划（retryAt 到点才允许再试同一份稿子）；它排在余温之前、硬约束之后。
  * @returns {{kind:string, tier:number, why:string, resumeFrom:object|null, label:string}}
  */
 function pick (o) {
@@ -302,6 +304,21 @@ function pick (o) {
       why: gate.why || 'fatigue-checkpoint',
       resumeFrom: null,
       label: gate.label || '先歇一歇'
+    }
+  }
+
+  /* H1.6 尝试反馈：这份稿子连着没写成 → 先按真实间隔等待/放缓，不在冷却一到就原样重发。
+     wait 计划由 stageRunner 的既有等待分支排期；期间不启动任何场景、不调用模型。 */
+  const att = x.attempt && typeof x.attempt === 'object' ? x.attempt : null
+  if (att && att.hold) {
+    return {
+      kind: 'write',
+      tier: 0,
+      why: String(att.why || 'write-retry-wait'),
+      wait: true,
+      resumeFrom: null,
+      retryAt: Number(att.retryAt) || 0,
+      label: String(att.label || '刚才那场没写成，先缓一缓再试')
     }
   }
 

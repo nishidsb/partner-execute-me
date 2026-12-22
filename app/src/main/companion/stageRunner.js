@@ -24,6 +24,7 @@ const writingClaimReview = require('./writingClaimReview')
 const activityPick = require('./activityPick')   // 0.84.0 阶段 4：活动选择唯一入口
 const vitality = require('./vitality')           // 0.94.0 T 线一：负荷/恢复/进展连续状态（时间推动她的生活）
 const afterglow = require('./afterglow')         // H1.5：情绪/压力余温只读投影 → 下一场偏向与轻歇时长
+const attemptFeedback = require('./attemptFeedback') // H1.6：写作真实失败 → 下一场先等多久（只读既有活动账本）
 const subject = require('./subject')             // 0.87.0 主线 A1：她在做的是「哪一件具体的事」
 const projectWrite = require('./projectWrite')   // 0.87.0 主线 A2：项目写作场的阶段动作
 const workfile = require('./workfile')           // 0.88.0 R1：模型可见范围 vs 允许修改范围
@@ -1488,6 +1489,18 @@ function create (deps) {
     /* H1.5：这一场开始前读一次余温（只读，不落盘）。读不到/损坏 → null → 原行为。 */
     let trace = null
     try { trace = afterglow.build({ wsDir: dir || actDir(), now: now() }) } catch { }
+    /* H1.6：这份暂停稿若刚连着没写成，按既有账本给出等待/放缓建议（只读，不落盘）。
+       当前投影被轻场景（如余温短歇）暂时占着时，经原 deferredWrite 指针找回同一份稿子。 */
+    let attempt = null
+    try {
+      const ws0 = dir || actDir()
+      let attCur = (cur && cur.status === 'paused') ? cur : null
+      if (!attCur) {
+        const rid = (() => { try { return String((deps.roleId && deps.roleId()) || '') } catch { return '' } })()
+        if (rid) attCur = actRaw.deferredWrite?.(ws0, rid, false, now()) || null
+      }
+      attempt = attemptFeedback.build({ wsDir: ws0, now: now(), current: attCur || undefined })
+    } catch { }
     return activityPick.pick({
       now: now(),
       isNight: !!isNight,
@@ -1506,6 +1519,7 @@ function create (deps) {
       tastes: (() => { try { return deps.tastes?.() || [] } catch { return [] } })(),
       vitalityGate,
       afterglow: trace,
+      attempt,
       rand
     })
   }
@@ -1624,7 +1638,7 @@ function create (deps) {
     const plan = deps.pickScene
       ? { kind: String(deps.pickScene(isNight)), tier: 0, why: 'injected', resumeFrom: null, label: '' }
       : pickPlan(isNight, hist, sess.dir, writeAvailable, resumable)
-    if (plan.kind === 'write' && !writeAvailable && deps.writer) Object.assign(plan, {kind:'daze', why:'write-unavailable', resumeFrom:null})
+    if (plan.kind === 'write' && !plan.wait && !writeAvailable && deps.writer) Object.assign(plan, {kind:'daze', why:'write-unavailable', resumeFrom:null})
     const scene = plan.kind
     st.lastPlan = { kind: plan.kind, tier: plan.tier, why: plan.why, label: plan.label || '' }
     if (plan.wait) {
