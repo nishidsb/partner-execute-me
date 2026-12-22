@@ -495,6 +495,7 @@ export class Session {
       if (life.userPresence) pushDynamic(life.userPresence)
       if (life.justsaid) pushDynamic(String(life.justsaid))
       if (life.touchFacts) pushDynamic(String(life.touchFacts))
+      if (life.userEvent) pushDynamic(String(life.userEvent))
       if (life.moodWarmth) pushDynamic(String(life.moodWarmth))
       if (life.crossDayCare) pushDynamic(String(life.crossDayCare))
       if (life.selfCore) pushDynamic(String(life.selfCore), '2a2')
