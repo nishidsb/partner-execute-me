@@ -14,8 +14,11 @@
  * Polarity is read clause by clause with phrase-level negation/double-negation
  * and contrast-marker handling; uncertain or mixed evidence is downgraded.
  * Themes use an explainable domain lexicon (including synonyms) with guarded
- * bigram fallback for unknown topics. Opposite polarities in one theme are
- * kept as "conflict" rather than silently choosing a side.
+ * bigram fallback for unknown topics. Evidence is attributed to the object of
+ * the attitude in its local clause; multi-object observations may support more
+ * than one theme, and grouping is canonical rather than insertion-dependent.
+ * Opposite polarities in one theme are kept as "conflict" rather than silently
+ * choosing a side.
  */
 const path = require('node:path')
 
@@ -55,12 +58,23 @@ function countHits (text, re) {
   return m ? m.length : 0
 }
 
+function collectSpans (text, re) {
+  const rx = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g')
+  const out = []
+  let m
+  while ((m = rx.exec(text))) {
+    out.push({ start: m.index, end: m.index + m[0].length, text: m[0] })
+    if (!m[0].length) rx.lastIndex++
+  }
+  return out
+}
+
 // Explainable domain concepts. A synonym surface only counts in its domain
 // context; homonyms/idioms are masked before matching so e.g. 花时间 is not
 // 花, 辣眼睛 is not 吃辣, and 爵士舞 is not listening to jazz.
 const CONCEPTS = [
   { id: 'spicy_food', label: '辣味饮食', ignore: [/辣眼睛|辣耳朵|辣妹|火辣|辣评|泼辣|老辣|毒辣|辣手|辣鸡(?!翅|腿|肉)/iu], terms: [/无辣不欢|口味偏辣|爱吃辣|喜欢吃辣|能吃辣|不能吃辣|怕辣|吃辣|喜欢辣|爱辣|重辣|中辣|微辣|特辣|麻辣|香辣|酸辣|辛辣|辣椒|川菜|湘菜|川味|火锅|麻辣烫|冒菜|水煮鱼|水煮肉片|辣味|辣条|辣/iu] },
-  { id: 'music', label: '音乐', ignore: [/音乐游戏|音乐类游戏|音乐手游|音游/iu], terms: [/livehouse|bgm|轻音乐|纯音乐|背景音乐|古典音乐|古典乐|爵士乐|爵士(?!舞)|老唱片|唱片|黑胶|留声机|唱机|音乐|歌曲|歌单|听歌|唱歌|歌词|旋律|演奏|演唱会|音乐节|摇滚|民谣|流行乐|说唱|嘻哈|钢琴|吉他|小提琴|大提琴|架子鼓|乐器|听音乐|放音乐|播放音乐|歌/iu] },
+  { id: 'music', label: '音乐', ignore: [/音乐游戏|音乐类游戏|音乐手游|音游/iu], terms: [/livehouse|bgm|轻音乐|纯音乐|背景音乐|古典音乐|古典乐|爵士乐|爵士(?!舞)|老唱片|唱片|黑胶|留声机|唱机|音乐|歌曲|歌单|听歌|唱歌|哼歌|点歌|放歌|歌声|歌手|歌词|歌谣|歌名|歌迷|歌剧|老歌|新歌|好歌|情歌|民歌|儿歌|红歌|山歌|古风歌|流行歌|英文歌|中文歌|日文歌|粤语歌|国语歌|首歌|的歌|听音乐|放音乐|播放音乐/iu] },
   { id: 'dance', label: '舞蹈', terms: [/爵士舞|街舞|芭蕾|拉丁舞|民族舞|舞蹈|跳舞/iu] },
   { id: 'games', label: '游戏', ignore: [/游戏规则|文字游戏|数字游戏|语言游戏|权力游戏|政治游戏|资本游戏|游戏人间/iu], terms: [/原神|星铁|崩铁|崩坏|steam|主机游戏|单机游戏|网络游戏|手机游戏|音游|音乐游戏|电竞|网游|手游|打游戏|玩游戏|游戏/iu] },
   { id: 'coffee', label: '咖啡', ignore: [/咖啡色/iu], terms: [/手冲咖啡|冷萃咖啡|浓缩咖啡|咖啡豆|咖啡机|咖啡|拿铁|卡布奇诺|澳白|馥芮白|摩卡|玛奇朵|冰美式|热美式|美式咖啡|喝美式|一杯美式/iu] },
@@ -70,7 +84,7 @@ const CONCEPTS = [
   { id: 'exercise', label: '运动', ignore: [/运动服|运动鞋|运动风|游泳圈/iu], terms: [/马拉松|健身房|健身|锻炼|运动|跑步|晨跑|夜跑|慢跑|长跑|撸铁|举铁|游泳|骑行|骑车|单车|瑜伽|普拉提|爬山|登山|徒步|散步|快走|篮球|足球|羽毛球|乒乓球|网球|排球|有氧|无氧|体能/iu] },
   { id: 'sleep', label: '作息睡眠', terms: [/熬夜|睡眠|睡觉|早起|赖床|失眠|午睡|小睡|作息|早睡|晚睡|通宵|入睡|起床气|起床|补觉|睡懒觉/iu] },
   { id: 'pets', label: '宠物', ignore: [/熊猫|猫腻|猫步|猫眼石|猫眼妆|天猫|狗血|单身狗|累成狗|走狗|狗腿|狗头军师|热狗/iu], terms: [/猫咪|小猫|养猫|撸猫|猫粮|猫砂|橘猫|猫|狗狗|小狗|养狗|遛狗|狗粮|柴犬|柯基|金毛|哈士奇|萨摩耶|宠物|毛孩子/iu] },
-  { id: 'reading', label: '阅读', ignore: [/写小说|写故事|写散文|写诗/iu], terms: [/阅读|看书|读书|书单|书籍|纸质书|电子书|小说|文学|散文|诗歌|诗集|童话|漫画|绘本|图书馆|书店|杂志|报刊|读报|看报/iu] },
+  { id: 'reading', label: '阅读', ignore: [/写小说|写故事|写散文|写诗|写诗歌|写诗评/iu], terms: [/阅读|看书|读书|书单|书籍|纸质书|电子书|小说|文学|散文|诗歌|诗词|古诗|唐诗|宋词|读诗|诗选|诗集|诗作|童话|漫画|绘本|图书馆|书店|杂志|报刊|读报|看报/iu] },
   { id: 'writing', label: '写作', terms: [/写作|写小说|写故事|写文章|写日记|写手记|写随笔|写诗|码字|创作|动笔|写东西|日记|手记|随笔/iu] },
   { id: 'art', label: '绘画', terms: [/画画|绘画|素描|水彩|油画|插画|手绘|涂鸦|美术|国画|水墨|马克笔/iu] },
   { id: 'movies', label: '影视', terms: [/电影|看电影|影片|影院|电视剧|追剧|看剧|纪录片|综艺|搞笑片|恐怖片|科幻片|爱情片|动作片|悬疑片|喜剧片|文艺片|动画片/iu] },
@@ -141,26 +155,36 @@ function splitClauses (text) {
 
 function analyzeClause (text) {
   const raw = String(text || '').trim()
-  if (!raw) return { text: '', positive: false, negative: false, polarity: 0, uncertain: false }
+  if (!raw) return { text: '', positive: false, negative: false, polarity: 0, uncertain: false, cues: [] }
   const uncertainCue = UNCERTAIN_RE.test(raw)
   let work = raw
   let pos = 0
   let neg = 0
-  const dn = countHits(work, DOUBLE_NEG_RE)
-  if (dn) { pos += dn; work = mask(work, DOUBLE_NEG_RE) }
-  const np = countHits(work, NEG_POS_RE)
-  if (np) { neg += np; work = mask(work, NEG_POS_RE) }
-  const bie = countHits(work, BIE_RE)
-  if (bie) { neg += bie; work = mask(work, BIE_RE) }
+  const cues = []
+  const consume = (re, sign) => {
+    const found = collectSpans(work, re)
+    if (found.length) {
+      for (const span of found) cues.push({ ...span, sign })
+      work = mask(work, re)
+    }
+    return found.length
+  }
+  const dn = consume(DOUBLE_NEG_RE, 1)
+  if (dn) pos += dn
+  const np = consume(NEG_POS_RE, -1)
+  if (np) neg += np
+  const bie = consume(BIE_RE, -1)
+  if (bie) neg += bie
   const buyo = countHits(work, /不要(?:再)?(?!紧|脸)/u)
   if (bie || buyo) {
     // 希望/愿意/期待 framing a prohibition ("希望先别追问") is not liking the object.
     work = mask(work, /(?:希望|愿意|乐意|想要|期待)/u)
   }
-  const nl = countHits(work, NEG_LEX_RE)
-  if (nl) { neg += nl; work = mask(work, NEG_LEX_RE) }
-  const ph = countHits(work, POS_RE)
-  if (ph) pos += ph
+  const nl = consume(NEG_LEX_RE, -1)
+  if (nl) neg += nl
+  const ph = collectSpans(work, POS_RE)
+  for (const span of ph) cues.push({ ...span, sign: 1 })
+  if (ph.length) pos += ph.length
   const positive = pos > 0
   const negative = neg > 0
   const mixed = positive && negative
@@ -170,7 +194,7 @@ function analyzeClause (text) {
     if (positive) polarity = 1
     else if (negative) polarity = -1
   }
-  return { text: raw, positive, negative, polarity, uncertain }
+  return { text: raw, positive, negative, polarity, uncertain, cues }
 }
 
 function analyzePolarity (text) {
@@ -203,30 +227,158 @@ function analyzePolarity (text) {
   return { polarity, uncertain, clauses }
 }
 
-function topicSignals (text) {
+function topicDetails (text) {
   const original = String(text || '')
   const concepts = []
   const cues = []
+  const spans = []
   for (const def of CONCEPTS) {
     let scope = original
     for (const ig of def.ignore || []) scope = mask(scope, ig)
     const surfaces = []
+    const found = []
     for (const term of def.terms) {
       const rx = new RegExp(term.source, 'giu')
-      scope = scope.replace(rx, (m) => {
+      scope = scope.replace(rx, (m, offset) => {
         if (!surfaces.some((s) => s.toLowerCase() === m.toLowerCase())) surfaces.push(m)
+        found.push({ id: def.id, label: def.label, surface: m, start: offset, end: offset + m.length })
         return ' '.repeat(m.length)
       })
     }
-    if (!surfaces.length) continue
-    concepts.push({ id: def.id, label: def.label, surfaces })
+    if (!found.length) continue
+    found.sort((a, b) => a.start - b.start || b.end - a.end)
+    concepts.push({ id: def.id, label: def.label, surfaces, spans: found })
     for (const s of surfaces) if (!cues.some((x) => x.toLowerCase() === s.toLowerCase())) cues.push(s)
+    for (const span of found) spans.push(span)
   }
-  return { concepts, cues }
+  spans.sort((a, b) => a.start - b.start || a.end - b.end)
+  return { concepts, cues, spans }
+}
+
+function topicSignals (text) {
+  const details = topicDetails(text)
+  return {
+    concepts: details.concepts.map((c) => ({ id: c.id, label: c.label, surfaces: c.surfaces })),
+    cues: details.cues
+  }
 }
 
 function topicCues (text) {
   return topicSignals(text).cues.slice(0, 6)
+}
+
+const TEMPORAL_SUFFIX_RE = /^(?:的时候|时|期间|之余|之后|以后|之前|以前|过程中|后|前)/u
+
+function isSettingSpan (text, span) {
+  const after = text.slice(span.end)
+  if (TEMPORAL_SUFFIX_RE.test(after)) return true
+  if (span.id === 'work') {
+    if (/^[中]/u.test(after)) return true
+    const before = text.slice(Math.max(0, span.start - 2), span.start)
+    if (/(?:边|一面)$/u.test(before) && /^(?:边|一面)/u.test(after)) return true
+  }
+  return false
+}
+
+function adjunctCut (text, start, limit, rightSpans) {
+  const segment = text.slice(start, limit)
+  const re = /(?:用来|为了|以便|好让|从而|免得|省得|来)/gu
+  let m
+  while ((m = re.exec(segment))) {
+    const abs = start + m.index
+    if (m[0] === '来' && /[未原木本将起以回上下出进过后历]/u.test(text[abs - 1] || '')) continue
+    if (rightSpans.some((s) => s.end > start && s.start < abs)) return abs
+  }
+  return limit
+}
+
+// Pick concepts that are the local object of an attitude cue. Post-cue objects
+// are preferred; a pre-cue subject/object is used for predicates like "…让我很
+//开心" when nothing follows. Temporal/purpose modifiers are not the object.
+function chooseObjectSpans (text, spans, cues) {
+  const usable = spans.filter((s) => !isSettingSpan(text, s))
+  const signCues = cues.filter((c) => c.sign !== 0).slice().sort((a, b) => a.start - b.start || a.end - b.end)
+  const picked = new Map()
+  const take = (rows) => { for (const s of rows) picked.set(s.id + ':' + s.start + ':' + s.end, s) }
+  for (let i = 0; i < signCues.length; i++) {
+    const cue = signCues[i]
+    const nextStart = i + 1 < signCues.length ? signCues[i + 1].start : text.length
+    // A lexicon surface may include the stance word itself (喜欢吃辣/喜欢花);
+    // accept any object span that starts with the cue and extends past it.
+    let right = usable.filter((s) => s.start >= cue.start && s.end > cue.end && s.start < nextStart)
+    if (right.length) {
+      const cut = adjunctCut(text, cue.end, nextStart, right)
+      right = right.filter((s) => s.start < cut)
+    }
+    if (right.length) {
+      take(right)
+      continue
+    }
+    const prevEnd = i > 0 ? signCues[i - 1].end : 0
+    let left = usable.filter((s) => s.end <= cue.start && s.start >= prevEnd)
+    if (!left.length) left = usable.filter((s) => s.end <= cue.start)
+    if (!left.length) continue
+    const gaps = left.map((s) => Math.max(0, cue.start - s.end))
+    const minGap = Math.min(...gaps)
+    take(left.filter((s) => cue.start - s.end <= minGap + 2))
+  }
+  return [...picked.values()].sort((a, b) => a.start - b.start)
+}
+
+/**
+ * Assign evidence to themes by local attitude object, not by all domains named
+ * anywhere in the sentence. One observation may legitimately support several
+ * coordinated object themes (e.g. coffee AND music).
+ */
+function attributeThemes (text) {
+  const raw = String(text || '')
+  const clauses = splitClauses(raw).map((c) => analyzeClause(c.text))
+  const rawDetails = topicDetails(raw)
+  const memberships = new Map()
+  const add = (span, analysis) => {
+    let m = memberships.get(span.id)
+    if (!m) {
+      m = { conceptId: span.id, label: span.label, signs: new Set(), surfaces: new Set(), uncertain: false }
+      memberships.set(span.id, m)
+    }
+    if (analysis.uncertain) m.uncertain = true
+    if (!analysis.uncertain && analysis.polarity > 0) m.signs.add(1)
+    else if (!analysis.uncertain && analysis.polarity < 0) m.signs.add(-1)
+    m.surfaces.add(span.surface)
+  }
+  const attitudeClauses = clauses.filter((a) => a.cues.some((c) => c.sign !== 0) || a.uncertain)
+  if (attitudeClauses.length) {
+    for (const a of attitudeClauses) {
+      const details = topicDetails(a.text)
+      if (!details.spans.length) continue
+      const signCues = a.cues.filter((c) => c.sign !== 0)
+      let chosen = signCues.length
+        ? chooseObjectSpans(a.text, details.spans, a.cues)
+        : details.spans.filter((s) => !isSettingSpan(a.text, s))
+      if (!chosen.length && a.uncertain) chosen = details.spans.filter((s) => !isSettingSpan(a.text, s))
+      for (const span of chosen) add(span, a)
+    }
+  } else {
+    for (const span of rawDetails.spans) {
+      add(span, { polarity: 0, uncertain: false })
+    }
+  }
+  const out = []
+  for (const m of memberships.values()) {
+    const signs = [...m.signs]
+    const uncertain = m.uncertain || signs.length > 1
+    let polarity = 0
+    if (!uncertain && signs.length === 1) polarity = signs[0]
+    out.push({
+      conceptId: m.conceptId,
+      label: m.label,
+      polarity,
+      uncertain,
+      cues: [...m.surfaces].slice(0, 6)
+    })
+  }
+  out.sort((a, b) => a.conceptId < b.conceptId ? -1 : a.conceptId > b.conceptId ? 1 : 0)
+  return { memberships: out, rawConceptIds: rawDetails.concepts.map((c) => c.id) }
 }
 
 function validItems (ws, roleId, memory) {
@@ -259,8 +411,18 @@ function validItems (ws, roleId, memory) {
   } catch { return [] }
 }
 
+function compareCanonical (a, b) {
+  const x = String(a || '')
+  const y = String(b || '')
+  return x < y ? -1 : x > y ? 1 : 0
+}
+
+function compareRows (a, b) {
+  return compareCanonical(a.date, b.date) || compareCanonical(a.text, b.text) || compareCanonical(a.id, b.id)
+}
+
 function summarize (group, allItems) {
-  const rows = group.items.slice().sort((a, b) => a.date.localeCompare(b.date))
+  const rows = group.items.slice().sort(compareRows)
   if (!rows.length) return null
   const pos = rows.filter((r) => r.polarity > 0).length
   const neg = rows.filter((r) => r.polarity < 0).length
@@ -276,7 +438,7 @@ function summarize (group, allItems) {
   const concepts = (group.concepts || []).map((c) => c.label)
   const conceptIds = (group.concepts || []).map((c) => c.id)
   const cues = []
-  for (const r of rows) for (const c of topicCues(r.text)) if (!cues.includes(c) && cues.length < 6) cues.push(c)
+  for (const r of rows) for (const c of (r.localCues || topicCues(r.text))) if (!cues.includes(c) && cues.length < 6) cues.push(c)
   for (const label of concepts) if (!cues.includes(label) && cues.length < 6) cues.push(label)
   return {
     state,
@@ -296,7 +458,11 @@ function summarize (group, allItems) {
 function formatTheme (theme) {
   const range = theme.firstDate === theme.lastDate ? theme.firstDate : (theme.firstDate + '~' + theme.lastDate)
   if (theme.state === 'conflict') return '- [待确认·相反] ' + theme.rows.map((r) => '「' + r.text.slice(0, 60) + '」').slice(-2).join(' / ') + '（' + range + '）'
-  if (theme.state === 'formed') return '- [已形成·' + theme.count + '次] ' + theme.text.slice(0, 72) + '（' + range + '）'
+  if (theme.state === 'formed') {
+    const evidence = []
+    for (const r of theme.rows) if (!evidence.includes(r.text)) evidence.push(r.text)
+    return '- [已形成·' + theme.count + '次] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
+  }
   if (theme.uncertain) return '- [待核实·别当定论] ' + theme.text.slice(0, 76) + '（' + theme.lastDate + '）'
   return '- [仅一次·别当定论] ' + theme.text.slice(0, 76) + '（' + theme.lastDate + '）'
 }
@@ -309,7 +475,9 @@ function relevantHint (themes, userText) {
   const qCues = qSignals.cues.concat([...bigrams(q)].slice(0, 12)).filter(Boolean)
   if (!qCues.length && !qConceptIds.size) return ''
   const scored = themes.map((t) => {
-    const hay = (t.text + ' ' + t.cues.join(' ')).toLowerCase()
+    // Concept themes match on their attributed local cues only; context words
+    // elsewhere in the sentence must not make an unrelated query hit them.
+    const hay = ((t.conceptIds && t.conceptIds.length) ? t.cues.join(' ') : (t.text + ' ' + t.cues.join(' '))).toLowerCase()
     const lexical = qCues.filter((c) => hay.includes(String(c).toLowerCase())).length
     const conceptual = (t.conceptIds || []).filter((id) => qConceptIds.has(id)).length * 4
     const hits = lexical + conceptual
@@ -354,55 +522,77 @@ function build (opts = {}) {
 }
 
 function clusterGroups (items) {
-  const groups = []
-  for (const it of items) {
-    const grams = bigrams(it.text)
-    const signals = topicSignals(it.text)
+  const entries = items.map((it) => {
     const analysis = analyzePolarity(it.text)
-    const entry = {
+    return {
       ...it,
-      grams,
+      grams: bigrams(it.text),
       polarity: analysis.polarity,
       uncertain: !!analysis.uncertain,
-      concepts: signals.concepts.map((c) => c.label),
-      conceptIds: signals.concepts.map((c) => c.id)
+      attribution: attributeThemes(it.text)
     }
-    const conceptIds = new Set(entry.conceptIds)
-    let best = null
-    for (const g of groups) {
-      const ov = overlap(grams, g.grams)
-      let score = 0
-      if (g.conceptIds.size && conceptIds.size) {
-        let common = 0
-        for (const id of g.conceptIds) if (conceptIds.has(id)) common++
-        if (common > 0) score = 10 + common + ov
-      } else if (!g.conceptIds.size && !conceptIds.size) {
-        // Unknown topics may still use lexical similarity, but only with >=2
-        // distinctive shared bigrams and a higher threshold than the old 0.30.
-        if (overlapCount(grams, g.grams) >= 2 && ov >= 0.45) score = ov
+  })
+
+  // Each attributed concept is an independent evidence bucket. This preserves
+  // every valid object of a multi-theme observation and makes membership
+  // independent of which observation was inserted first.
+  const byConcept = new Map()
+  for (const entry of entries) {
+    for (const m of entry.attribution.memberships) {
+      let g = byConcept.get(m.conceptId)
+      if (!g) {
+        g = {
+          conceptId: m.conceptId,
+          concepts: [{ id: m.conceptId, label: m.label }],
+          items: [],
+          canonicalKey: 'concept:' + m.conceptId
+        }
+        byConcept.set(m.conceptId, g)
       }
-      if (score > 0 && (!best || score > best.score)) best = { g, score }
-    }
-    if (best) {
-      const g = best.g
-      g.items.push(entry)
-      g.texts.push(it.text)
-      for (const x of grams) g.grams.add(x)
-      if (g.conceptIds.size) {
-        g.conceptIds = new Set([...g.conceptIds].filter((id) => conceptIds.has(id)))
-        g.concepts = g.concepts.filter((c) => conceptIds.has(c.id))
-      }
-    } else {
-      groups.push({
-        grams: new Set(grams),
-        items: [entry],
-        texts: [it.text],
-        conceptIds: new Set(conceptIds),
-        concepts: signals.concepts.map((c) => ({ id: c.id, label: c.label }))
+      g.items.push({
+        date: entry.date,
+        text: entry.text,
+        id: entry.id,
+        polarity: m.polarity,
+        uncertain: m.uncertain,
+        localCues: m.cues
       })
     }
   }
-  return groups.map((g) => summarize(g, items)).filter(Boolean)
+
+  const rawThemes = [...byConcept.values()]
+
+  // Unknown topics have no attributed concept; lexical fallback runs on a
+  // canonical order, never on caller insertion order.
+  const lexicalKey = (rows) => 'lex:' + rows.map((r) => [r.date, r.text, r.id].join('\u0001')).sort(compareCanonical).join('\u0002')
+  const lexical = entries.filter((e) => !e.attribution.rawConceptIds.length).slice().sort(compareRows)
+  const lexicalGroups = []
+  for (const entry of lexical) {
+    let best = null
+    for (const g of lexicalGroups) {
+      const ov = overlap(entry.grams, g.grams)
+      // Unknown topics need >=2 distinctive shared bigrams + >=0.45 overlap.
+      if (overlapCount(entry.grams, g.grams) >= 2 && ov >= 0.45 && (!best || ov > best.score)) best = { g, score: ov }
+    }
+    const row = {
+      date: entry.date,
+      text: entry.text,
+      id: entry.id,
+      polarity: entry.polarity,
+      uncertain: entry.uncertain,
+      localCues: topicCues(entry.text)
+    }
+    if (best) {
+      best.g.items.push(row)
+      for (const x of entry.grams) best.g.grams.add(x)
+      best.g.canonicalKey = lexicalKey(best.g.items)
+    } else {
+      lexicalGroups.push({ conceptId: null, concepts: [], items: [row], grams: new Set(entry.grams), canonicalKey: lexicalKey([row]) })
+    }
+  }
+  rawThemes.push(...lexicalGroups)
+  rawThemes.sort((a, b) => compareCanonical(a.canonicalKey, b.canonicalKey))
+  return rawThemes.map((g) => summarize(g, items)).filter(Boolean)
 }
 
-module.exports = { build, bigrams, polarityOf, analyzePolarity, splitClauses, clusterGroups, validItems, topicCues, topicSignals, BLOCK_LIMIT, HINT_LIMIT }
+module.exports = { build, bigrams, polarityOf, analyzePolarity, splitClauses, attributeThemes, clusterGroups, validItems, topicCues, topicSignals, topicDetails, BLOCK_LIMIT, HINT_LIMIT }

@@ -89,6 +89,15 @@ function productionHost (w) {
   return { life: (...args) => sandbox.life(...args) }
 }
 
+function permutations (values) {
+  if (values.length <= 1) return [values.slice()]
+  const out = []
+  values.forEach((v, i) => {
+    for (const rest of permutations(values.slice(0, i).concat(values.slice(i + 1)))) out.push([v, ...rest])
+  })
+  return out
+}
+
 test('H1.4: two independent same-theme observations form a confirmed impression, not a one-off', (t) => {
   const w = world(t)
   assert.equal(w.apply({ note: '他说过不喜欢被追问工作上的事' }).ok, true)
@@ -537,6 +546,223 @@ test('H1.4 production host → real Session request: formed impression and hint 
     assert.ok(!afterSystem.includes('【你对他已经形成的印象'), 'withdrawn impression block gone from next actual request')
     assert.ok(!afterSystem.includes('【印象提醒】'), 'withdrawn hint gone from next actual request')
     assert.ok(!afterSystem.includes('他特别喜欢吃辣') && !afterSystem.includes('愿意尝试不同川菜'))
+    assert.equal(afterMessages.at(-1).role, 'user')
+  } finally { mod.setLifeBlocks(null) }
+})
+
+test('H1.4 object clustering: interleaved work fact never steals music formed evidence across all insert orders', (t) => {
+  const A = '他工作累了就喜欢听爵士乐'
+  const B = '他最近工作很忙'
+  const C = '他平时习惯放轻快的音乐'
+  const notes = [A, B, C]
+  const signatures = []
+  for (const order of permutations([0, 1, 2])) {
+    const w = world(t)
+    for (const i of order) assert.equal(w.apply({ note: notes[i] }).ok, true)
+    const out = relation.build({ wsDir: w.ws, roleId: w.role, userText: '晚上放点音乐听听', memory })
+    assert.equal(out.count, 3)
+    assert.equal(out.themes.length, 2, JSON.stringify(out.themes))
+    const music = out.themes.find((x) => x.conceptIds.includes('music'))
+    const work = out.themes.find((x) => x.conceptIds.includes('work'))
+    assert.ok(music && work, JSON.stringify(out.themes))
+    assert.equal(music.state, 'formed')
+    assert.equal(music.count, 2)
+    assert.equal(music.distinct, 2)
+    assert.deepEqual(music.rows.map((r) => r.text), [A, C])
+    assert.ok(music.rows.every((r) => r.polarity === 1 && r.uncertain === false), JSON.stringify(music.rows))
+    assert.ok(music.concepts.includes('音乐'), JSON.stringify(music))
+    assert.equal(work.state, 'tentative')
+    assert.equal(work.count, 1)
+    assert.deepEqual(work.rows.map((r) => r.text), [B])
+    assert.equal(work.rows[0].polarity, 0)
+    assert.ok(!work.rows.some((r) => r.text === A), 'work only in a temporal background must not be a work preference')
+    assert.ok(out.block.includes('[已形成·2次]'), out.block)
+    assert.ok(out.block.includes(A + ' / ' + C), out.block)
+    assert.ok(out.block.includes('- [仅一次·别当定论] ' + B), out.block)
+    assert.equal((out.block.match(/\[已形成·2次\]/g) || []).length, 1, out.block)
+    assert.ok(!out.block.includes('[待确认·相反]'), out.block)
+    assert.ok(out.hint.startsWith('【印象提醒】') && out.hint.includes('已经形成'), out.hint)
+    assert.ok(!out.hint.includes('先别当定论') && !out.hint.includes('这只是你一次观察'), out.hint)
+    signatures.push(out.themes.map((x) => ({
+      conceptIds: x.conceptIds,
+      state: x.state,
+      count: x.count,
+      rows: x.rows.map((r) => ({ text: r.text, polarity: r.polarity, uncertain: r.uncertain }))
+    })))
+  }
+  assert.equal(signatures.length, 6)
+  for (const sig of signatures) assert.deepEqual(sig, signatures[0])
+})
+
+test('H1.4 object clustering: direct clusterGroups summary is canonical for every permutation', () => {
+  const A = '他工作累了就喜欢听爵士乐'
+  const B = '他最近工作很忙'
+  const C = '他平时习惯放轻快的音乐'
+  const items = [
+    { id: 'source-a', date: '2026-12-19', text: A },
+    { id: 'source-b', date: '2026-12-19', text: B },
+    { id: 'source-c', date: '2026-12-19', text: C }
+  ]
+  const snapshots = permutations(items).map((p) => relation.clusterGroups(p))
+  for (const snap of snapshots) assert.deepEqual(snap, snapshots[0])
+  assert.equal(snapshots[0].length, 2)
+  const music = snapshots[0].find((x) => x.conceptIds.includes('music'))
+  const work = snapshots[0].find((x) => x.conceptIds.includes('work'))
+  assert.equal(music.state, 'formed')
+  assert.deepEqual(music.rows.map((r) => r.text), [A, C])
+  assert.equal(work.state, 'tentative')
+  assert.deepEqual(work.rows.map((r) => r.text), [B])
+})
+
+test('H1.4 single-character 歌 regression: poetry and literature stay reading, not music', (t) => {
+  const ids = (s) => relation.topicSignals(s).concepts.map((c) => c.id).sort()
+  assert.deepEqual(ids('他喜欢读诗歌'), ['reading'])
+  assert.deepEqual(ids('他热爱文学和诗集'), ['reading'])
+  assert.deepEqual(ids('他喜欢读古诗和诗选'), ['reading'])
+  assert.deepEqual(ids('他喜欢听歌'), ['music'])
+  assert.deepEqual(ids('他喜欢听爵士乐'), ['music'])
+  assert.ok(!ids('他喜欢歌德').includes('music'), 'Goethe is not a song')
+  const goethe = ids('他喜欢读歌德的小说')
+  assert.ok(goethe.includes('reading') && !goethe.includes('music'), JSON.stringify(goethe))
+  assert.equal(relation.polarityOf('他喜欢读诗歌'), 1)
+  assert.equal(relation.polarityOf('他热爱文学和诗集'), 1)
+
+  const w1 = world(t)
+  assert.equal(w1.apply({ note: '他喜欢读诗歌' }).ok, true)
+  assert.equal(w1.apply({ note: '他热爱文学和诗集' }).ok, true)
+  const reading = relation.build({ wsDir: w1.ws, roleId: w1.role, userText: '最近在读诗歌吗？', memory })
+  assert.equal(reading.count, 2)
+  assert.equal(reading.themes.length, 1, JSON.stringify(reading.themes))
+  const rt = reading.themes[0]
+  assert.equal(rt.state, 'formed')
+  assert.equal(rt.count, 2)
+  assert.deepEqual(rt.conceptIds, ['reading'])
+  assert.ok(rt.rows.every((r) => r.polarity === 1), JSON.stringify(rt.rows))
+  assert.ok(reading.block.includes('[已形成·2次]'), reading.block)
+  assert.ok(reading.hint.includes('已经形成'), reading.hint)
+  assert.ok(!reading.block.includes('音乐'), reading.block)
+
+  const w2 = world(t)
+  assert.equal(w2.apply({ note: '他喜欢听爵士乐' }).ok, true)
+  assert.equal(w2.apply({ note: '他喜欢读诗歌' }).ok, true)
+  const pair = relation.build({ wsDir: w2.ws, roleId: w2.role, userText: '晚上放点音乐听听', memory })
+  assert.equal(pair.count, 2)
+  assert.equal(pair.themes.length, 2, JSON.stringify(pair.themes))
+  assert.ok(pair.themes.every((x) => x.state === 'tentative'), JSON.stringify(pair.themes))
+  const pMusic = pair.themes.find((x) => x.conceptIds.includes('music'))
+  const pRead = pair.themes.find((x) => x.conceptIds.includes('reading'))
+  assert.ok(pMusic && pRead, JSON.stringify(pair.themes))
+  assert.deepEqual(pMusic.rows.map((r) => r.text), ['他喜欢听爵士乐'])
+  assert.deepEqual(pRead.rows.map((r) => r.text), ['他喜欢读诗歌'])
+  assert.ok(!pair.block.includes('[已形成'), pair.block)
+  assert.ok(pair.hint.includes('这只是你一次观察') && !pair.hint.includes('已经形成'), pair.hint)
+
+  const w3 = world(t)
+  assert.equal(w3.apply({ note: '他喜欢听爵士乐' }).ok, true)
+  assert.equal(w3.apply({ note: '他喜欢读诗歌' }).ok, true)
+  assert.equal(w3.apply({ note: '他习惯放轻快的音乐' }).ok, true)
+  const mixed = relation.build({ wsDir: w3.ws, roleId: w3.role, userText: '晚上放点音乐听听', memory })
+  assert.equal(mixed.count, 3)
+  assert.equal(mixed.themes.length, 2, JSON.stringify(mixed.themes))
+  const mMusic = mixed.themes.find((x) => x.conceptIds.includes('music'))
+  const mRead = mixed.themes.find((x) => x.conceptIds.includes('reading'))
+  assert.equal(mMusic.state, 'formed')
+  assert.equal(mMusic.count, 2)
+  assert.ok(!mMusic.rows.some((r) => r.text.includes('诗歌')), JSON.stringify(mMusic.rows))
+  assert.equal(mRead.state, 'tentative')
+  assert.equal(mRead.count, 1)
+  const formedLine = mixed.block.split('\n').find((line) => line.includes('[已形成·2次]'))
+  assert.ok(formedLine && !formedLine.includes('诗歌') && formedLine.includes('音乐'), mixed.block)
+  assert.ok(mixed.hint.includes('已经形成'), mixed.hint)
+})
+
+test('H1.4 multi-object evidence supports both actual objects and ignores purpose/temporal background', (t) => {
+  assert.deepEqual(relation.attributeThemes('他喜欢听爵士乐来缓解工作压力').memberships.map((m) => m.conceptId), ['music'])
+  assert.deepEqual(relation.attributeThemes('他喜欢工作时听爵士乐').memberships.map((m) => m.conceptId), ['music'])
+  assert.deepEqual(relation.attributeThemes('他喜欢一边喝咖啡一边听爵士乐').memberships.map((m) => m.conceptId), ['coffee', 'music'])
+
+  const multi = '他喜欢一边喝咖啡一边听爵士乐'
+  const latte = '他习惯每天早上喝拿铁'
+  const light = '他平时喜欢放轻音乐'
+  const w = world(t)
+  for (const note of [multi, latte, light]) assert.equal(w.apply({ note }).ok, true)
+  const out = relation.build({ wsDir: w.ws, roleId: w.role, userText: '来杯咖啡或者放点音乐？', memory })
+  assert.equal(out.count, 3)
+  assert.equal(out.themes.length, 2, JSON.stringify(out.themes))
+  const coffee = out.themes.find((x) => x.conceptIds.includes('coffee'))
+  const music = out.themes.find((x) => x.conceptIds.includes('music'))
+  assert.ok(coffee && music, JSON.stringify(out.themes))
+  assert.ok(!out.themes.some((x) => x.conceptIds.includes('work')), 'temporal 一边…一边 context is not work evidence')
+  assert.equal(coffee.state, 'formed')
+  assert.equal(coffee.count, 2)
+  assert.deepEqual(coffee.rows.map((r) => r.text).sort(), [multi, latte].sort())
+  assert.equal(music.state, 'formed')
+  assert.equal(music.count, 2)
+  assert.deepEqual(music.rows.map((r) => r.text).sort(), [multi, light].sort())
+  assert.equal((out.block.match(/\[已形成·2次\]/g) || []).length, 2, out.block)
+  assert.ok(out.hint.includes('已经形成'), out.hint)
+  assert.ok(out.hint.length <= relation.HINT_LIMIT)
+})
+
+test('H1.4 production host → real Session request: interleaved evidence yields music formed hint, work remains a single fact, withdrawal clears', async (t) => {
+  const A = '他工作累了就喜欢听爵士乐'
+  const B = '他最近工作很忙'
+  const C = '他平时习惯放轻快的音乐'
+  const w = world(t)
+  const host = productionHost(w)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-h14-order-wire-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const config = await imp('config.js')
+  config.initDataDir(dir)
+  config.getConfig().provider = { type: 'mock', model: 'mock' }
+  config.getConfig().languageGuard = false
+  const mod = await imp('core/session.js')
+  mod.setLifeBlocks(host.life)
+  try {
+    for (const note of [A, B, C]) assert.equal(w.apply({ note }).ok, true)
+    const session = new mod.Session({ id: w.role, name: '莱莎', persona: '你是莱莎，记得相处中的观察。', systemPrompt: '', systemReplace: false, worldInfo: [] })
+    const requests = []
+    session.provider.chat = async (request) => {
+      requests.push(structuredClone(request.messages))
+      return { content: '可以放点爵士乐，慢慢缓一缓。', toolCalls: [] }
+    }
+    const musicInput = '晚上放点音乐听听，你有什么建议？'
+    await session.send(musicInput)
+    assert.ok(requests.length >= 1)
+    const messages = requests[0]
+    assert.equal(messages[0].role, 'system')
+    const system = messages[0].content
+    assert.ok(system.includes('【你对他已经形成的印象'), 'impression block reaches the actual request')
+    assert.ok(system.includes('【印象提醒】') && system.includes('已经形成'), 'formed music hint reaches the actual request')
+    const formedLines = system.split('\n').filter((line) => line.includes('[已形成·2次]'))
+    assert.equal(formedLines.length, 1, system)
+    assert.ok(formedLines[0].includes(A) && formedLines[0].includes(C), formedLines[0])
+    assert.ok(!formedLines[0].includes(B), 'work fact must not be projected as a two-evidence formed theme')
+    assert.ok(system.includes('- [仅一次·别当定论] ' + B), system)
+    assert.ok(!system.includes('[待确认·相反]'), system)
+    assert.equal(messages.at(-1).role, 'user')
+    assert.match(messages.at(-1).content, /晚上放点音乐听听/)
+
+    const beforeWork = requests.length
+    await session.send('今晚还要聊工作吗？')
+    assert.ok(requests.length > beforeWork)
+    const workSystem = requests.at(-1)[0].content
+    const workHint = (workSystem.match(/【印象提醒】[^\n]*/) || [''])[0]
+    assert.ok(workHint.includes('别当定论') && !workHint.includes('已经形成') && !workHint.includes('先别当定论'), workHint)
+    assert.equal((workSystem.match(/\[已形成·2次\]/g) || []).length, 1, workSystem)
+
+    const removed = w.apply({ remove: '乐' })
+    assert.equal(removed.ok, true)
+    assert.ok(removed.removed >= 2)
+    const beforeAfter = requests.length
+    await session.send(musicInput)
+    assert.ok(requests.length > beforeAfter)
+    const afterMessages = requests.at(-1)
+    const afterSystem = afterMessages[0].content
+    assert.ok(!afterSystem.includes('[已形成·2次]'), 'withdrawn music evidence must not remain formed')
+    assert.ok(!afterSystem.includes('【印象提醒】'), 'music query must not receive a hint from the remaining work fact')
+    assert.ok(!afterSystem.includes(A) && !afterSystem.includes(C))
+    assert.ok(afterSystem.includes('- [仅一次·别当定论] ' + B), afterSystem)
     assert.equal(afterMessages.at(-1).role, 'user')
   } finally { mod.setLifeBlocks(null) }
 })
