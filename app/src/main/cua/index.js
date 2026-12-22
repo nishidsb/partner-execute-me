@@ -29,6 +29,7 @@ const domBridge = require('./domBridge')   // 0.52.5 DOM 桥：浏览器扩展�
 const OCR_PS = unpackedPath(path.join(__dirname, 'resources', 'ocr.ps1'))
 /** OCR 一张 PNG（Windows.Media.Ocr，无外部依赖）。失败返回空串。 */
 function ocrFile (file) {
+  if (require('../companion/inferBus').singleton.isGamePeriod()) return Promise.resolve('')
   return new Promise((resolve) => {
     try {
       execFile('powershell.exe',
@@ -124,8 +125,10 @@ function startEngine () {
 }
 
 function call (op, args = {}, timeoutMs = CALL_TIMEOUT) {
+  if (op === 'shot' && require('../companion/inferBus').singleton.isGamePeriod()) return Promise.reject(Error('game-yield'))
   return new Promise((resolve, reject) => {
     startEngine().then((ok) => {
+      if (op === 'shot' && require('../companion/inferBus').singleton.isGamePeriod()) { reject(Error('game-yield')); return }
       if (!ok) { reject(new Error('电脑操作引擎不可用：' + (lastFatal || '启动失败'))); return }
       if (!child || !child.connected) { reject(new Error('电脑操作引擎未连接')); return }
       const id = ++seq
@@ -252,10 +255,12 @@ async function withOverlayParked (fn) {
  * @param {boolean} updateView 是否用这张图重置坐标系（默认是）
  */
 async function shoot (o = {}, updateView = true) {
+  if (require('../companion/inferBus').singleton.isGamePeriod()) throw Error('game-yield')
   const raw = await call('shot', {
     x: o.x, y: o.y, w: o.w, h: o.h,
     maxW: o.maxW || 1280, maxH: o.maxH || 800
   }, 20000)
+  if (require('../companion/inferBus').singleton.isGamePeriod()) throw Error('game-yield')
   const { png, dataURL, img } = toPNG(raw.buffer, raw.outW, raw.outH)
   const size = img.getSize()
   const view = G.makeView({

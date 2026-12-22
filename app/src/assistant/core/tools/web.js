@@ -105,7 +105,7 @@ let retrievalGuard = null
 export function setRetrievalGuard (guard) { retrievalGuard = guard }
 async function fetchText (url, init = {}, timeoutMs = FETCH_TIMEOUT) {
   const request = signal => readResponse(url, init, timeoutMs, signal)
-  return retrievalGuard ? retrievalGuard(request, { signal: init.signal, background: false }) : request(init.signal)
+  return retrievalGuard ? retrievalGuard(request, { signal: init.signal, background: false, local: false }) : request(init.signal)
 }
 async function readResponse (url, init, timeoutMs, signal) {
   const ac = new AbortController()

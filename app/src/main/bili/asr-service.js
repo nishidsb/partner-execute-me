@@ -92,7 +92,10 @@ function handleLine (line) {
 }
 
 function ensureProc (home, model) {
-  if (require('../companion/inferBus').singleton.isGamePeriod()) return Promise.reject(Error('game-yield'))
+  // Local faster-whisper is prohibited while a game is actively foreground,
+  // but a user-initiated foreground voice turn is allowed after the sticky
+  // post-game background hold. Do not make the hold suppress the microphone.
+  if (require('../companion/inferBus').singleton.isGameActiveNow?.()) return Promise.reject(Error('game-yield'))
   const key = home + '|' + model
   if (svc && svc.key === key && svc.alive) return Promise.resolve(svc)
   if (svc) destroy('换模型/换目录')

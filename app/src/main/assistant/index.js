@@ -19,6 +19,7 @@ const { createRememberFactWriter } = require('./rememberFact')
 const cuaConfirm = require('../cua/confirm')
 // S6.x：模型能不能读图（决定截图有没有用 / prompt 要不要切盲操作）
 const modelCaps = require('./modelCaps')
+const { isLocalModelEndpoint } = require('../../shared/model-endpoint')
 
 let cfgMod = null
 let vendorMod = null
@@ -795,7 +796,12 @@ function langSettings () {
 async function handleSend (_e, text, images, voice, channel = 'desktop') {
   const bus = require('../companion/inferBus').singleton
   bus.cancelBackground('user-talking')
-  if (bus.isGameActiveNow()) return { ok: false, silent: true, error: '游戏中已暂停模型调用' }
+  // Game mode protects local inference only. A configured remote provider can
+  // continue a user initiated conversation without consuming local GPU/VRAM.
+  const activeProvider = (() => { try { return getProvider() } catch { return null } })()
+  if (bus.isGameActiveNow() && isLocalModelEndpoint(activeProvider?.baseUrl || activeProvider?.url || cfgMod?.getConfig?.().provider?.baseUrl)) {
+    return { ok: false, silent: true, error: '游戏中已暂停本地模型调用' }
+  }
   if (!ready) return { ok: false, error: '助手核心未就绪' }
   const turnScope = require('./turnScope').createTurnScope(cfgMod.getConfig().currentRole, workspaceDirFor, roleGeneration)
   const t = String(text || '').trim()
@@ -1885,15 +1891,18 @@ function memoryObserveUser(roleId,text,source='user:qq') {
 function memoryExtract (roleId, userText, assistantText, sourceUserAt) {
   try {
     const bus = require('../companion/inferBus').singleton
-    if (bus.isGamePeriod()) return []
     if (!ready || !memory) return []
     const id = roleId || cfgMod.getConfig().currentRole
     const added = memory.extractTurn(id, userText, assistantText, Date.now(), sourceUserAt)
     const prov = getProvider()
     if (prov && typeof prov.chat === 'function') {
+      // Local extraction/recall is in-memory and safe during a game. Only the
+      // optional consolidation request is subject to the local-model gate.
       memory.maybeConsolidate(id, {
         complete: async (messages) => {
-          const r = await bus.guard(signal => prov.chat({ messages, signal, background: true }))
+          const p = getProvider()
+          if (bus.isGameActiveNow() && isLocalModelEndpoint(p?.baseUrl || p?.url)) return ''
+          const r = await bus.guard(signal => prov.chat({ messages, signal, background: true }), {local: isLocalModelEndpoint(prov.baseUrl || prov.url)})
           return r && r.content
         }
       }).catch(() => { })
@@ -1925,7 +1934,6 @@ function memoryRemoveBySeq (roleId, seq) {
 /** IM 注入用：相关长期记忆 + 最近记忆，拼成一段可直接进 system 的文本 */
 function memoryRecallText (roleId, query, k = 5) {
   try {
-    if (require('../companion/inferBus').singleton.isGamePeriod()) return ''
     if (!ready || !memory) return ''
     const id = roleId || cfgMod.getConfig().currentRole
     const recent = memory.recent(id, 2)
@@ -1941,7 +1949,6 @@ function memoryRecallText (roleId, query, k = 5) {
 /** 0.22.0 每日衰减落盘（桌宠定时器调） */
 function memoryDecaySweep (roleId) {
   try {
-    if (require('../companion/inferBus').singleton.isGamePeriod()) return 0
     if (!memory) return 0
     const id = roleId || cfgMod.getConfig().currentRole
     return memory.decaySweep(id) || 0

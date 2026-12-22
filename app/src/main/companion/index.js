@@ -24,6 +24,7 @@ const llm = require('./llm')
  * 路由钩子只在调用瞬间读缓存（localLlm.pick），不阻塞；配置在 registerIpc 与
  * patchCfg 两处同步。 */
 const localLlm = require('./localLlm')
+const { isLocalModelEndpoint, isCloudModelEndpoint } = require('../../shared/model-endpoint')
 /* 0.51.0 她的小屏幕（主人拍板「两者共存」）：她的可见活动走这块零控制权的小屏幕，
  * autonomy（真开浏览器/动键鼠）保留但默认关。stage.js 在 main/ 层（窗口基建）。 */
 const stage = require('../stage')
@@ -4257,10 +4258,9 @@ function startGameGate () {
     try { talkResources.suspend() } catch {}
     try { screenText.suspend() } catch {}
     try { require('../bili/asr-service').shutdown() } catch {}
-    try { stageInst?.invalidate('game') } catch {}
+    try { stageInst?.yieldLocal?.('game') } catch {}
     try { blankInst?.invalidate?.() } catch {}
     try { autonomyInst?.pause('game') } catch {}
-    try { cancelSpeech('game') } catch {}
   })
   stopGameGate = () => { off(); unbind(); offGame(); sampledWindow = null; lastGamePid = 0; stopGameGate = null }
   bus.isGamePeriod()
@@ -4374,7 +4374,10 @@ function stageAway () {
   return require('./stageWriting').away(inputSource.singleton.snapshot(), getPresence().get())
 }
 function stageGate () {
-  if (require('./inferBus').singleton.isGamePeriod()) return { ok: false, why: 'game' }
+  // A game only yields local inference. A configured remote provider does not
+  // contend for the game's GPU, so keep cloud-backed foreground/stage work
+  // available (the writer still enforces its persistent cloud budget).
+  if (require('./inferBus').singleton.isGamePeriod() && !isCloudModelEndpoint(cfg().apiBaseUrl)) return { ok: false, why: 'game-local' }
   if (sleepQuietNow()) return { ok: false, why: 'user-sleep' }
   if (cfg().stageOn === false || cfg().petPaused) return { ok: false, why: 'system-paused' }
   if (chatBusy()) return { ok: false, why: 'user-talking' }
@@ -4402,6 +4405,7 @@ function startStage () {
     inputSource: inputSource.singleton,
     isAway: stageAway,
     refreshLocal: async signal => {
+      if (require('./inferBus').singleton.isGamePeriod()) return
       if (!stageGate().ok || !await localLlm.probe({signal})) return
       if (stageGate().ok && localLlm.writingModels().length) await talkResources.refresh(signal)
     },
@@ -4416,8 +4420,8 @@ function startStage () {
     stage,
     llm: {...llm,
       chatStreamWriting: args => chatForTalk({...args,taskKind:'writing'}), // non-prose simulation only
-      chatOnce:args=>talkFreeNow()?chatForTalk(args).then(r=>r.content):llm.chatOnce(args),
-      chatStreamAuto:args=>talkFreeNow()?chatForTalk(args):llm.chatStreamAuto(args)},
+      chatOnce:args=>talkFreeNow()&&!require('./inferBus').singleton.isGamePeriod()?chatForTalk(args).then(r=>r.content):llm.chatOnce(args),
+      chatStreamAuto:args=>talkFreeNow()&&!require('./inferBus').singleton.isGamePeriod()?chatForTalk(args):llm.chatStreamAuto(args)},
     llmCfg: () => ({ baseUrl: cfg().apiBaseUrl, apiKey: cfg().apiKey, model: cfg().apiModel, replyLang: cfg().replyLang || 'zh' }),
     wsDir: () => curWsDir,
     spaceDir: () => {
@@ -4438,7 +4442,16 @@ function startStage () {
     roleId: () => { try { return String((character.get() || {}).id || '') } catch { return '' } },
     wasInterrupted: (seq) => { try { return require('../petBridge').wasInterrupted(seq) } catch { return false } },
     // 0.53.0 sparkBus：统一闸（sleepQuiet/busy/gameOn 收口一处）+ 活动占用（autonomy 起/收配对）
-    spark,
+    spark: {
+      ...spark,
+      // This stage may use a budgeted cloud writer during a game. Mask only
+      // its game gate; all sleep, busy and ownership claims stay authoritative.
+      readGates () {
+        const gates = spark.readGates()
+        if (cfg().apiBaseUrl && !isLocalModelEndpoint(cfg().apiBaseUrl)) gates.gameOn = false
+        return gates
+      }
+    },
     // 0.82.0 活动投影：小屏的进度写进「她在做什么」那一份权威状态
     activity,
     goals: () => getGoals(),
@@ -5740,7 +5753,7 @@ async function handleMessage (char, userText) {
   require('./inferBus').singleton.cancelBackground('user-talking')
   autonomyInst?.pause()
   stageInst?.invalidate('user-talking')
-  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,error:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow() && isLocalModelEndpoint(cfg().apiBaseUrl)) return {ok:false,silent:true,error:'游戏中已暂停本地模型调用'}
   const seq = Date.now()
   let history = null, ctrl = null, chatTurn = null, chatResult = 'done', full = ''
   try {
@@ -5770,7 +5783,7 @@ async function handleMessage (char, userText) {
      所以画面永远是旧的、说的话前后打架。这里改成每轮对话前自动抬眼看一眼，
      把截图作为多模态 user 消息插在「主人刚说的话」之前（最新证据紧贴问题，模型才会用）。
      90 秒内不重复截（密集对话省 token）；失败静默跳过，绝不拖垮对话。 */
-  if (!c.desktopAwarenessOn && c.visionOn !== false && canSeeScreen(c.apiModel)) {
+  if (!require('./inferBus').singleton.isGamePeriod() && !c.desktopAwarenessOn && c.visionOn !== false && canSeeScreen(c.apiModel)) {
     try {
       /* 0.45.66：maxAge 从 90s 收到 8s。90s 的本意是省 token，但代价是「她描述的是
          一分半前停住的画面」——用户看到的正是「记忆里的画面一直停在旧的那一帧」。
@@ -5952,8 +5965,11 @@ async function handleMessage (char, userText) {
 /* ---------------- ASR 转发（Whisper 兼容） ---------------- */
 
 async function transcribe (base64, mime, pcmB64, via) {
-  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
   const c = cfg()
+  if (require('./inferBus').singleton.isGameActiveNow()) {
+    // No local VAD/voiceprint or CPU/WMI probe on the cloud game route.
+    return isCloudModelEndpoint(c.asrBaseUrl) ? transcribeCloud(base64, mime, c) : {ok:false,message:'game-yield'}
+  }
   // 0.48.0 声纹：PCM 到了就验「是谁在说」（与转写互相独立——ASR 失败声纹照样算）。
   // 只认 global.companion.voiceprintOn !== false；enroll 模式下顺带把样本收进模板。
   let vp = null
@@ -5969,7 +5985,7 @@ async function transcribe (base64, mime, pcmB64, via) {
       })
       if (!voiceprint.status().modelReady) {
         await voiceprint.ensureEngine(undefined, { allowDownload: c.voiceprintEnroll === true })
-        if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
+        if (require('./inferBus').singleton.isGameActiveNow()) return isCloudModelEndpoint(c.asrBaseUrl) ? transcribeCloud(base64, mime, c) : {ok:false,message:'game-yield'}
       }
       const f32 = voiceprint.pcmFromB64(pcmB64)
       const r = voiceprint.verifyPcm(f32, voiceprint.TARGET_SR, vpVia)
@@ -6009,7 +6025,7 @@ async function transcribe (base64, mime, pcmB64, via) {
       if (c.vadOn !== false) {
         try {
           const vr = await vad.ensure()
-          if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
+          if (require('./inferBus').singleton.isGameActiveNow()) return isCloudModelEndpoint(c.asrBaseUrl) ? transcribeCloud(base64, mime, c) : {ok:false,message:'game-yield'}
           if (!vr.ok) {
             log('[vad] 降级：' + (vr.reason || '未就绪') + '（本次闸不生效）')
           } else {
@@ -6078,7 +6094,7 @@ async function transcribeCloud (base64, mime, c) {
       if (!res.ok) return { ok: false, message: 'ASR ' + res.status + ': ' + (await res.text().catch(() => '')).slice(0, 150) }
       const j = await res.json()
       return { ok: true, text: j.text || '' }
-    }, { background: false })
+    }, { background: false, local: isLocalModelEndpoint(base) })
   } catch (err) {
     return { ok: false, message: String(err && err.message) }
   }
@@ -6088,8 +6104,10 @@ async function transcribeCloud (base64, mime, c) {
 let _cloudHintAt = 0
 
 async function transcribeBase (base64, mime) {
-  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
   const c = cfg()
+  if (require('./inferBus').singleton.isGameActiveNow()) {
+    return isCloudModelEndpoint(c.asrBaseUrl) ? transcribeCloud(base64, mime, c) : {ok:false,message:'game-yield'}
+  }
   // 2.1 本地识别：麦克风录音直接喂 faster-whisper（与刷B站共用同一套 venv，完全离线）
   if (c.asrProvider === 'local') {
     // 0.80.5 CPU 忙自适应（主人拍板「已有大量 cpu 被占用时自动调动云端 asr」）：
@@ -6114,7 +6132,7 @@ async function transcribeBase (base64, mime) {
         } catch { }
       }
     }
-    if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
+    if (require('./inferBus').singleton.isGameActiveNow()) return isCloudModelEndpoint(c.asrBaseUrl) ? transcribeCloud(base64, mime, c) : {ok:false,message:'game-yield'}
     const tmpFiles = []
     try {
       const tr = require('../bili/transcribe')
@@ -6563,7 +6581,7 @@ async function transcribeForIpc (base64, mime, pcmB64, via) {
   require('./inferBus').singleton.cancelBackground('user-voice')
   autonomyInst?.pause()
   stageInst?.invalidate('user-talking')
-  if (require('./inferBus').singleton.isGameActiveNow()) return {ok:false,message:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow() && !isCloudModelEndpoint(cfg().asrBaseUrl)) return {ok:false,message:'game-yield'}
   const t0 = Date.now()
   if (asrQueue.length >= ASR_QUEUE_MAX) {
     log('[asr] 队列已满（' + asrQueue.length + ' 句在等），丢弃最新一段')
@@ -6573,7 +6591,7 @@ async function transcribeForIpc (base64, mime, pcmB64, via) {
   const r = await transcribeQueued(base64, mime, pcmB64, via)
   // A local ASR task may wait in the queue while a game starts. Recheck before
   // exposing any completed transcript to the foreground chat pipeline.
-  if (require('./inferBus').singleton.isGameActiveNow()) return { ok: false, message: 'game-yield' }
+  if (require('./inferBus').singleton.isGameActiveNow() && /^local-whisper/.test(String(r?.via || ''))) return { ok: false, message: 'game-yield' }
   const ms = Date.now() - t0
   try {
     if (r && r.ok) {

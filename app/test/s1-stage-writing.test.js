@@ -324,6 +324,7 @@ function startHost (w, over = {}) {
     electron:{app:{getPath(name){assert.equal(name,'userData');return w.dir},hasSingleInstanceLock:()=>true}}
   }
   const env={path,stage:stageView,activity,llm,spark,inputSource:{singleton:w.inputSource},curWsDir:w.dir,
+    ...require('../src/shared/model-endpoint'),
     cfg:()=>s.cfg,chatBusy:()=>s.busy,sleepQuietNow:()=>s.sleep,talkFreeNow:()=>false,userAwakeNow:()=>true,
     character:{get:()=>({id:s.scope})},getPresence:()=>({get:()=>({since:start,declaredAway:s.declaredAway})}),
     getRoleAway:()=>({active:()=>false}),activeExpressionGate:()=>({ok:false,why:'focused'}),expression:{raise(){}},
@@ -335,6 +336,37 @@ function startHost (w, over = {}) {
   vm.runInNewContext(code+'\nstartStage()',env)
   return {runner:counters.runner,calls,spark,ledger:path.join(w.dir,'state','stage-writing-budget.json')}
 }
+
+test('T2 production stage permits quota-bound cloud writing during a game with no local probes',async t=>{
+  const w=fixture(t),s=w.state
+  s.game=true;s.project=setupProject(w);s.modelText='写一段关于新选择的合成故事。'
+  const host=startHost(w)
+  s.now+=MIN;host.runner.tick()
+  for(let i=0;i<50&&host.spark.status().claims.length;i++)await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(host.calls.probes,0);assert.equal(host.calls.gpu,0)
+  assert.equal(s.requests.length,1,s.logs.join('\n'))
+  assert.equal(s.requests[0].body.model,s.cfg.apiModel)
+  assert.equal(fs.existsSync(host.ledger),true)
+  assert.equal(host.spark.status().claims.length,0)
+})
+
+test('T2 entering game preserves an in-flight budgeted cloud stage and its verified commit',async t=>{
+  const w=fixture(t),s=w.state
+  s.project=setupProject(w);s.modelText='写一段关于新选择的合成故事。'
+  let release,started
+  const ready=new Promise(resolve=>{started=resolve})
+  s.respond=()=>new Promise(resolve=>{release=()=>resolve(sse(s.modelText));started()})
+  const host=startHost(w),run=host.runner.runSession()
+  await ready
+  s.game=true;bus.isGamePeriod();host.runner.yieldLocal('game')
+  assert.equal(s.requests[0].signal.aborted,false)
+  assert.equal(host.runner.status().running,true)
+  release();await run
+  assert.notEqual(w.cur().pauseWhy,'game')
+  assert.equal(s.requests.length,1)
+  assert.equal(JSON.parse(fs.readFileSync(host.ledger)).total,1)
+  assert.equal(host.spark.status().claims.length,0)
+})
 for(const mode of ['offline','video','disabled','local']) test('S1 production startStage and first tick route '+mode,async t=>{
   const w=fixture(t),s=w.state
   s.cfg.localLlmOn=mode!=='disabled';s.models=mode==='offline'?[]:[localModel]

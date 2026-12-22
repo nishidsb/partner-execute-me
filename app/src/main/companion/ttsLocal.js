@@ -30,6 +30,24 @@ const os = require('os')
 const path = require('path')
 const crypto = require('crypto')
 const { pathToFileURL } = require('node:url')
+const activeSockets = new Set()
+
+function assertLocalSpeechAllowed () {
+  if (require('./inferBus').singleton.isGameActiveNow?.()) throw Error('game-yield')
+}
+
+async function withLocalGameLease (run) {
+  assertLocalSpeechAllowed()
+  const stop = () => {
+    cancelPending('game-yield')
+    for (const socket of activeSockets) { try { socket.destroy(Error('game-yield')) } catch {} }
+    // Cancelling delivery alone does not stop CPU inference. Terminate only
+    // the two backend processes owned by this local-TTS module.
+    stopServer()
+  }
+  const dispose = require('./inferBus').singleton.onGame?.(stop)
+  try { return await run() } finally { dispose?.() }
+}
 
 /** 默认部署目录（设置里可改） */
 const DEFAULT_DIR = 'C:\\Users\\user\\Documents\\index-tts'
@@ -165,6 +183,7 @@ function health (port, timeoutMs = 1500) {
 
 /** 拉起常驻适配器（幂等；并发调用共用同一次启动） */
 async function ensureServer (cfgGet) {
+  assertLocalSpeechAllowed()
   if (state.proc && state.port && await health(state.port)) return state.port
   const c = cfgGet() || {}
   const dir = c.indexTtsDir || DEFAULT_DIR
@@ -175,6 +194,7 @@ async function ensureServer (cfgGet) {
 
   state.starting = (async () => {
     const port = await freePort(PORT_CANDIDATES)
+    assertLocalSpeechAllowed()
     if (!port) throw new Error('找不到空闲端口（' + PORT_CANDIDATES.join('/') + '）')
     const logFile = path.join(os.tmpdir(), 'ryza-indextts.log')
     try { fs.writeFileSync(logFile, '', 'utf8') } catch { }
@@ -254,6 +274,7 @@ function pcmToWavUrl (pcm, sampleRate = 32000) {
 
 /** HTTP POST 一句，返回 PCM */
 function postTts (port, text, lang, ref) {
+  assertLocalSpeechAllowed()
   const net = require('net')
   const body = JSON.stringify({ text, text_lang: lang, ref_audio_path: ref })
   return new Promise((resolve, reject) => {
@@ -262,6 +283,8 @@ function postTts (port, text, lang, ref) {
       reject(new Error('合成超时（' + Math.round(SYNTH_TIMEOUT_MS / 1000) + 's）'))
     }, SYNTH_TIMEOUT_MS)
     const s = net.connect(port, '127.0.0.1')
+    activeSockets.add(s)
+    s.once('close', () => activeSockets.delete(s))
     const chunks = []
     s.on('connect', () => {
       s.write('POST /tts HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n' +
@@ -325,6 +348,7 @@ function splitForIndexTts (text, maxLen) {
 
 /** 串行执行队列（IndexTTS 与 SoVITS 各挂自己的 state，pump 通用） */
 function checkJobCancelled (job) {
+  assertLocalSpeechAllowed()
   if (job.cancelled) throw new Error('朗读已被新的打断（合成已取消）')
 }
 
@@ -347,7 +371,8 @@ async function drain (st) {
 
 /** 取消本地合成：排队中未开始的直接作废；正在跑的标记 cancelled，
  * 在服务就绪/POST 等待后和落盘前再次检查。这里只丢弃结果和阻止后续请求，
- * 不代表已经中止正在运行的后端计算。 */
+ * 常规打断不代表已中止后端计算；游戏入口的租约另行关闭本模块拥有的
+ * socket 与后端进程，避免仅丢结果但持续占用本机算力。 */
 function cancelPending (reason) {
   const msg = reason || '朗读已被新的打断'
   for (const job of state.queue) {
@@ -356,6 +381,7 @@ function cancelPending (reason) {
   }
   state.queue = []
   if (state.current) state.current.cancelled = true
+  if (reason === 'game-yield' && state.current) state.current.reject(Error(reason))
   // SoVITS 同样处理（独立队列）
   for (const job of svState.queue) {
     job.cancelled = true
@@ -363,6 +389,7 @@ function cancelPending (reason) {
   }
   svState.queue = []
   if (svState.current) svState.current.cancelled = true
+  if (reason === 'game-yield' && svState.current) svState.current.reject(Error(reason))
 }
 
 /**
@@ -373,6 +400,9 @@ function cancelPending (reason) {
  * 截断并留痕——CPU 兜底场景下「迟到但不会不到」的上限就是 8 片。
  */
 async function synthesize (text, langHint, cfgGet) {
+  return withLocalGameLease(() => synthesizeRequest(text, langHint, cfgGet))
+}
+async function synthesizeRequest (text, langHint, cfgGet) {
   const c = cfgGet() || {}
   const lang = guessLang(text, langHint)
   const ref = c.indexTtsRef || defaultRef()
@@ -444,6 +474,7 @@ function sovitsAvailable (dir) {
 
 /** 拉起 SoVITS api_v2（幂等；并发调用共用同一次启动） */
 async function ensureSovits (cfgGet) {
+  assertLocalSpeechAllowed()
   if (svState.proc && svState.port && await health(svState.port)) return svState.port
   const c = cfgGet() || {}
   const dir = c.sovitsDir || DEFAULT_SOVITS_DIR
@@ -452,6 +483,7 @@ async function ensureSovits (cfgGet) {
 
   svState.starting = (async () => {
     const port = await freePort(SOVITS_PORT_CANDIDATES)
+    assertLocalSpeechAllowed()
     if (!port) throw new Error('找不到空闲端口（' + SOVITS_PORT_CANDIDATES.join('/') + '）')
     const logFile = path.join(os.tmpdir(), 'ryza-sovits.log')
     try { fs.writeFileSync(logFile, '', 'utf8') } catch { }
@@ -508,6 +540,7 @@ async function ensureSovits (cfgGet) {
 
 /** POST JSON 一句，返回完整响应体（SoVITS 非流式 = 一个带头 wav；失败 = JSON） */
 function postSovits (port, bodyObj, timeoutMs) {
+  assertLocalSpeechAllowed()
   const net = require('net')
   const body = JSON.stringify(bodyObj)
   return new Promise((resolve, reject) => {
@@ -516,6 +549,8 @@ function postSovits (port, bodyObj, timeoutMs) {
       reject(new Error('合成超时（' + Math.round(timeoutMs / 1000) + 's）'))
     }, timeoutMs)
     const s = net.connect(port, '127.0.0.1')
+    activeSockets.add(s)
+    s.once('close', () => activeSockets.delete(s))
     const chunks = []
     s.on('connect', () => {
       s.write('POST /tts HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n' +
@@ -583,6 +618,9 @@ function sovitsDefaultRef () {
  * cfgGet 提供 sovitsDir / sovitsRef / sovitsPromptText。
  */
 async function synthesizeSovits (text, langHint, cfgGet, opts = {}) {
+  return withLocalGameLease(() => synthesizeSovitsRequest(text, langHint, cfgGet, opts))
+}
+async function synthesizeSovitsRequest (text, langHint, cfgGet, opts = {}) {
   const c = cfgGet() || {}
   const lang = guessLang(text, langHint)
   const ref = c.sovitsRef || sovitsDefaultRef()

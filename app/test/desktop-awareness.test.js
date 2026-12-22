@@ -383,7 +383,7 @@ test('DA03 actual screen adapter selects exact HWND, never all monitors; privacy
   const filename = path.join(root, 'src/main/companion/screens.js'), source = fs.readFileSync(filename, 'utf8')
   const calls = [], data = { thumbnail: { isEmpty: () => false, toDataURL: () => 'CURRENT' } }
   const module = { exports: {} }
-  vm.runInNewContext(source, { require: n => { assert.equal(n, 'electron'); return { desktopCapturer: { getSources: async o => { calls.push(o); return [{ ...data, id: 'window:8:0' }, { ...data, id: 'window:9:0' }] } }, screen: {} } }, module, Buffer })
+  vm.runInNewContext(source, { require: n => { if (n === './inferBus') return {singleton:{isGamePeriod:()=>false}}; assert.equal(n, 'electron'); return { desktopCapturer: { getSources: async o => { calls.push(o); return [{ ...data, id: 'window:8:0' }, { ...data, id: 'window:9:0' }] } }, screen: {} } }, module, Buffer })
   const capture = module.exports.captureForeground
   assert.equal(await capture({ fg: { hwnd: '9' }, allowed: () => false }), null); assert.equal(calls.length, 0)
   assert.equal((await capture({ fg: { hwnd: '9' }, allowed: () => true })).image, 'CURRENT')

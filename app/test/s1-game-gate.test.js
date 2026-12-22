@@ -45,11 +45,11 @@ test('S1 existing foreground identities, including member lists, yield instantly
   w.foreground('unknown',true,{cls:'WorkerW'}); assert.equal(bus.isGamePeriod(),false)
   w.foreground('unknown',false); assert.equal(bus.isGamePeriod(),false)
   w.foreground('chrome',true); w.foreground('unlisted-borderless',true)
-  assert.equal(bus.isGamePeriod(),true); assert.deepEqual(w.events,['suspend','game'])
+  assert.equal(bus.isGamePeriod(),true); assert.deepEqual(w.events,['suspend'])
   assert.equal(identity.gameNow({name:'not-listed'},false),false)
 })
 for (const name of ['starrail','Arcade','configured','other','Library','unknown-full','manual']) {
-  test('S1 zero model, retrieval, screenshot and WMI for ' + name, async t => {
+  test('S1 zero local model, screenshot and WMI for ' + name, async t => {
     const w = host(t)
     w.state.manual = name === 'manual'; w.foreground(name,name==='unknown-full')
     assert.equal(bus.isGamePeriod(),true)
@@ -59,7 +59,7 @@ for (const name of ['starrail','Arcade','configured','other','Library','unknown-
     let work = 0
     const task = () => { work++ }
     const no = fn => assert.rejects(fn,/game-yield/)
-    const opts = { baseUrl:'https://test.invalid', model:'synthetic', messages:[] }
+    const opts = { baseUrl:'http://127.0.0.1:11434/v1', model:'synthetic', messages:[] }
     for (const fn of [llm.chatOnce,llm.chatOnceImpl,llm.chatStreamAuto,llm.chatStream,llm.chatStreamImpl,llm.listModels]) await no(() => fn(opts))
     await no(() => bus.run('llm',task)); await no(() => bus.runSide(task))
     await bus.runAutoVision(task,{trialApproval:{gameCpuOptIn:true}})
@@ -70,10 +70,12 @@ for (const name of ['starrail','Arcade','configured','other','Library','unknown-
     for(let i=1;i<5;i++)adapter.sample({at:1e6+i*2000,fg:{name,hwnd:'1'},gameHold:bus.isGamePeriod(),input:{available:true,humanIdleMs:1,humanSeq:i}})
     await adapter.drain(); adapter.stop()
     assert.equal((await require('../src/main/companion/vision').probe(true)).ok,false)
+    let extraction=0,recall=0
     const mem = vm.runInNewContext(slice('assistant/index','function memoryExtract (','function memoryFacts (') +
-      slice('assistant/index','function memoryRecallText (','/** 角色工作区路径') + '\n({memoryExtract,memoryRecallText,memoryDecaySweep})', {
-      require:()=>({singleton:bus}), ready:true, memory:new Proxy({}, {get(){work++;return task}}),getProvider:task })
-    assert.equal(mem.memoryExtract('a','sample','reply').length,0);assert.equal(mem.memoryRecallText('a','sample'),'');assert.equal(mem.memoryDecaySweep('a'),0)
+      slice('assistant/index','function memoryRecallText (','/** 角色工作区路径') + '\n({memoryExtract,memoryRecallText})', {
+      require:()=>({singleton:bus}), ready:true, memory:{extractTurn(){extraction++;return ['fact']},recent(){return[]},recallForPrompt(){recall++;return [{shown:'fixture memory'}]}},getProvider:()=>null })
+    assert.equal(mem.memoryExtract('a','sample','reply').length,1);assert.match(mem.memoryRecallText('a','sample'),/fixture memory/)
+    assert.equal(extraction,1);assert.equal(recall,1)
     const stage = require('../src/main/companion/stageRunner').create({stage:{start:task},spark:{readGates:()=>({gameOn:bus.isGamePeriod()}),release(){}},
       wsDir:()=>'',activity:{current:task},writer:{route:task},llm:{chatOnce:task},fetchImpl:task})
     await stage.runSession()
@@ -81,14 +83,14 @@ for (const name of ['starrail','Arcade','configured','other','Library','unknown-
   })
 }
 
-test('S1 full browser to full game aborts in-flight requests and queue without cloud fallback',async t=>{
+test('S1 full browser to full game aborts in-flight local requests and queue without new local work',async t=>{
   const w=host(t),calls=[]
   w.foreground('chrome',true)
   const wait = signal => new Promise((resolve,reject)=>{
     calls.push(signal);signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
   })
   global.fetch=async (url,opts)=>wait(opts.signal)
-  const args={baseUrl:'https://cloud.invalid/v1',apiKey:'fixture',model:'synthetic',messages:[]}
+  const args={baseUrl:'http://127.0.0.1:11434/v1',apiKey:'fixture',model:'synthetic',messages:[]}
   const running=bus.run('llm',wait)
   await new Promise(resolve=>setImmediate(resolve))
   const queue=bus.run('llm',()=>{throw Error('must not start')})
@@ -139,7 +141,7 @@ test('S1 main provider, local ASR, Bili and traditional OCR cannot retrieve or i
   const w=host(t);w.foreground('unlisted',true)
   const core=await import('../src/assistant/core/models/index.js')
   core.setInferenceGuard(bus.guard);t.after(()=>core.setInferenceGuard(null))
-  const provider=core.createProvider({type:'openai',baseUrl:'https://synthetic.invalid/v1',model:'test'})
+  const provider=core.createProvider({type:'openai',baseUrl:'http://localhost:1234/v1',model:'test'})
   await assert.rejects(()=>provider.chat({messages:[],background:false}),/game-yield/)
   const transcribe=require('../src/main/bili/transcribe')
   for(const call of [transcribe.transcribeAudioFile,transcribe.transcribeBvid,require('../src/main/bili/asr-service').transcribe]){
@@ -186,23 +188,24 @@ test('S1 a failed GPU spawn, cancelled refresh and offline switch never retain s
 })
 
 
-test('S1 game suppresses web search, wiki, speaker and VAD preparation, and aborts current retrieval',async t=>{
+test('S1 game permits remote web and FF14 retrieval while suppressing local speaker and VAD preparation',async t=>{
   const w=host(t),web=await import('../src/assistant/core/tools/web.js'),ff=require('../src/main/ff14')
   web.setRetrievalGuard(bus.guard);t.after(()=>web.setRetrievalGuard(null))
-  const signals=[]
-  const pending=(_url,{signal})=>new Promise((resolve,reject)=>{
-    signals.push(signal);signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+  const signals=[],complete=[]
+  const pending=(url,{signal})=>new Promise((resolve,reject)=>{
+    signals.push(signal);complete.push(()=>resolve(new Response(String(url).includes('huijiwiki')?JSON.stringify({query:{search:[{title:'fixture',snippet:'guide'}]}}):String(url).includes('garlandtools')?'[]':'<p>fixture guide</p>')))
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
   })
   global.fetch=pending
   const jobs=[web.fetchText('https://synthetic.invalid/'),ff.wikiSearch('fixture',pending)]
   const results=Promise.allSettled(jobs)
-  w.foreground('starrail',false);assert.equal(signals.length,2);assert.ok(signals.every(s=>s.aborted))
-  assert.ok((await results).every(r=>r.status==='rejected'))
-  await assert.rejects(()=>web.fetchText('https://synthetic.invalid/'),/game-yield/)
-  await assert.rejects(()=>ff.gtSearch('fixture',pending),/game-yield/)
+  w.foreground('starrail',false);assert.equal(signals.length,2);assert.ok(signals.every(s=>!s.aborted))
+  complete.forEach(fn=>fn());assert.ok((await results).every(r=>r.status==='fulfilled'))
+  const guide=web.fetchText('https://synthetic.invalid/'),items=ff.gtSearch('fixture',pending)
+  complete.slice(2).forEach(fn=>fn());await guide;assert.deepEqual(await items,[])
   assert.equal((await require('../src/main/companion/vad').ensure()).reason,'game-yield')
   assert.equal((await require('../src/main/companion/voiceprint').ensureEngine()).reason,'game-yield')
-  assert.equal(signals.length,2);assert.deepEqual(w.calls,[])
+  assert.equal(signals.length,4);assert.deepEqual(w.calls,[])
 })
 
 function autonomyHost (t, extra) {

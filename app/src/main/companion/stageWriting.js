@@ -4,6 +4,7 @@ const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { resourceGate } = require('./activeCompanionship')
 const grounding = require('./localGrounding')
+const { isLocalModelEndpoint } = require('../../shared/model-endpoint')
 
 const MINUTE = 60000
 const AWAY_MS = 12 * MINUTE
@@ -117,11 +118,11 @@ function cloudReady (c) {
   if (![c.apiBaseUrl, c.apiModel, c.apiKey].every(s => typeof s === 'string' && s.trim())) return false
   try {
     const url = new URL(c.apiBaseUrl)
-    return /^https?:$/.test(url.protocol) && !/^(?:localhost|127\..*|\[::1\]|0\.0\.0\.0)$/.test(url.hostname) && !url.username && !url.password
+    return /^https?:$/.test(url.protocol) && !isLocalModelEndpoint(url.href) && !url.username && !url.password
   } catch { return false }
 }
 function localAllowed (model, resources, running = false) {
-  if (!model || !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+\/v1\/?$/.test(model.baseUrl) || !(model.sizeB >= 4)) return false
+  if (!model || !isLocalModelEndpoint(model.baseUrl) || !(model.sizeB >= 4)) return false
   if (!resources || !Number.isFinite(model.sizeB) || ![resources.freeBytes, resources.cpuLoad, resources.ageMs].every(n => Number.isFinite(n) && n >= 0)) return false
   if (running) return Number.isFinite(resources.foregroundGpuLoad) && resources.foregroundGpuLoad >= 0 && resources.freeBytes >= 768 * 1024 ** 2 && resources.cpuLoad < 0.9 && resources.foregroundGpuLoad < 0.35 && resources.ageMs <= 45000
   if (![resources.vramTotal, resources.vramUsed].every(n => Number.isFinite(n) && n >= 0)) return false
@@ -132,8 +133,11 @@ function localAllowed (model, resources, running = false) {
 
 function create ({ budget, bus, config, isAway, models, resources, localTask, stream, allowed }) {
   function route () {
-    if (bus.isGamePeriod() || !allowed()) return null
-    const local = models().find(m => localAllowed(m, resources()))
+    if (!allowed()) return null
+    const game = bus.isGamePeriod()
+    // A game protects local GPU/CPU only. Cloud writing remains available when
+    // its persistent budget and normal activity admission allow it.
+    const local = !game && models().find(m => localAllowed(m, resources()))
     if (local && !localTask().status().quarantined && !localTask().status().active) return { local }
     if (cloudReady(config()) && budget.available(isAway())) return { cloud: true }
     return null
@@ -144,7 +148,7 @@ function create ({ budget, bus, config, isAway, models, resources, localTask, st
     async function write (args) {
       const check = () => {
         args.signal?.throwIfAborted()
-        if (failed || bus.isGamePeriod() || !allowed() || (args.runtimeAdmission && !args.runtimeAdmission()?.ok)) throw Error('writing-yield')
+        if (failed || !allowed() || (selected?.local && bus.isGamePeriod()) || (args.runtimeAdmission && !args.runtimeAdmission()?.ok)) throw Error('writing-yield')
       }
       check()
       if (selected?.local) return localTask().run({ ...args, taskKind: 'writing', stageModel: selected.local })

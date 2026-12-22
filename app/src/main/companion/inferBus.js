@@ -15,6 +15,7 @@
  */
 'use strict'
 const { log } = require('../logger')
+const { isLocalModelEndpoint: isLocalEndpoint } = require('../../shared/model-endpoint')
 
 const PRIORITY = { tts: 10, asr: 5, llm: 1 }
 const MAX_WAIT_MS_DEFAULT = 60 * 1000
@@ -135,7 +136,10 @@ function createInferBus () {
   const gameListeners = new Set()
   function cancel (reason, all = false) {
     for (const job of [...pending]) {
-      if (all || job.background) job.ctrl.abort(new Error(reason))
+      // Entering a game only interrupts work that can consume local GPU/CPU.
+      // A remote provider is independent of the game render budget. Human
+      // return still cancels every background job (cloud included).
+      if ((all || job.background) && (reason !== 'game-yield' || job.blockOnGame)) job.ctrl.abort(new Error(reason))
     }
   }
   function observeInput (source, onHuman) {
@@ -157,12 +161,16 @@ function createInferBus () {
   }
   // A lease starts before any queue wait and ends after the response body. Link
   // cancellation both to the owner and to foreground events, including cloud I/O.
-  async function guard (fn, { signal, background = true } = {}) {
-    const blockedNow = () => (background ? isGamePeriod() : isGameActiveNow())
+  async function guard (fn, { signal, background = true, local = true } = {}) {
+    const blockOnGame = local !== false
+    const blockedNow = () => {
+      if (!blockOnGame) return false
+      return background ? isGamePeriod() : isGameActiveNow()
+    }
     if (blockedNow()) throw Error('game-yield')
     signal?.throwIfAborted?.()
     if (signal?.aborted) throw Error('cancelled')
-    const job = { ctrl: new AbortController(), background }
+    const job = { ctrl: new AbortController(), background, blockOnGame }
     const linked = signal ? AbortSignal.any([signal, job.ctrl.signal]) : job.ctrl.signal
     pending.add(job)
     try {
@@ -300,7 +308,9 @@ function createInferBus () {
     if (!await waitUntil(() => !autoVision, { maxWaitMs: opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, signal: opts.signal })) throw Error('inferBus automatic vision reserved')
     if (kind === 'llm') await waitSideClear(opts.maxWaitMs || MAX_WAIT_MS_DEFAULT, opts.signal)
     const h = await slot.acquire(kind, opts)
-    const blockedNow = opts.background !== false ? isGamePeriod() : isGameActiveNow()
+    const blockedNow = opts.local === false
+      ? false
+      : (opts.background !== false ? isGamePeriod() : isGameActiveNow())
     if (opts.signal.aborted || blockedNow) { h.release(); throw Error('cancelled') }
     if (autoVision) {
       h.release()
@@ -356,10 +366,12 @@ function createInferBus () {
     /** GPU 大活：tts/asr/llm 进互斥槽；llm 另外等 side 小活清空 */
     async run (kind, fn, opts = {}) {
       const bg = opts.background ?? kind === 'llm'
-      return guard(signal => runInSlot(kind, fn, { ...opts, background: bg, signal }), { ...opts, background: bg })
+      if (opts.local === false) return guard(fn, { ...opts, background: bg, local: false })
+      return guard(signal => runInSlot(kind, fn, { ...opts, background: bg, signal }), { ...opts, background: bg, local: opts.local !== false })
     },
 
     async runSide (fn, opts = {}) {
+      if (opts.local === false) return guard(fn, { ...opts, local: false })
       return guard(async signal => {
         while (autoVision) {
           if (!await waitUntil(() => !autoVision, { maxWaitMs: MAX_WAIT_MS_DEFAULT, signal })) throw Error('inferBus automatic vision reserved')
@@ -367,7 +379,7 @@ function createInferBus () {
         signal.throwIfAborted()
         sideActive++
         try { return await fn(signal) } finally { sideActive--; pumpSide() }
-      }, opts)
+      }, { ...opts, local: opts.local !== false })
     },
 
     async runAutoVision (fn, opts = {}) {
@@ -448,4 +460,4 @@ function createInferBus () {
 }
 
 const singleton = createInferBus()
-module.exports = { singleton, createInferBus, createSlot, PRIORITY, KEEPALIVE_INTERVAL_MS }
+module.exports = { singleton, createInferBus, createSlot, PRIORITY, KEEPALIVE_INTERVAL_MS, isLocalEndpoint }

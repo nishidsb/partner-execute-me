@@ -34,6 +34,14 @@ function isInsideSmokeRoot (smokeRootAbs, targetAbs) {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }
 
+function cleanPortableTemp (portableTempAbs) {
+  const target = path.resolve(portableTempAbs)
+  if (path.dirname(target).toLowerCase() !== WORK_BASE.toLowerCase() ||
+      !/^portable-temp-[a-z0-9]+$/i.test(path.basename(target))) throw Error('unexpected portable extraction directory')
+  if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) throw Error('linked portable extraction directory')
+  fs.rmSync(target, { recursive: true, force: true })
+}
+
 function seedSyntheticSmokeConfig (userDataDir, stubUrl) {
   fs.mkdirSync(userDataDir, { recursive: true })
   const mainConfig = {
@@ -199,11 +207,14 @@ async function main () {
       resolve({ code, signal })
     })
   }).finally(async () => {
-    await stub.close()
+    // Persist failure evidence even when startup or cleanup throws.
+    fs.writeFileSync(path.join(runDir, 'child.stdout.log'), stdout, 'utf8')
+    fs.writeFileSync(path.join(runDir, 'child.stderr.log'), stderr, 'utf8')
+    // The portable executable extracts native modules under TEMP.  Remove
+    // this run's private extraction root after the child has fully exited;
+    // retain the smoke root, stdout/stderr and receipt for audit evidence.
+    try { await stub.close() } finally { cleanPortableTemp(portableTempAbs) }
   })
-
-  fs.writeFileSync(path.join(runDir, 'child.stdout.log'), stdout, 'utf8')
-  fs.writeFileSync(path.join(runDir, 'child.stderr.log'), stderr, 'utf8')
 
   if (timedOut) throw new Error(`隔离冒烟超时 (${args.timeoutMs}ms)`)
   if (exitResult.code !== 0) {

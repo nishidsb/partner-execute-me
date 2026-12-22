@@ -104,6 +104,8 @@ async function verifySettingsVersionDom (BrowserWindow) {
     width: 960,
     height: 720,
     show: false,
+    focusable: false,
+    skipTaskbar: true,
     webPreferences: {
       preload: path.join(__dirname, '../preload/companion.js'),
       contextIsolation: true,
@@ -120,7 +122,17 @@ async function verifySettingsVersionDom (BrowserWindow) {
         return el ? String(el.textContent || '') : ''
       })()
     `, true)
-    return { loaded: true, renderedBuildInfoText: String(text || '').trim() }
+    let overlayNativeCycleCheck
+    try {
+      overlayNativeCycleCheck = await verifyOverlayNativeCycle(BrowserWindow)
+    } catch (e) {
+      overlayNativeCycleCheck = { supported: process.platform === 'win32', passed: false, error: String(e && e.message) }
+    }
+    return {
+      loaded: true,
+      renderedBuildInfoText: String(text || '').trim(),
+      overlayNativeCycleCheck
+    }
   } finally {
     if (!win.isDestroyed()) win.destroy()
   }
@@ -132,33 +144,52 @@ async function verifyOverlayNativeCycle (BrowserWindow) {
   const user32 = koffi.load('user32.dll')
   const getWindowLongPtr = user32.func('intptr_t GetWindowLongPtrW(void *hwnd, int index)')
   const win = new BrowserWindow({
-    x: -32000,
-    y: -32000,
     width: 280,
     height: 120,
-    show: false,
     frame: false,
     transparent: true,
-    skipTaskbar: true,
+    backgroundColor: '#00000000',
     focusable: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+    skipTaskbar: true,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      sandbox: true
+    }
   })
   try {
-    await win.loadFile(path.join(__dirname, 'smokeOverlayNative.html'))
     const hwnd = Number(win.getNativeWindowHandle().readBigUInt64LE())
     const exStyle = () => Number(getWindowLongPtr(hwnd, -20)) >>> 0
     const transparent = () => (exStyle() & 0x20) !== 0 // WS_EX_TRANSPARENT
     const noActivate = () => (exStyle() & 0x08000000) !== 0 // WS_EX_NOACTIVATE
 
+    // Keep the real probe window completely outside the current virtual desktop.
+    let x = -1000
+    let y = -1000
+    try {
+      const displays = require('electron').screen.getAllDisplays()
+      x = Math.min(...displays.map(d => d.bounds.x)) - 400
+      y = Math.min(...displays.map(d => d.bounds.y)) - 400
+    } catch {}
+    win.setBounds({ x, y, width: 280, height: 120 })
+    await win.loadURL('about:blank')
+    await win.webContents.executeJavaScript(`
+      document.body.insertAdjacentHTML('beforeend', '<input id="smoke-input" aria-label="smoke input"><button id="smoke-button" type="button">ok</button>')
+    `, true)
+
+    win.setFocusable(false)
     win.setIgnoreMouseEvents(true)
     const hiddenPassThrough = transparent()
+    const hiddenNoActivate = noActivate()
     win.showInactive()
     const shownWithoutActivation = win.isVisible() && !win.isFocused()
     win.setFocusable(true)
     win.setIgnoreMouseEvents(false)
     const inputFocus = await win.webContents.executeJavaScript(`
       (() => { const el = document.getElementById('smoke-input'); el.focus(); return document.activeElement === el })()
-    `)
+    `, true)
     const interactiveStyle = !transparent() && !noActivate()
 
     win.hide()
@@ -169,8 +200,9 @@ async function verifyOverlayNativeCycle (BrowserWindow) {
     const restoredVisible = win.isVisible()
     return {
       supported: true,
-      passed: hiddenPassThrough && shownWithoutActivation && inputFocus && interactiveStyle && hiddenRestoredStyle && restoredVisible,
+      passed: hiddenPassThrough && hiddenNoActivate && shownWithoutActivation && inputFocus && interactiveStyle && hiddenRestoredStyle && restoredVisible,
       hiddenPassThrough,
+      hiddenNoActivate,
       shownWithoutActivation,
       inputFocus,
       interactiveStyle,
@@ -198,16 +230,13 @@ async function runSmokeBootCheck ({
   datadir.verifySmokeAppPaths(app, smoke)
 
   let domCheck = { loaded: false, renderedBuildInfoText: '' }
-  try {
-    domCheck = await verifySettingsVersionDom(BrowserWindow)
-  } catch (e) {
-    domCheck = { loaded: false, renderedBuildInfoText: '', error: String(e && e.message) }
-  }
-
   let overlayNativeCheck = { supported: false, passed: false, error: 'not-run' }
   try {
-    overlayNativeCheck = await verifyOverlayNativeCycle(BrowserWindow)
+    const probe = await verifySettingsVersionDom(BrowserWindow)
+    domCheck = { loaded: probe.loaded, renderedBuildInfoText: probe.renderedBuildInfoText }
+    overlayNativeCheck = probe.overlayNativeCycleCheck || overlayNativeCheck
   } catch (e) {
+    domCheck = { loaded: false, renderedBuildInfoText: '', error: String(e && e.message) }
     overlayNativeCheck = { supported: process.platform === 'win32', passed: false, error: String(e && e.message) }
   }
 

@@ -234,7 +234,7 @@ function fetchData (f, url, options, error) {
     const res = await f(url, { ...options, signal: AbortSignal.any([signal, options.signal]) })
     if (!res.ok) throw new Error(error(res.status))
     return res.json()
-  })
+  }, { background: false, local: false })
 }
 
 async function gtSearch (q, fetchImpl) {

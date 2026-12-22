@@ -1498,12 +1498,14 @@ function registerIpc (getChar, patchCfgFn) {
   let snapSeq = 0
   ipcMain.handle('pet:snapshot', async (_e, tag) => {
     try {
+      if (require('./inferBus').singleton.isGamePeriod()) return false
       const d = screen.getPrimaryDisplay()
       const th = {
         width: Math.min(3840, Math.round(d.size.width * d.scaleFactor)),
         height: Math.min(2160, Math.round(d.size.height * d.scaleFactor))
       }
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: th })
+      if (require('./inferBus').singleton.isGamePeriod()) return false
       if (!sources || !sources.length) return false
       snapSeq++
       const { app } = require('electron')

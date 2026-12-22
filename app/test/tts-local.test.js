@@ -1,6 +1,8 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 const path = require('path')
+const fs = require('node:fs')
+const os = require('node:os')
 
 const ttsLocal = require('../src/main/companion/ttsLocal')
 
@@ -11,21 +13,32 @@ test('guessLang：假名→日语、汉字→中文、ASCII→英文、无字符
   assert.equal(ttsLocal.guessLang('。。。', 'ja'), 'ja')   // 无有效字符 → 回退设置语种
 })
 
-test('available：真实部署目录可检出（本机装机前提），乱目录返回 false', () => {
-  // 不强求 CI 有该目录：只在目录存在时断言 true
-  const fs = require('fs')
-  if (fs.existsSync(path.join(ttsLocal.DEFAULT_DIR, '.venv', 'Scripts', 'python.exe'))) {
-    assert.equal(ttsLocal.available(), true)
-  }
-  assert.equal(ttsLocal.available('Z:/不存在的目录'), false)
+test('available：合成部署目录可检出，缺依赖返回 false', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tts-local-deploy-'))
+  try {
+    for (const file of ['.venv/Scripts/python.exe', 'indextts_sovits_adapter.py', 'checkpoints/config.yaml']) {
+      const target = path.join(root, file)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, '')
+    }
+    assert.equal(ttsLocal.available(root), true)
+    fs.rmSync(path.join(root, 'checkpoints/config.yaml'))
+    assert.equal(ttsLocal.available(root), false)
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
-test('sovitsAvailable：E 盘整包可检出（本机前提），乱目录返回 false', () => {
-  const fs = require('fs')
-  if (fs.existsSync(path.join(ttsLocal.DEFAULT_SOVITS_DIR, 'runtime', 'python.exe'))) {
-    assert.equal(ttsLocal.sovitsAvailable(), true)
-  }
-  assert.equal(ttsLocal.sovitsAvailable('Z:/不存在的目录'), false)
+test('sovitsAvailable：合成部署目录可检出，缺依赖返回 false', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tts-local-sovits-'))
+  try {
+    for (const file of ['runtime/python.exe', 'api_v2.py', 'GPT_SoVITS/configs/tts_infer.yaml']) {
+      const target = path.join(root, file)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, '')
+    }
+    assert.equal(ttsLocal.sovitsAvailable(root), true)
+    fs.rmSync(path.join(root, 'api_v2.py'))
+    assert.equal(ttsLocal.sovitsAvailable(root), false)
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
 test('SoVITS 后端状态独立：stopServer 两个后端一起清、无进程时不抛', () => {
@@ -83,7 +96,7 @@ test('0.46.39 长句合成走分片：逐片调用、PCM 按序拼接、单次�
     return Buffer.alloc(3200, (calls.length % 251) + 1)
   })
   const long = '第一句。'.repeat(30).slice(0, 120)   // 120 字 → 3 片左右
-  const r = await ttsLocal.synthesize(long, 'zh', () => ({}))
+  const r = await ttsLocal.synthesize(long, 'zh', () => ({ indexTtsRef: 'synthetic-ref.wav' }))
   assert.equal(r.ok, true)
   assert.ok(calls.length >= 2 && calls.length <= ttsLocal.INDEX_TTS_CHUNK_LIMIT, '分了片: ' + calls.length)
   assert.equal(calls.join(''), long, '逐片内容合起来 = 原文')
@@ -104,7 +117,7 @@ test('0.46.39 超长截断：600 字只合成前 8 片，绝不无限排队', as
     return Buffer.alloc(3200, 7)
   })
   const veryLong = '念不完的一句话呢。'.repeat(70)   // 630 字
-  const r = await ttsLocal.synthesize(veryLong, 'zh', () => ({}))
+  const r = await ttsLocal.synthesize(veryLong, 'zh', () => ({ indexTtsRef: 'synthetic-ref.wav' }))
   assert.equal(r.ok, true)
   assert.equal(calls.length, ttsLocal.INDEX_TTS_CHUNK_LIMIT, '恰好 8 片封顶')
   ttsLocal._setPostTts(null)
@@ -121,7 +134,7 @@ test('0.46.39 分片中途失败：报哪一片，不留半截结果', async () 
   })
   const long = '这一句要分好几片。'.repeat(12)
   await assert.rejects(
-    () => ttsLocal.synthesize(long, 'zh', () => ({})),
+    () => ttsLocal.synthesize(long, 'zh', () => ({ indexTtsRef: 'synthetic-ref.wav' })),
     /第 2 片/,
     '失败信息要指明第几片'
   )

@@ -1865,6 +1865,15 @@ function create (deps) {
     interrupt(measuredCtx, why)
   }
 
+  function yieldLocal (why = 'game') {
+    // A cloud request does not compete with the game for local compute. Keep
+    // its activity/controller intact; local routes still stop immediately.
+    const c = llmCfg() || {}
+    const remote = c.baseUrl && !require('../../shared/model-endpoint').isLocalModelEndpoint(c.baseUrl)
+    if (measuredCtx?.writer?.cloud === true || (remote && measuredCtx?.scene !== 'write' && !measuredCtx?.localTaskPhase)) return
+    invalidate(why)
+  }
+
   function status () {
     return {
       running: st.running,
@@ -1875,7 +1884,7 @@ function create (deps) {
     }
   }
 
-  return { start, stop, tick, status, runSession, resumeSoon, invalidate }
+  return { start, stop, tick, status, runSession, resumeSoon, invalidate, yieldLocal }
 }
 
 module.exports = { create, TICK_MS, COOLDOWN_MIN, COOLDOWN_MAX, DAILY_MAX, SAY_MAX, NOTE_FILE, noteBodyOf }

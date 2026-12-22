@@ -301,23 +301,26 @@ test('a non-cancelled primary failure still uses the configured local fallback',
   })
 })
 
-test('S1 entering a game cancels Fish voice list retrieval and blocks further reads', async t => {
+test('S1 entering a game preserves remote Fish voice list retrieval', async t => {
   const bus = require('../src/main/companion/inferBus').singleton
   bus._reset()
   t.after(() => bus._reset())
-  let calls = 0, pending
+  let calls = 0, pending, finish
   await withTts(async (_, {signal}) => {
     calls++
     pending = signal
-    return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}))
+    return new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once:true})
+      finish = () => resolve({ ok: true, json: async () => ({ items: [] }) })
+    })
   }, async ({tts}) => {
     const request = tts.listFishVoices('fixture-only')
     assert.equal(calls, 1)
-    const check = assert.rejects(request, /game-yield/)
     await bus.setGameMode(true)
-    assert.equal(pending.aborted, true)
-    await check
-    await assert.rejects(tts.listFishVoices('fixture-only'), /game-yield/)
+    assert.equal(pending.aborted, false)
+    // Complete the in-flight cloud request after the game transition.
+    finish()
+    assert.deepEqual(await request, [])
     assert.equal(calls, 1)
   })
 })

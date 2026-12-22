@@ -115,7 +115,7 @@ test('llm: 主动中断（主人回来）绝不重试', async () => {
       }),
       /503|abort/i
     )
-    assert.equal(calls, 1, '中断后一次都不重试')
+    assert.equal(calls, 0, '已经中断的任务不提交首个请求，也不重试')
   } finally {
     delays.splice(0, delays.length, ...saved)
   }

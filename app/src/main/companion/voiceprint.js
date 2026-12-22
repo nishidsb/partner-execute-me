@@ -176,6 +176,9 @@ async function ensureModel (fetchFn, { allowDownload = true, signal } = {}) {
 }
 
 async function ensureEngine (fetchFn, { allowDownload = true } = {}) {
+  // Loading sherpa/ONNX is local compute. Do not compete with a foreground
+  // game; a foreground voice turn after the sticky post-game hold is allowed.
+  if (require('./inferBus').singleton.isGameActiveNow?.()) return { ok: false, reason: 'game-yield' }
   return require('./inferBus').singleton.guard(signal => loadEngine(fetchFn, allowDownload, signal), {background:false})
     .catch(() => ({ok:false,reason:'game-yield'}))
 }
@@ -216,6 +219,7 @@ function trimSilence (samples, rate) {
 }
 
 function embedFromPcm (samples, sr, minSec) {
+  if (require('./inferBus').singleton.isGameActiveNow?.()) return { ok: false, reason: 'game-yield' }
   if (!samples || !samples.length) return { ok: false, reason: '没有音频' }
   const rate = Number(sr) || TARGET_SR
   const min = Number(minSec) || MIN_SEC
@@ -266,6 +270,7 @@ function centroidOf (embs) {
 }
 
 function verifyPcm (samples, sr, via) {
+  if (require('./inferBus').singleton.isGameActiveNow?.()) return { ok: false, reason: 'game-yield' }
   if (!cfg.on) return { ok: false, reason: '声纹开关没开' }
   lastEvent = null
   // 注册用模板质量闸（1.2s），查询用宽松闸（0.7s，0.49.1）——0.9 秒短句不再被扔

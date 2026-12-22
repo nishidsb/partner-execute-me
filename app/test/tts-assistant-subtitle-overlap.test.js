@@ -584,8 +584,12 @@ test('new messages and history clearing invalidate a previous host continuation;
   const entry = host.slice(host.indexOf('async function handleSend ('), host.indexOf('  const isVoice = voice === true', host.indexOf('async function handleSend (')))
   const session = { historyEpoch: 0 }
   const ctx = vm.createContext({ ready: true, roleGeneration: 2, replySendGeneration: 0, getSession: () => ({ session }),
+    getProvider: () => ({ baseUrl: 'https://synthetic.invalid/v1' }),
+    isLocalModelEndpoint: () => false,
     cfgMod: { getConfig: () => ({ currentRole: 'a' }) }, workspaceDirFor: id => '/workspace/' + id,
-    require: () => ({ createTurnScope: (id, resolve, generation) => ({ roleId: id, workspace: resolve(id), generation, isCurrent: (current, gen) => current === id && gen === generation }) }) })
+    require: name => name === '../companion/inferBus'
+      ? { singleton: { cancelBackground () {}, isGameActiveNow: () => false } }
+      : { createTurnScope: (id, resolve, generation) => ({ roleId: id, workspace: resolve(id), generation, isCurrent: (current, gen) => current === id && gen === generation }) } })
   vm.runInContext(entry + '\nreturn turnIsCurrent\n}\nglobalThis.begin = handleSend', ctx)
   return (async () => {
     const first = await ctx.begin(null, 'first'); assert.equal(first(), true)

@@ -68,6 +68,7 @@ function concatH (images, gap) {
  * @returns {Promise<{jpeg:Buffer, width:number, height:number, screens:Array<{primary:boolean,label:string,w:number,h:number}>}>}
  */
 async function captureAll (opts) {
+  if (require('./inferBus').singleton.isGamePeriod()) throw Error('game-yield')
   const o = opts || {}
   const quality = Math.max(40, Math.min(95, Number(o.quality) || 82))
   const displays = screen.getAllDisplays()
@@ -88,6 +89,7 @@ async function captureAll (opts) {
       height: Math.round(perW * 1.15 * (primary.size.height / Math.max(1, primary.size.width)))
     }
   })
+  if (require('./inferBus').singleton.isGamePeriod()) throw Error('game-yield')
   if (!srcs || !srcs.length) throw new Error('没有可用的屏幕源')
 
   const picked = []
@@ -136,11 +138,11 @@ function describe (cap) {
 // 0.97.0 automatic flow never composes all monitors or writes a temporary file.
 // Electron enumerates window thumbnails locally; retain only the exact HWND source.
 async function captureForeground ({ fg, maxWidth = 768, maxEdge, signal, allowed = () => false } = {}) {
-  if (signal?.aborted || !allowed() || !/^\d+$/.test(String(fg?.hwnd || '')) || fg.own) return null
+  if (require('./inferBus').singleton.isGamePeriod() || signal?.aborted || !allowed() || !/^\d+$/.test(String(fg?.hwnd || '')) || fg.own) return null
   const edge = [384, 512, 768].includes(maxEdge) ? maxEdge : null
   let sources = await desktopCapturer.getSources({ types: ['window'],
     thumbnailSize: edge ? { width: edge, height: edge } : { width: Math.min(768, maxWidth), height: 432 }, fetchWindowIcons: false })
-  if (signal?.aborted || !allowed()) { sources = null; return null }
+  if (require('./inferBus').singleton.isGamePeriod() || signal?.aborted || !allowed()) { sources = null; return null }
   const target = sources.find(s => String(s.id).split(':')[1] === String(fg.hwnd))
   if (!target?.thumbnail || target.thumbnail.isEmpty()) { sources = null; return null }
   let thumbnail = target.thumbnail

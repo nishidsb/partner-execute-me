@@ -4,6 +4,9 @@ import * as anthropic from './anthropic.js'
 import * as gemini from './gemini.js'
 import * as mock from './mock.js'
 import * as chatgpt from './chatgpt.js'
+import endpoint from '../../../shared/model-endpoint.js'
+
+const { isLocalModelEndpoint: isLocalEndpoint } = endpoint
 
 const REGISTRY = { openai: openaiCompat, anthropic, gemini, mock, chatgpt }
 
@@ -37,7 +40,7 @@ export function createProvider (providerCfg) {
     model: providerCfg.model,
     chat (opts) {
       return inferenceGuard ? inferenceGuard(signal => send({ ...opts, signal }),
-        { signal: opts.signal, background: opts.background !== false }) : send(opts)
+        { signal: opts.signal, background: opts.background !== false, local: isLocalEndpoint(providerCfg.baseUrl) }) : send(opts)
     }
   }
   async function send (opts) {
@@ -48,7 +51,8 @@ export function createProvider (providerCfg) {
     } catch (err) {
       if (!FALLBACK || (opts.signal && opts.signal.aborted) || emitted) throw err
       try {
-        return await FALLBACK(opts, err)
+        return await (inferenceGuard ? inferenceGuard(signal => FALLBACK({ ...opts, signal }, err),
+          { signal: opts.signal, background: opts.background !== false, local: true }) : FALLBACK(opts, err))
       } catch (fbErr) {
         // 备胎也失败 → 抛原错（云端错误信息更有分诊价值）
         throw err

@@ -3638,8 +3638,11 @@ function setupChat () {
   }
   // 初始窗口不可激活，首次点击可能没有 DOM 焦点。只补偿仍有效的那次用户操作。
   let focusSeq = 0
+  let chatFocusWanted = false
   const cancelFocus = () => { focusSeq++ }
   const releaseFocusLease = () => {
+    if (!chatFocusWanted) return
+    chatFocusWanted = false
     cancelFocus()
     try { Promise.resolve(window.aura.petChatFocus(false)).catch(() => {}) } catch {}
   }
@@ -3651,32 +3654,45 @@ function setupChat () {
     const insidePanel = typeof panel.contains === 'function'
       ? panel.contains(e.target)
       : (e.target === panel || e.target === input)
-    if (!insidePanel) releaseFocusLease()
+    let insideAsk = false
+    try {
+      const ask = document.getElementById('petAsk')
+      insideAsk = !!ask && !ask.hidden && (typeof ask.contains === 'function' ? ask.contains(e.target) : e.target === ask)
+    } catch {}
+    if (chatFocusWanted && !insidePanel && !insideAsk) releaseFocusLease()
   }
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
-  window.addEventListener('blur', releaseFocusLease)
+  window.addEventListener('blur', () => { if (chatFocusWanted) releaseFocusLease() })
   const focusInput = async (select = false, firstPointerLease = false) => {
     if (panel.hidden || !petHosted || petSuspendHidden) return
     const seq = ++focusSeq
     const owner = postureCharacter
+    chatFocusWanted = true
     try {
-      if (await window.aura.petChatFocus(true, firstPointerLease) === false) return
+      const accepted = await window.aura.petChatFocus(true, firstPointerLease)
+      if (accepted === false) {
+        if (seq === focusSeq) chatFocusWanted = false
+        return
+      }
       if (seq !== focusSeq || owner !== postureCharacter || !petHosted || petSuspendHidden ||
-          panel.hidden || stage.hidden || !input.isConnected || document.hidden) return
+          panel.hidden || stage.hidden || !input.isConnected || document.hidden) {
+        if (seq === focusSeq) releaseFocusLease()
+        return
+      }
       input.focus()
       if (select) input.select()
-    } catch {}
+    } catch { if (seq === focusSeq) releaseFocusLease() }
   }
   input.addEventListener('pointerdown', e => { if (e.button === 0) return focusInput(false, false) })
   hideInputPanel = () => {
     cancelFocus()
     clearTimeout(hideTimer)
+    if (chatFocusWanted) releaseFocusLease()
     if (panel.hidden && !holdPanel) return
     panel.hidden = true
     holdPanel = false
     syncRoamHold()
     if (document.activeElement === input) input.blur()
-    try { window.aura.petChatFocus(false) } catch {}
   }
   hostHooks.push(() => { if (!petHosted) hideInputPanel() })
   const maybeHide = e => {

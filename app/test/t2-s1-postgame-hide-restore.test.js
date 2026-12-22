@@ -521,18 +521,114 @@ test('T2-S1: all dream entry points stay held through the post-game background w
 })
 
 test('T2-S1: renderer releases the temporary full-window focus lease outside chat and only open-input requests one', () => {
-  assert.match(overlayPetSrc, /const insidePanel = typeof panel\.contains === 'function'/)
-  assert.match(overlayPetSrc, /if \(!insidePanel\) releaseFocusLease\(\)/)
-  assert.match(overlayPetSrc, /window\.addEventListener\('blur', releaseFocusLease\)/)
+  assert.match(overlayPetSrc, /let chatFocusWanted = false/)
+  assert.match(overlayPetSrc, /if \(!chatFocusWanted\) return/)
+  assert.match(overlayPetSrc, /if \(chatFocusWanted && !insidePanel && !insideAsk\) releaseFocusLease\(\)/)
+  assert.match(overlayPetSrc, /window\.addEventListener\('blur', \(\) => \{ if \(chatFocusWanted\) releaseFocusLease\(\) \}\)/)
   assert.match(overlayPetSrc, /focusInput\(true, true\)/)
   assert.match(overlayPetSrc, /petChatFocus\(true, firstPointerLease\)/)
+  assert.match(overlayPetSrc, /input\.focus\(\)/)
   assert.match(mainSrc, /\}, 4000\)/)
+})
+
+test('T2-S1: inactive chat focus never emits false IPC; awaited grant focuses input and visible petAsk keeps its focus', async () => {
+  const setupChatHead = sliceBetween(overlayPetSrc, 'function setupChat () {', '  /* ---- 助手核心联动')
+  const handlers = { document: {}, window: {}, input: {}, stage: {}, panel: {} }
+  const calls = []
+  let resolveFocus
+  let focusCount = 0
+  const input = {
+    value: '', style: {}, isConnected: true,
+    addEventListener (name, fn) { handlers.input[name] = fn },
+    focus () { focusCount++ }, select () {}, blur () {}
+  }
+  const stage = {
+    hidden: false,
+    addEventListener (name, fn) { handlers.stage[name] = fn },
+    getBoundingClientRect: () => ({ left: 10, top: 10, right: 210, bottom: 410, width: 200, height: 400 })
+  }
+  const panel = {
+    hidden: false, offsetWidth: 300, offsetHeight: 120, style: {},
+    contains: target => target === panel || target === input,
+    addEventListener (name, fn) { handlers.panel[name] = fn }
+  }
+  const ask = { hidden: false, contains: target => target === ask || target === askInput }
+  const askInput = {}
+  const nodes = {
+    petStage: stage, petChat: panel, petChatInput: input,
+    petBubble: { hidden: true, classList: { remove () {}, add () {} } },
+    petMic: { classList: { contains: () => false }, title: '' },
+    petSendBtn: { addEventListener () {} },
+    petManageBtn: { addEventListener () {} }
+  }
+  const ctx = vm.createContext({
+    window: {
+      innerWidth: 1920,
+      addEventListener (name, fn) { handlers.window[name] = fn },
+      aura: {
+        petChatFocus (on, lease) {
+          calls.push([on, lease])
+          return on ? new Promise(resolve => { resolveFocus = resolve }) : Promise.resolve(true)
+        },
+        petRoamHold () {}, onHotLost () {}
+      }
+    },
+    document: {
+      hidden: false, activeElement: null,
+      addEventListener (name, fn) { handlers.document[name] = fn },
+      getElementById: id => id === 'petAsk' ? ask : null
+    },
+    $: id => nodes[id],
+    requestAnimationFrame: fn => fn(),
+    setTimeout: () => 1, clearTimeout () {},
+    hostHooks: [], petInputBubble: true, petHosted: true, petSuspendHidden: false,
+    postureCharacter: 'role-a', generating: false,
+    statusSet () {}, statusClear () {}, cancelSpeechPlayback () {},
+    isQuiet: () => false,
+    hitPetChatBridge: () => false
+  })
+  vm.runInContext(setupChatHead + '\n}\nsetupChat()', ctx)
+
+  handlers.document.pointerdown({ target: stage })
+  handlers.document.pointerdown({ target: askInput })
+  handlers.window.blur()
+  assert.deepEqual(calls, [], 'stage, visible #petAsk and blur with no active lease send no release IPC')
+
+  const pending = handlers.input.pointerdown({ button: 0 })
+  assert.equal(focusCount, 0, 'do not focus before the native focus grant resolves')
+  assert.deepEqual(calls, [[true, false]])
+  resolveFocus(true)
+  await pending
+  assert.equal(focusCount, 1, 'focus input after petChatFocus(true) is granted')
+
+  handlers.document.pointerdown({ target: askInput })
+  assert.deepEqual(calls, [[true, false]], 'visible #petAsk does not release chat focus')
+  handlers.window.blur()
+  assert.deepEqual(calls, [[true, false], [false, undefined]], 'blur releases an active chat lease')
+  handlers.document.pointerdown({ target: stage })
+  assert.deepEqual(calls, [[true, false], [false, undefined]], 'outside click after blur does not release again')
+  handlers.document.pointerdown({ target: stage })
+  handlers.window.blur()
+  assert.equal(calls.length, 2, 'repeated outside input cannot release a nonexistent lease')
+
+  const refocus = handlers.input.pointerdown({ button: 0 })
+  resolveFocus(true)
+  await refocus
+  handlers.document.pointerdown({ target: stage })
+  assert.deepEqual(calls.slice(-2), [[true, false], [false, undefined]], 'an outside stage click releases one active lease')
+
+  const lateFocus = handlers.input.pointerdown({ button: 0 })
+  ctx.hideInputPanel()
+  resolveFocus(true)
+  await lateFocus
+  assert.equal(focusCount, 2, 'late native grant cannot refocus a hidden input')
+  assert.deepEqual(calls.slice(-2), [[true, false], [false, undefined]], 'hide releases an outstanding native focus request')
 })
 
 test('T2-S1: ASR queue rechecks active-game gate after an in-flight transcription resolves', () => {
   const body = sliceBetween(companionIdxSrc, 'async function transcribeForIpc (base64, mime, pcmB64, via) {', 'function registerIpc ()')
   const awaited = body.indexOf('await transcribeQueued(base64, mime, pcmB64, via)')
-  const recheck = body.indexOf("singleton.isGameActiveNow()) return { ok: false, message: 'game-yield' }", awaited)
+  const recheck = body.indexOf("singleton.isGameActiveNow() && /^local-whisper/", awaited)
   const returnResult = body.indexOf('return r', awaited)
   assert.ok(awaited >= 0 && recheck > awaited && returnResult > recheck)
 })

@@ -74,7 +74,10 @@ async function downloadModel (signal) {
 }
 
 async function ensure () {
-  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,reason:'game-yield'}
+  // VAD is an in-memory local ONNX workload. It may run for an explicit
+  // foreground voice turn after the post-game background hold expires, but
+  // never while a game is actively foreground.
+  if (require('./inferBus').singleton.isGameActiveNow?.()) return {ok:false,reason:'game-yield'}
   if (vad) return { ok: true }
   if (probing) return probing
   probing = require('./inferBus').singleton.guard(async signal => {
@@ -128,7 +131,7 @@ function resampleLinear (samples, from, to) {
  * 纯内存、算完即弃；引擎没就绪返回 ok:false（闸不生效，诚实降级）。
  */
 function speechRatio (samples, sr) {
-  if (require('./inferBus').singleton.isGamePeriod()) return {ok:false,reason:'game-yield'}
+  if (require('./inferBus').singleton.isGameActiveNow?.()) return {ok:false,reason:'game-yield'}
   if (!samples || !samples.length) return { ok: false, reason: '没有音频' }
   if (!vad) return { ok: false, reason: 'VAD 引擎没就绪' }
   try {

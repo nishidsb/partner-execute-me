@@ -18,6 +18,9 @@ const { desktopCapturer, screen } = require('electron')
  * @returns {Promise<{ok:true,bgra:Buffer,w:number,h:number,scale:number}|{ok:false,error:string}>}
  */
 async function grabRegion (rect) {
+  // Capturing/copying a full desktop thumbnail is a local graphics workload;
+  // cloud API permission during a game must not reopen this local path.
+  if (require('../inferBus').singleton.isGamePeriod?.()) return { ok: false, error: 'game-yield' }
   const r = rect || {}
   const w0 = Math.round(Number(r.w) || 0)
   const h0 = Math.round(Number(r.h) || 0)
@@ -40,6 +43,7 @@ async function grabRegion (rect) {
   } catch (err) {
     return { ok: false, error: '抓屏失败：' + (err && err.message) }
   }
+  if (require('../inferBus').singleton.isGamePeriod?.()) return { ok: false, error: 'game-yield' }
   if (!sources.length) return { ok: false, error: '抓屏失败：系统没给出屏幕源' }
   const src = sources.find((s) => String(s.display_id) === String(display.id)) || sources[0]
   const img = src.thumbnail

@@ -258,12 +258,14 @@ async function exec (name, args) {
       return '已打开 ' + u
     }
     case 'pet_look_self': {
+      if (require('./inferBus').singleton.isGamePeriod()) return '游戏中已暂停本地视觉处理'
       // 0.62.0 镜子（需要时才看，镔定案）：抓帧 → 本地视觉 → 落盘进记忆流
       const r = await require('./companion/selfLook').look('她主动要看')
       if (!r.ok) return '这一眼没看成：' + r.reason + '（别编造自己的样子，如实说没看成）'
       return '你亲眼看到的自己：' + r.text
     }
     case 'screen_now': {
+      if (require('./inferBus').singleton.isGamePeriod()) return '游戏中已暂停本地窗口扫描'
       // 文字版眼睛：前台程序 + 当前开着的窗口标题（实时探测，不是记忆）
       try {
         const snap = await require('../launcher').scan({ maxAge: 4000 })
@@ -280,6 +282,7 @@ async function exec (name, args) {
       }
     }
     case 'see_screen': {
+      if (require('./inferBus').singleton.isGamePeriod()) return '游戏中已暂停本地视觉处理'
       // 返回对象（含图）由 llm.js 组装成多模态 tool 消息。
       // 0.45.69 起截**全部**显示器并拼成一张（以前只截主屏，副屏上的视频/游戏等于隐身）
       try {
@@ -311,6 +314,7 @@ async function exec (name, args) {
  */
 let lastShotAt = 0
 async function autoShot ({ maxAgeMs = 90000 } = {}) {
+  if (require('./inferBus').singleton.isGamePeriod()) return null
   const now = Date.now()
   if (lastShotAt && now - lastShotAt < maxAgeMs) return null
   try {

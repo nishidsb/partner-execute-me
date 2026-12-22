@@ -115,6 +115,13 @@ function handleLine (line, onLog) {
 }
 
 function ensureProc ({ home, venvHome, srcDir, log = () => { } }) {
+  // OCR is a local screen workload and must never compete with a foreground
+  // game, even when a direct caller bypasses the companion scheduler.
+  try {
+    if (require('../inferBus').singleton.isGamePeriod?.()) return Promise.reject(Error('game-yield'))
+  } catch (e) {
+    if (e && e.message === 'game-yield') return Promise.reject(e)
+  }
   if (svc && svc.alive && svc.home === home) return Promise.resolve(svc)
   if (svc) destroy('换目录')
 

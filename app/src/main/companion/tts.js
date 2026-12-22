@@ -19,6 +19,7 @@ const { log } = require('../logger')
 // （用户 11-02：TTS 变成日语念一遍、中文念一遍——那段中文其实是字幕，不该念）。
 const { plainText } = require('../../shared/reply-text')
 const { createEndpointLane } = require('./ttsEndpointLane')
+const { isLocalModelEndpoint } = require('../../shared/model-endpoint')
 const ttsTiming = require('./ttsTiming')
 const gsvWarmedEndpoints = new Set()
 
@@ -155,7 +156,19 @@ function spokenOnly (text) {
  * net::ERR_PROXY_CONNECTION_FAILED，直接判死太亏——直连重试一次，多数家庭网络
  * 根本不需要代理就能到 Fish。_direct 标记防死循环（直连再失败就真失败了）。 */
 async function speak (opts) {
-  return require('./inferBus').singleton.guard(signal => speakRequest({ ...opts, signal }), {signal:opts.signal,background:false})
+  // Keep a local-only fast gate in this module. This protects direct callers
+  // even when the shared arbitration policy is being used for a remote TTS
+  // request and prevents local CPU TTS from being selected during a game.
+  const base = String(opts?.baseUrl || '')
+  const localEndpoint = isLocalModelEndpoint(base)
+  if (localEndpoint) {
+    try { if (require('./inferBus').singleton.isGameActiveNow?.()) throw Error('game-yield') } catch (e) {
+      if (e && e.message === 'game-yield') throw e
+    }
+  }
+  return require('./inferBus').singleton.guard(signal => speakRequest({ ...opts, signal }), {
+    signal: opts.signal, background: false, local: localEndpoint
+  })
 }
 async function speakRequest (opts) {
   throwIfAborted(opts.signal)
@@ -182,7 +195,12 @@ async function speakRequest (opts) {
   // 0.66.0 回退链第一级：云端链全灭（Fish 断供/代理死/401）→ 本地 GPT-SoVITS api_v2 兜底。
   // fallback 由调用方注入（gsvFallbackOf(c)）；refAudio 等指向 9880 python 进程可见的路径。
   const fb = opts.fallback
-  if (fb && fb.baseUrl) {
+  // A cloud TTS outage must not silently start a local GPT-SoVITS/IndexTTS
+  // process during a foreground game. The local fallback is still used in
+  // ordinary desktop periods, preserving the existing voice contract.
+  let gameActive = false
+  try { gameActive = !!require('./inferBus').singleton.isGameActiveNow?.() } catch {}
+  if (fb && fb.baseUrl && !(gameActive && isLocalModelEndpoint(fb.baseUrl))) {
     try {
       log('[tts] 主链失败（' + ((err && err.message) || err) + '），回退本地 GPT-SoVITS：' + fb.baseUrl)
       if (cid) ttsTiming.setMeta(cid, { provider: 'gptsovits-fallback' })
@@ -441,7 +459,7 @@ async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, 
     streaming_mode: false
   })
   if (!refAudio) throw new Error('GPT-SoVITS 需要参考音频路径（设置里填 ref_audio_path）')
-  const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url)
+  const isLoopback = isLocalModelEndpoint(url)
   const useDirect = !!(localOnly || isLoopback)
   const cid = String(correlationId || '')
   if (cid) ttsTiming.setMeta(cid, { mode: gsvWarmedEndpoints.has(url) ? 'warm' : 'cold' })
@@ -451,16 +469,27 @@ async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, 
     if (cid) ttsTiming.setMeta(cid, { attempts: attempt })
     // User cancellation detaches delivery, not this submitted HTTP transport.
     // Keep ownership through the complete body; failure quarantines the endpoint.
-    const response = await gsvLane().run(url, async () => {
-      const res = await nfetch(url, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-        _timeoutMs: GSV_TRANSPORT_TIMEOUT_MS,
-        ...(useDirect ? { _direct: true } : {}),
-        ...(localOnly ? { redirect: 'error' } : {})
-      })
-      if (!res.ok) return { ok: false, status: res.status, text: await res.text() }
-      return { ok: true, buf: Buffer.from(await res.arrayBuffer()) }
-    }, { signal, onTiming: cid ? (stage) => ttsTiming.mark(cid, stage) : undefined })
+    const gameAbort = new AbortController()
+    const localBus = require('./inferBus').singleton
+    if (isLoopback && localBus.isGameActiveNow?.()) throw Error('game-yield')
+    const stop = isLoopback ? localBus.onGame?.(() => gameAbort.abort(Error('game-yield'))) : null
+    let response
+    try {
+      response = await gsvLane().run(url, async () => {
+        const res = await nfetch(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+          _timeoutMs: GSV_TRANSPORT_TIMEOUT_MS,
+          // User cancellation retains transport ownership for the established
+          // lane contract. Entering a game is different: abort the local
+          // request immediately, then quarantine an unconfirmed backend.
+          ...(isLoopback ? { signal: gameAbort.signal } : {}),
+          ...(useDirect ? { _direct: true } : {}),
+          ...(localOnly ? { redirect: 'error' } : {})
+        })
+        if (!res.ok) return { ok: false, status: res.status, text: await res.text() }
+        return { ok: true, buf: Buffer.from(await res.arrayBuffer()) }
+      }, { signal, onTiming: cid ? (stage) => ttsTiming.mark(cid, stage) : undefined })
+    } finally { stop?.() }
     throwIfAborted(signal)
     if (!response.ok) throw new Error('GPT-SoVITS ' + response.status + ': ' + response.text.slice(0, 200))
     const buf = response.buf
@@ -488,7 +517,7 @@ async function speakGptSovits ({ baseUrl, text, refAudio, textLang, promptText, 
 /** Fish Audio 我的声音库（设置页「获取我的声音列表」用）：GET /model?self=true */
 async function listFishVoices (apiKey) {
   if (!apiKey) throw new Error('需要先填 Fish Audio API Key')
-  return require('./inferBus').singleton.guard(signal => fetchFishVoices(apiKey, signal), { background: false })
+  return require('./inferBus').singleton.guard(signal => fetchFishVoices(apiKey, signal), { background: false, local: false })
 }
 async function fetchFishVoices (apiKey, signal) {
   const res = await nfetch('https://api.fish.audio/model?self=true&page_size=100', {
