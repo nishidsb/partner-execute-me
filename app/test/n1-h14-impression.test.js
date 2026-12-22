@@ -13,6 +13,7 @@ const path = require('node:path')
 const os = require('node:os')
 const vm = require('node:vm')
 const { pathToFileURL } = require('node:url')
+const { createRequire } = require('node:module')
 
 const APP = path.resolve(__dirname, '..')
 let userData = process.env.NPC_H14_SANDBOX || os.tmpdir()
@@ -25,6 +26,7 @@ const relation = require('../src/main/companion/relationMemory')
 const source = require('../src/main/profile/impressionSource')
 const originalBase = character.base
 const imp = (p) => import(pathToFileURL(path.resolve(APP, 'src/assistant/core', p)).href)
+const companionRequire = createRequire(path.join(APP, 'src/main/companion/index.js'))
 
 function world (t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-h14-'))
@@ -47,6 +49,45 @@ function world (t) {
   return w
 }
 const raw = (file) => { try { return fs.readFileSync(file, 'utf8') } catch { return null } }
+
+// Execute the production host callback itself (not a test replacement) with
+// real profile/memory/relation modules; unrelated live services are inert.
+function productionHost (w) {
+  const cards = [{ id: w.role, createdAt: Date.now() - 29 * 86400000 }]
+  const workspaces = { [w.role]: w.ws }
+  const sandbox = {
+    Date,
+    character: { get: () => cards[0], list: () => cards },
+    dailyState: companionRequire('./daily-state'),
+    sleepPolicy: companionRequire('./sleepPolicy'),
+    goalsMod: companionRequire('./goals'),
+    userEvents: companionRequire('./userEvents'),
+    selfMod: companionRequire('./self'),
+    curWsDir: w.ws,
+    nudgeRec: null,
+    inner: { recentVoices: () => [], observesToday: () => [] },
+    cfg: () => ({ styleOn: false, desktopAwarenessOn: false, watchEnabled: false, replyLang: 'auto' }),
+    styleMod: companionRequire('./style'),
+    evoCorrections: () => '',
+    log: () => {},
+    sleepQuietNow: () => false,
+    getRoleAway: () => ({ status: () => ({ active: false }), resumeEvent: () => null, planNow: () => null }),
+    getDesktopAwareness: () => ({ onUserText: () => {}, block: () => '' }),
+    require: (id) => id === '../assistant'
+      ? { workspaceDirFor: (role) => workspaces[role] || '' }
+      : companionRequire(id)
+  }
+  const source = fs.readFileSync(path.join(APP, 'src/main/companion/index.js'), 'utf8')
+  const helperStart = source.indexOf('function lifeScopeFor (')
+  const helperEnd = source.indexOf('\nfunction goalAdd', helperStart)
+  const callbackStart = source.indexOf('function lifeBlocksNow (')
+  const callbackEnd = source.indexOf('\nfunction attachLifeBlocks', callbackStart)
+  assert.ok(helperStart >= 0 && helperEnd > helperStart && callbackStart >= 0 && callbackEnd > callbackStart)
+  vm.createContext(sandbox)
+  vm.runInContext(source.slice(helperStart, helperEnd) + '\n' + source.slice(callbackStart, callbackEnd) +
+    '\nthis.life = lifeBlocksNow; this.goals = getGoals;', sandbox)
+  return { life: (...args) => sandbox.life(...args) }
+}
 
 test('H1.4: two independent same-theme observations form a confirmed impression, not a one-off', (t) => {
   const w = world(t)
@@ -218,4 +259,284 @@ test('H1.4 companion host wires relationMemory into lifeBlocksNow', () => {
   assert.match(fn, /relationMemory'\)\.build\(/)
   assert.match(fn, /blocks\.impressionMemory = rm\.block/)
   assert.match(fn, /blocks\.impressionHint = rm\.hint/)
+})
+
+test('H1.4 polarity repair: phrase-level 别 and intensifiers keep spicy evidence positive and formed', (t) => {
+  for (const text of [
+    '他特别喜欢吃辣',
+    '他特别期待周末',
+    '他特别爱喝咖啡',
+    '他们分别喜欢爵士和摇滚',
+    '他能区别不同咖啡豆，尤其喜欢手冲',
+    '他告别了甜食，开始喜欢清淡口味',
+    '他不在意别人怎么看，特别喜欢听爵士乐',
+    '他喜欢尝试别的口味，也爱吃辣'
+  ]) assert.equal(relation.polarityOf(text), 1, text)
+
+  const w = world(t)
+  assert.equal(w.apply({ note: '他特别喜欢吃辣' }).ok, true)
+  assert.equal(w.apply({ note: '他爱吃辣，也愿意尝试不同川菜' }).ok, true)
+  assert.equal(relation.polarityOf('他特别喜欢吃辣'), 1)
+  assert.equal(relation.polarityOf('他爱吃辣，也愿意尝试不同川菜'), 1)
+  const out = relation.build({ wsDir: w.ws, roleId: w.role, userText: '周末一起去吃川菜怎么样？', memory })
+  assert.equal(out.count, 2)
+  const theme = out.themes.find((x) => x.conceptIds.includes('spicy_food'))
+  assert.ok(theme, JSON.stringify(out.themes))
+  assert.equal(theme.state, 'formed')
+  assert.equal(theme.count, 2)
+  assert.equal(theme.distinct, 2)
+  assert.ok(theme.rows.every((r) => r.polarity === 1 && r.uncertain === false), JSON.stringify(theme.rows))
+  assert.ok(out.block.includes('[已形成·2次]'), out.block)
+  assert.ok(!out.block.includes('[待确认·相反]'), out.block)
+  assert.ok(out.hint.includes('已经形成'), out.hint)
+  assert.ok(!out.hint.includes('先别当定论'), out.hint)
+})
+
+test('H1.4 double negation forms positive evidence while genuine opposites stay conflict', (t) => {
+  assert.equal(relation.polarityOf('他不讨厌聊工作'), 1)
+  assert.equal(relation.polarityOf('他不反感被摸头'), 1)
+  assert.equal(relation.polarityOf('他不介意加班'), 1)
+  assert.equal(relation.polarityOf('他不太介意加班'), 1)
+  assert.equal(relation.polarityOf('他讨厌聊工作'), -1)
+
+  const w = world(t)
+  assert.equal(w.apply({ note: '他不讨厌聊工作' }).ok, true)
+  assert.equal(w.apply({ note: '他不介意加班到很晚' }).ok, true)
+  const positive = relation.build({ wsDir: w.ws, roleId: w.role, userText: '今晚还要聊工作吗？', memory })
+  assert.equal(positive.count, 2)
+  const theme = positive.themes.find((x) => x.conceptIds.includes('work'))
+  assert.ok(theme && theme.state === 'formed', JSON.stringify(positive.themes))
+  assert.ok(theme.rows.every((r) => r.polarity === 1), JSON.stringify(theme.rows))
+  assert.ok(positive.block.includes('[已形成·2次]'), positive.block)
+  assert.ok(!positive.block.includes('[待确认·相反]'), positive.block)
+  assert.ok(positive.hint.includes('已经形成'), positive.hint)
+
+  const w2 = world(t)
+  assert.equal(w2.apply({ note: '他特别喜欢喝咖啡' }).ok, true)
+  assert.equal(w2.apply({ note: '他讨厌喝咖啡' }).ok, true)
+  const conflict = relation.build({ wsDir: w2.ws, roleId: w2.role, userText: '来杯咖啡吗？', memory })
+  const ct = conflict.themes.find((x) => x.conceptIds.includes('coffee'))
+  assert.ok(ct && ct.state === 'conflict', JSON.stringify(conflict.themes))
+  assert.deepEqual(new Set(ct.rows.map((r) => r.polarity)), new Set([1, -1]))
+  assert.ok(conflict.block.includes('[待确认·相反]'), conflict.block)
+  assert.ok(conflict.hint.includes('先别当定论'), conflict.hint)
+})
+
+test('H1.4 contrast is resolved by clause in both directions and mixed clauses are conservative', () => {
+  assert.equal(relation.polarityOf('他喜欢热闹，但不太喜欢太吵'), -1)
+  assert.equal(relation.polarityOf('他喜欢喝咖啡，不过很讨厌太甜的'), -1)
+  assert.equal(relation.polarityOf('他喜欢早起，却讨厌晨跑'), -1)
+  assert.equal(relation.polarityOf('虽然他不喜欢早起，但特别享受晨跑'), 1)
+  assert.equal(relation.polarityOf('他讨厌早起，不过很喜欢晨跑'), 1)
+  assert.equal(relation.polarityOf('尽管他不爱喝咖啡，可是很爱吃甜品'), 1)
+  assert.equal(relation.polarityOf('他不但不讨厌加班，反而特别喜欢'), 1)
+  const mixed = relation.analyzePolarity('他喜欢咖啡又怕失眠')
+  assert.equal(mixed.polarity, 0)
+  assert.equal(mixed.uncertain, true)
+})
+
+test('H1.4 synonym theme: music observations with different wording cluster into one formed theme', (t) => {
+  const w = world(t)
+  assert.equal(w.apply({ note: '喜欢听爵士乐、老唱片' }).ok, true)
+  assert.equal(w.apply({ note: '习惯放轻快的音乐' }).ok, true)
+  const out = relation.build({ wsDir: w.ws, roleId: w.role, userText: '晚上想放点歌，顺便听听爵士，怎么样？', memory })
+  assert.equal(out.count, 2)
+  assert.equal(out.themes.length, 1, JSON.stringify(out.themes))
+  const theme = out.themes[0]
+  assert.equal(theme.state, 'formed')
+  assert.equal(theme.count, 2)
+  assert.equal(theme.distinct, 2)
+  assert.ok(theme.concepts.includes('音乐'), JSON.stringify(theme))
+  assert.ok(theme.cues.includes('爵士乐') && theme.cues.includes('老唱片') && theme.cues.includes('音乐'), JSON.stringify(theme.cues))
+  assert.ok(out.block.includes('[已形成·2次]'), out.block)
+  assert.ok(out.block.includes('习惯放轻快的音乐'), out.block)
+  assert.ok(!out.block.includes('[待确认·相反]'), out.block)
+  assert.equal(out.hint.includes('已经形成'), true, out.hint)
+})
+
+test('H1.4 homonymous keyword interference does not merge unrelated themes', (t) => {
+  const w1 = world(t)
+  w1.apply({ note: '他喜欢花时间研究代码' })
+  w1.apply({ note: '他喜欢花' })
+  const out1 = relation.build({ wsDir: w1.ws, roleId: w1.role, memory })
+  assert.equal(out1.themes.length, 2, JSON.stringify(out1.themes))
+  assert.ok(out1.themes.every((x) => x.state === 'tentative'), JSON.stringify(out1.themes))
+  const code = out1.themes.find((x) => x.concepts.includes('编程'))
+  const flower = out1.themes.find((x) => x.concepts.includes('花草'))
+  assert.ok(code && flower, JSON.stringify(out1.themes))
+  assert.ok(!code.cues.includes('花') && !code.cues.includes('花草'), JSON.stringify(code.cues))
+  assert.ok(!flower.cues.includes('代码'), JSON.stringify(flower.cues))
+
+  const w2 = world(t)
+  w2.apply({ note: '他特别喜欢吃辣' })
+  w2.apply({ note: '他喜欢看辣眼睛的搞笑片' })
+  const out2 = relation.build({ wsDir: w2.ws, roleId: w2.role, memory })
+  assert.equal(out2.themes.length, 2, JSON.stringify(out2.themes))
+  assert.ok(out2.themes.every((x) => x.state === 'tentative'), JSON.stringify(out2.themes))
+  assert.ok(out2.themes.some((x) => x.concepts.includes('辣味饮食')), JSON.stringify(out2.themes))
+  const film = out2.themes.find((x) => x.concepts.includes('影视'))
+  assert.ok(film && !film.cues.includes('辣味饮食') && !film.cues.includes('辣'), JSON.stringify(film))
+
+  const w3 = world(t)
+  w3.apply({ note: '他喜欢听爵士乐' })
+  w3.apply({ note: '他喜欢爵士舞' })
+  const out3 = relation.build({ wsDir: w3.ws, roleId: w3.role, memory })
+  assert.equal(out3.themes.length, 2, JSON.stringify(out3.themes))
+  assert.ok(out3.themes.some((x) => x.concepts.includes('音乐')), JSON.stringify(out3.themes))
+  assert.ok(out3.themes.some((x) => x.concepts.includes('舞蹈')), JSON.stringify(out3.themes))
+  assert.ok(out3.themes.every((x) => x.state === 'tentative'), JSON.stringify(out3.themes))
+
+  const w4 = world(t)
+  w4.apply({ note: '他特别喜欢喝咖啡' })
+  w4.apply({ note: '他特别喜欢听爵士乐' })
+  const out4 = relation.build({ wsDir: w4.ws, roleId: w4.role, memory })
+  assert.equal(out4.themes.length, 2, JSON.stringify(out4.themes))
+  assert.ok(out4.themes.every((x) => x.state === 'tentative'), JSON.stringify(out4.themes))
+})
+
+test('H1.4 uncertain or mixed evidence downgrades to tentative instead of formed or conflict', (t) => {
+  const w1 = world(t)
+  assert.equal(w1.apply({ note: '他可能特别喜欢喝咖啡' }).ok, true)
+  assert.equal(w1.apply({ note: '他喜欢喝咖啡' }).ok, true)
+  const out1 = relation.build({ wsDir: w1.ws, roleId: w1.role, userText: '来杯咖啡吗？', memory })
+  assert.equal(out1.themes.length, 1, JSON.stringify(out1.themes))
+  const theme1 = out1.themes[0]
+  assert.equal(theme1.state, 'tentative')
+  assert.equal(theme1.uncertain, true)
+  assert.ok(out1.block.includes('[待核实·别当定论]'), out1.block)
+  assert.ok(!out1.block.includes('[已形成'), out1.block)
+  assert.ok(!out1.block.includes('[待确认·相反]'), out1.block)
+  assert.ok(out1.hint.includes('别当定论'), out1.hint)
+  assert.ok(!out1.hint.includes('已经形成'), out1.hint)
+  assert.ok(!out1.hint.includes('先别当定论'), out1.hint)
+
+  const w2 = world(t)
+  assert.equal(w2.apply({ note: '他喜欢喝咖啡' }).ok, true)
+  assert.equal(w2.apply({ note: '他好像讨厌喝咖啡' }).ok, true)
+  const out2 = relation.build({ wsDir: w2.ws, roleId: w2.role, userText: '来杯咖啡吗？', memory })
+  assert.equal(out2.themes.length, 1, JSON.stringify(out2.themes))
+  assert.equal(out2.themes[0].state, 'tentative')
+  assert.equal(out2.themes[0].uncertain, true)
+  assert.ok(out2.block.includes('[待核实·别当定论]'), out2.block)
+  assert.ok(!out2.block.includes('[待确认·相反]'), out2.block)
+  assert.ok(!out2.hint.includes('先别当定论'), out2.hint)
+})
+
+test('H1.4 new polarity path: aborted remove restores formed impression, then successful withdraw clears it', (t) => {
+  const w = world(t)
+  assert.equal(w.apply({ note: '他特别喜欢吃辣' }).ok, true)
+  assert.equal(w.apply({ note: '他爱吃辣，也愿意尝试不同川菜' }).ok, true)
+  const beforeBuf = fs.readFileSync(w.file)
+  const before = relation.build({ wsDir: w.ws, roleId: w.role, userText: '周末一起吃川菜吧', memory })
+  assert.equal(before.themes[0].state, 'formed')
+  assert.ok(before.block.includes('[已形成·2次]'))
+  const originalRename = fs.renameSync
+  let injected = 0
+  fs.renameSync = function (src, dest) {
+    if (dest === w.file && String(src).endsWith('.tmp')) {
+      injected++
+      const err = new Error('injected-rename-failure')
+      err.code = 'EIO'
+      throw err
+    }
+    return originalRename.apply(fs, arguments)
+  }
+  let failed
+  try { failed = w.apply({ remove: '辣' }) } finally { fs.renameSync = originalRename }
+  assert.equal(injected, 1)
+  assert.equal(failed.ok, false)
+  assert.equal(failed.committed, false)
+  assert.equal(failed.error, 'EIO')
+  assert.ok(fs.readFileSync(w.file).equals(beforeBuf))
+  const aborted = memory.profileState(w.role, w.ws).operations.filter((op) => op.state === 'aborted')
+  assert.equal(aborted.length, 1)
+  assert.equal(aborted[0].plan.removedSources.length, 2)
+  const restored = relation.build({ wsDir: w.ws, roleId: w.role, userText: '周末一起吃川菜吧', memory })
+  assert.equal(restored.count, 2)
+  assert.equal(restored.themes[0].state, 'formed')
+  assert.ok(restored.block.includes('[已形成·2次]'), restored.block)
+  assert.ok(restored.hint.includes('已经形成'), restored.hint)
+  const removed = w.apply({ remove: '辣' })
+  assert.equal(removed.ok, true)
+  assert.ok(removed.removed >= 2)
+  const gone = relation.build({ wsDir: w.ws, roleId: w.role, userText: '周末一起吃川菜吧', memory })
+  assert.equal(gone.count, 0)
+  assert.equal(gone.block, '')
+  assert.equal(gone.hint, '')
+})
+
+test('H1.4 cross-role isolation holds for separate formed spicy and music projections', (t) => {
+  const w = world(t)
+  assert.equal(w.apply({ note: '他特别喜欢吃辣' }).ok, true)
+  assert.equal(w.apply({ note: '他爱吃辣，也愿意尝试不同川菜' }).ok, true)
+  const roleB = 'role-b'
+  const wsB = path.join(w.root, 'assistant', 'workspaces', roleB)
+  const applyB = (entry) => profile.applyImpression(wsB, entry, { roleId: roleB, memory, isCurrent: () => true })
+  assert.equal(applyB({ note: '喜欢听爵士乐、老唱片' }).ok, true)
+  assert.equal(applyB({ note: '习惯放轻快的音乐' }).ok, true)
+
+  const a = relation.build({ wsDir: w.ws, roleId: w.role, userText: '放点音乐听听？', memory })
+  assert.equal(a.count, 2)
+  assert.ok(a.themes.every((x) => x.concepts.includes('辣味饮食')), JSON.stringify(a.themes))
+  assert.ok(a.block.includes('[已形成·2次]'))
+  assert.ok(!/爵士|老唱片|轻快的音乐/.test(a.block), a.block)
+  assert.equal(a.hint, '', 'role B music hint must not surface for role A')
+
+  const b = relation.build({ wsDir: wsB, roleId: roleB, userText: '周末一起去吃川菜怎么样？', memory })
+  assert.equal(b.count, 2)
+  assert.ok(b.themes.every((x) => x.concepts.includes('音乐')), JSON.stringify(b.themes))
+  assert.ok(b.block.includes('[已形成·2次]'))
+  assert.ok(!/吃辣|川菜|辣味饮食/.test(b.block), b.block)
+  assert.equal(b.hint, '', 'role A spicy hint must not surface for role B')
+  assert.equal(relation.build({ wsDir: wsB, roleId: w.role, memory }).count, 0, 'role A cannot read role B workspace')
+  assert.equal(relation.build({ wsDir: w.ws, roleId: roleB, memory }).count, 0, 'role B cannot read role A workspace')
+})
+
+test('H1.4 production host → real Session request: formed impression and hint reach actual messages, withdrawal clears next request', async (t) => {
+  const w = world(t)
+  const host = productionHost(w)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-h14-wire-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const config = await imp('config.js')
+  config.initDataDir(dir)
+  config.getConfig().provider = { type: 'mock', model: 'mock' }
+  config.getConfig().languageGuard = false
+  const mod = await imp('core/session.js')
+  mod.setLifeBlocks(host.life)
+  try {
+    assert.equal(w.apply({ note: '他特别喜欢吃辣' }).ok, true)
+    assert.equal(w.apply({ note: '他爱吃辣，也愿意尝试不同川菜' }).ok, true)
+    const session = new mod.Session({ id: w.role, name: '莱莎', persona: '你是莱莎，记得相处中的观察。', systemPrompt: '', systemReplace: false, worldInfo: [] })
+    const requests = []
+    session.provider.chat = async (request) => {
+      requests.push(structuredClone(request.messages))
+      return { content: '那可以找家川菜馆。', toolCalls: [] }
+    }
+    const input = '周末一起去吃川菜怎么样？'
+    await session.send(input)
+    assert.ok(requests.length >= 1)
+    const messages = requests[0]
+    assert.equal(messages[0].role, 'system')
+    const system = messages[0].content
+    assert.ok(system.includes('【你对他已经形成的印象'), 'formed impression block in actual request system message')
+    assert.ok(system.includes('[已形成·2次]'), 'formed count from production host')
+    assert.ok(system.includes('他爱吃辣，也愿意尝试不同川菜'), 'latest positive observation reaches request')
+    assert.ok(!system.includes('[待确认·相反]'), 'intensifier pair is not misprojected as conflict')
+    assert.ok(system.includes('【印象提醒】') && system.includes('已经形成'), 'formed hint reaches actual request')
+    assert.equal(messages.at(-1).role, 'user')
+    assert.match(messages.at(-1).content, /周末一起去吃川菜怎么样/)
+
+    const removed = w.apply({ remove: '辣' })
+    assert.equal(removed.ok, true)
+    assert.ok(removed.removed >= 2)
+    const beforeSecond = requests.length
+    await session.send(input)
+    assert.ok(requests.length > beforeSecond, 'second turn produced another actual provider request')
+    const afterMessages = requests.at(-1)
+    const afterSystem = afterMessages[0].content
+    assert.ok(!afterSystem.includes('【你对他已经形成的印象'), 'withdrawn impression block gone from next actual request')
+    assert.ok(!afterSystem.includes('【印象提醒】'), 'withdrawn hint gone from next actual request')
+    assert.ok(!afterSystem.includes('他特别喜欢吃辣') && !afterSystem.includes('愿意尝试不同川菜'))
+    assert.equal(afterMessages.at(-1).role, 'user')
+  } finally { mod.setLifeBlocks(null) }
 })
