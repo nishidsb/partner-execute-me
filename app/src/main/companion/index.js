@@ -481,6 +481,16 @@ function lifeBlocksNow (roleId, userText, context = {}) {
      0.46.75 追加：recentVoices 收入 reply（assistant 链同步记账）——同日 13:24/13:25
      他连发两条消息，第二条回复把第一条的开头内容几乎原样又讲了一遍。 */
   try {
+    const rm = require('./relationMemory').build({
+      wsDir: ws,
+      roleId: id,
+      userText,
+      memory: require('./memory')
+    })
+    if (rm.block) blocks.impressionMemory = rm.block
+    if (rm.hint) blocks.impressionHint = rm.hint
+  } catch { }
+  try {
     const rv = scope.active ? (inner.recentVoices(4, 30 * 60 * 1000) || []).map((s) => String(s || '').trim()).filter(Boolean) : []
     if (rv.length) {
       blocks.justsaid = '【你最近几分钟内说过的话——主动搭话、自言自语、和你上一条回复的原文（历史话语，不证明他此刻的位置或是否听见）】\n' + rv.join('\n') +

@@ -504,6 +504,9 @@ export class Session {
       if (life.sharedExperience) pushDynamic(String(life.sharedExperience))
       if (life.styleFewShot) pushDynamic(String(life.styleFewShot), '2d')
       if (life.observedToday) pushDynamic(String(life.observedToday))
+      // H1.4 impression projection (read-only, source-attributed, revocable; dynamic only)
+      if (life.impressionMemory) pushDynamic(String(life.impressionMemory))
+      if (life.impressionHint) pushDynamic(String(life.impressionHint))
     }
     const hits = this.worldHits(userText)
     if (hits.length) pushDynamic('【世界观资料】\n' + hits.join('\n'))
