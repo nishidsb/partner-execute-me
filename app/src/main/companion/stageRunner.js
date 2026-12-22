@@ -1494,7 +1494,9 @@ function create (deps) {
     let attempt = null
     const ws0 = dir || actDir()
     try {
-      let attCur = (cur && cur.status === 'paused') ? cur : null
+      /* 未完成的轻歇（paused daze 等）仍挂着原稿指针时，attempt 要读原暂停稿，
+         否则失败链会被误当成已清零，下一场绕过尚未用掉的轻歇直接恢复写作。 */
+      let attCur = (cur && cur.status === 'paused' && cur.kind === 'write') ? cur : null
       if (!attCur) {
         const rid = (() => { try { return String((deps.roleId && deps.roleId()) || '') } catch { return '' } })()
         if (rid) attCur = actRaw.deferredWrite?.(ws0, rid, false, now()) || null

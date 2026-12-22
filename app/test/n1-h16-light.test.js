@@ -139,10 +139,12 @@ test('H1.6-light stageRunner 真路径: 第二败后 runSession 真的做一场�
   assert.equal(deferred.status, 'paused')
   assert.equal(deferred.pauseWhy, 'empty-output')
   assert.equal(deferred.progress.text, pre.progress.text, '进度原文未被轻歇改动')
-  // 2 小时窗内：仍由轻歇模式缓着，不会原样重试同一份稿子
+  // 2 小时窗内：真正完成一次轻歇后转入到点前的等待，不会原样重试或反复轻歇
   const still = feedback.build({ wsDir: ws, now: clock + 1000, current: deferred })
-  assert.equal(still.mode, 'light')
+  assert.equal(still.mode, 'wait')
+  assert.equal(still.why, 'write-backoff-wait')
   assert.equal(still.hold, true)
+  assert.equal(still.retryAt, f2 + feedback.LIGHT_BACKOFF_MS)
   // 到点：反馈不再 hold，既有 resumeCandidate 仍接回同一份稿子
   const retryAt = still.retryAt
   const due = feedback.build({ wsDir: ws, now: retryAt, current: deferred })

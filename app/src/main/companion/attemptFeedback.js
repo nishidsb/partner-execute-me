@@ -46,6 +46,7 @@ const LABELS = {
   shelve: '连着几场都没写成，这份稿子先放一放；写下的还在，等有新想法再接着来'
 }
 const WHY = { wait: 'write-retry-wait', light: 'write-backoff-light', shelve: 'write-shelved' }
+const RESTED_LABEL = '两场没写成后已经歇过一口气，现在先安心等到点再回去试；稿子还在原处'
 
 function neutral (extra) {
   return Object.assign({ hold: false, streak: 0, mode: '', retryAt: 0, activityId: '', why: '', label: '', due: false, dueNote: '', abandon: false }, extra || {})
@@ -155,6 +156,21 @@ function streakOf ({ wsDir, current } = {}) {
 }
 
 /**
+ * H1.6-light-once：这次两连败之后，同一份稿子是否已经真正完成过一次轻歇。
+ * 只认既有 finish 行：kind=daze、status=done、deferredWriteId 指回原稿，且完成时间
+ * 落在最近一次失败与当前挂钟之间。未完成/被打断/异常/别稿的 daze 都不算。
+ */
+function restedAfterFailure ({ wsDir, activityId, lastFailAt, now }) {
+  const rows = collectFinishRows(wsDir, '')
+  if (!Array.isArray(rows)) return false
+  return rows.some((r) => {
+    if (!r || r.kind !== 'daze' || r.status !== 'done' || r.deferredWriteId !== activityId) return false
+    const at = Number(r.at) || 0
+    return at >= lastFailAt && at <= now
+  })
+}
+
+/**
  * @param {{wsDir?:string, now?:number, current?:object}} opts
  *   current 可传宿主已解析的 paused 写作业（例如经 activity.deferredWrite 取回的；
  *   attemptFeedback 只读它，不改它）。
@@ -184,6 +200,21 @@ function build (opts = {}) {
     return neutral({ activityId: cur.activityId, streak: s.streak, abandon: true, why: 'write-repeated-failures', label: ABANDON_LABEL })
   }
   if (t >= retryAt) return neutral({ activityId: cur.activityId, streak: s.streak, retryAt, due: true, dueNote: DUE_NOTES[mode] })
+  const rested = mode === 'light' && restedAfterFailure({ wsDir, activityId: cur.activityId, lastFailAt: s.lastFailAt, now: t })
+  if (rested) {
+    return {
+      hold: true,
+      streak: s.streak,
+      mode: 'wait',
+      retryAt,
+      activityId: cur.activityId,
+      why: 'write-backoff-wait',
+      label: RESTED_LABEL,
+      due: false,
+      dueNote: '',
+      abandon: false
+    }
+  }
   return {
     hold: true,
     streak: s.streak,

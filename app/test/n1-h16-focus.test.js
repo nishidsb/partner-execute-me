@@ -89,7 +89,8 @@ test('H1.6-focus: 轻歇后若只用 current 会把「问稿子」判成不相�
   assert.equal(blind.hold, false, '不传找回的稿子时只看 current=daze 会丢失余温')
   const fb = feedback.build({ wsDir: ws, now, current: behind })
   assert.equal(fb.hold, true)
-  assert.equal(fb.mode, 'light')
+  assert.equal(fb.mode, 'wait')
+  assert.equal(fb.why, 'write-backoff-wait')
   assert.equal(fb.activityId, id)
   assert.match(fb.label, /两场没写成|歇口气/)
   // 锚点 + 原等待说法 → 生活投影如实说出困难，且不冒充新内容
