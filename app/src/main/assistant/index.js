@@ -985,8 +985,9 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
     }
     /* question 作用面的真实消费者：这一轮不许在结尾再追问。
        （greeting 在 watch 的时间事件闸里，nudge 在 chatter 间隔里，proactive 在小屏自语里） */
+    const qGaming = (() => { try { return !!require('../companion/inferBus').singleton.isGamePeriod() } catch { return false } })()
     const qp = failedPrefScopes.has('question') ? { level: 'normal' }
-      : pref.allows(ws, 'question', Date.now(), { scene: pref.sceneNow({}) })
+      : pref.allows(ws, 'question', Date.now(), { scene: pref.liveSceneNow({ gaming: qGaming }) })
     if (qp.level === 'less') session.pushNotice('（他说过少追问：这一轮不要在结尾再问一句，也别追同一个话题。）')
     if (qp.level === 'more') session.pushNotice('（他希望多问一点：可以就他刚才说的细节多问一句。）')
     /* 0.89.0 A2：他对她成果的明确评价 → projects.feedback 落账（确定性提取，不猜语气）。

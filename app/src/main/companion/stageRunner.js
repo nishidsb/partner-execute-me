@@ -1462,7 +1462,7 @@ function create (deps) {
     try {
       let gaming = false
       try { gaming = !!spark.readGates().gameOn } catch { }
-      return require('./interactionPref').sceneNow({ gaming })
+      return require('./interactionPref').liveSceneNow({ gaming })
     } catch { return 'other' }
   }
 

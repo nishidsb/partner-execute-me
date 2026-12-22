@@ -140,6 +140,16 @@ function sceneNow (o) {
   return sceneOf({ hour: d.getHours(), weekday: d.getDay(), gaming: !!x.gaming, fullscreen: !!x.fullscreen })
 }
 
+/** 宿主实时场景：时钟 + 调用方给的 gaming + 真实全屏探测；探测失败保守按 false，保持原行为。 */
+function liveSceneNow (o) {
+  const x = o || {}
+  let fullscreen = x.fullscreen === true
+  if (!fullscreen) {
+    try { fullscreen = !!require('../fullscreen').isFull() } catch { fullscreen = false }
+  }
+  return sceneNow({ date: x.date, gaming: !!x.gaming, fullscreen })
+}
+
 /** 这条偏好是否适用于当前场景 */
 function appliesTo (item, scene) {
   const s = String((item && item.scene) || 'any')
@@ -379,6 +389,6 @@ module.exports = {
   sceneOf, sceneFromText, appliesTo,
   /* 0.92.0：sceneNow 补导出——assistant/index.js 的 question 作用面消费者在调
      pref.sceneNow({})，漏导出让那一行起整段 try 块每轮静默抛 TypeError（audit
-     0.92.0 实锤抓到）：相处偏好的场景判定与后面的成果反馈提取全被吞。 */
-  sceneNow
+    0.92.0 实锤抓到）：相处偏好的场景判定与后面的成果反馈提取全被吞。 */
+  sceneNow, liveSceneNow
 }

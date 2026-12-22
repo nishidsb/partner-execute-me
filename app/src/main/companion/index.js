@@ -599,7 +599,7 @@ let rhythmInst = null
 function proactivePreferenceNow () {
   try {
     const pref = require('./interactionPref')
-    return pref.allows(curWsDir, 'proactive', Date.now(), { scene: pref.sceneNow({ gaming: isGameHeavyNow() }) })
+    return pref.allows(curWsDir, 'proactive', Date.now(), { scene: pref.liveSceneNow({ gaming: isGameHeavyNow() }) })
   } catch { return { level: 'normal' } }
 }
 // Real welcome-back greetings are decided by the expression candidate lane
@@ -611,7 +611,7 @@ function greetingPreferenceNow () {
     const pref = require('./interactionPref')
     let gaming = false
     try { gaming = !!spark.readGates().gameOn } catch { }
-    return pref.allows(curWsDir, 'greeting', Date.now(), { scene: pref.sceneNow({ gaming }) })
+    return pref.allows(curWsDir, 'greeting', Date.now(), { scene: pref.liveSceneNow({ gaming }) })
   } catch { return { level: 'normal', mult: 1, item: null, scene: 'any' } }
 }
 function personaCadenceNow () {
@@ -748,7 +748,7 @@ function getWatch () {
         const pf = require('./interactionPref')
         let gaming = false
         try { gaming = !!spark.readGates().gameOn } catch { }
-        return pf.allows(curWsDir, scope, Date.now(), { scene: pf.sceneNow({ gaming }) })
+        return pf.allows(curWsDir, scope, Date.now(), { scene: pf.liveSceneNow({ gaming }) })
       } catch { return { level: 'normal', mul: 1, scene: 'any' } }
     },
     // 0.58.2 合流：搭话合成一条线之后，看屏只看见不开口（note 照旧进记忆）
@@ -3024,7 +3024,7 @@ function getChatter () {
         const pf=require('./interactionPref')
         let gaming=false
         try { gaming=!!spark.readGates().gameOn } catch { }
-        return pf.allows(curWsDir, 'proactive', Date.now(), { scene: pf.sceneNow({ gaming }) })
+        return pf.allows(curWsDir, 'proactive', Date.now(), { scene: pf.liveSceneNow({ gaming }) })
       } catch { return {level:'normal'} }
     },
     audit: e => expressionDelivery.record({...e,role:curRoleId()}),
@@ -3054,7 +3054,7 @@ function getChatter () {
         const pf = require('./interactionPref')
         let gaming = false
         try { gaming = !!spark.readGates().gameOn } catch { }
-        const scene = pf.sceneNow({ gaming })
+        const scene = pf.liveSceneNow({ gaming })
         return pf.allows(curWsDir, 'nudge', Date.now(), { scene }).mult
       } catch { return 1 }
     },
@@ -3216,7 +3216,7 @@ function getCuriosity () {
         const pf = require('./interactionPref')
         let gaming = false
         try { gaming = !!spark.readGates().gameOn } catch { }
-        return pf.allows(curWsDir, 'proactive', Date.now(), { scene: pf.sceneNow({ gaming }) })
+        return pf.allows(curWsDir, 'proactive', Date.now(), { scene: pf.liveSceneNow({ gaming }) })
       } catch { return { level: 'normal', mult: 1 } }
     },
     displeasure: () => { try { return inner.displeasure() } catch { return 0 } },
