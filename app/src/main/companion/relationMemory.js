@@ -643,7 +643,21 @@ function formatTheme (theme, now) {
   return [primary, ...aux].join('\n')
 }
 
-function relevantHint (themes, userText) {
+// Stable projection (formed/tentative) and the reminder precedence are separate
+// questions. An active same-theme temporary row raises the *reminder* state to
+// temporary, while current/conflict keep their higher precedence and the
+// theme's data/display stay based on explicit evidence only.
+function reminderState (theme, now) {
+  const state = theme && theme.state
+  if (state === 'current' || state === 'conflict' || state === 'temporary') return state
+  if (state === 'formed' || state === 'tentative') {
+    const activeTemporary = Array.isArray(theme.rows) && theme.rows.some((r) => r && r.kind === 'temporary' && Number.isFinite(r.expiresAt) && r.expiresAt > now)
+    if (activeTemporary) return 'temporary'
+  }
+  return state
+}
+
+function relevantHint (themes, userText, now = Date.now()) {
   const q = String(userText || '')
   if (!q.trim()) return ''
   const qSignals = topicSignals(q)
@@ -657,21 +671,21 @@ function relevantHint (themes, userText) {
     const lexical = qCues.filter((c) => hay.includes(String(c).toLowerCase())).length
     const conceptual = (t.conceptIds || []).filter((id) => qConceptIds.has(id)).length * 4
     const hits = lexical + conceptual
-    return { t, hits }
+    return { t, hits, state: reminderState(t, now) }
   }).filter((x) => x.hits > 0).sort((a, b) => {
     const rank = { current: 7, conflict: 6, temporary: 5, formed: 4, tentative: 3, speculative: 2, legacy: 1 }
-    return (rank[b.t.state] - rank[a.t.state]) || (b.hits - a.hits)
+    return (rank[b.state] - rank[a.state]) || (b.hits - a.hits)
   }).slice(0, 2)
   if (!scored.length) return ''
   const parts = []
-  for (const { t } of scored) {
+  for (const { t, state } of scored) {
     if (parts.join('；').length >= HINT_LIMIT - 12) break
-    if (t.state === 'current') parts.push('这条印象已明确改口，按当前状态理解，旧偏好仅作历史')
-    else if (t.state === 'conflict') parts.push('关于这条他给过相反说法，先别当定论，自然确认一下')
-    else if (t.state === 'temporary') parts.push('这是他此刻的短期状态、只在有限时间内有效，自然照顾一下就好，别当成长期认识或定论')
-    else if (t.state === 'formed') parts.push('可以自然顾及这条已经形成的观察（但允许他哪天改主意）')
-    else if (t.state === 'speculative') parts.push('这只是你自己的推测、还没被明确证实，别当定论，也别专门提起')
-    else if (t.state === 'legacy') parts.push('这只是旧档案里没核实的记录，别当定论，也别专门提起')
+    if (state === 'current') parts.push('这条印象已明确改口，按当前状态理解，旧偏好仅作历史')
+    else if (state === 'conflict') parts.push('关于这条他给过相反说法，先别当定论，自然确认一下')
+    else if (state === 'temporary') parts.push('这是他此刻的短期状态、只在有限时间内有效，自然照顾一下就好，别当成长期认识或定论')
+    else if (state === 'formed') parts.push('可以自然顾及这条已经形成的观察（但允许他哪天改主意）')
+    else if (state === 'speculative') parts.push('这只是你自己的推测、还没被明确证实，别当定论，也别专门提起')
+    else if (state === 'legacy') parts.push('这只是旧档案里没核实的记录，别当定论，也别专门提起')
     else if (t.uncertain) parts.push('关于这条你还没把握，别当定论，也别专门提起')
     else parts.push('这只是你一次观察，别当定论，也别专门提起')
   }
@@ -699,7 +713,7 @@ function build (opts = {}) {
     '（这些是你自己从相处中写下的观察，不是采集数据。「已形成」只累计你在对方原话中能逐字核对的明确陈述；' +
     '单次、推测、短期状态和旧记录都不算，别把推测、临时状态或单次说法当成定论，也别编造没写过的印象。）\n' + lines.join('\n')
   if (block.length > BLOCK_LIMIT) block = block.slice(0, BLOCK_LIMIT - 1) + '…'
-  return { block, hint: relevantHint(themes, opts.userText || ''), themes, count: items.length }
+  return { block, hint: relevantHint(themes, opts.userText || '', now), themes, count: items.length }
 }
 
 function clusterGroups (items, now = Date.now()) {

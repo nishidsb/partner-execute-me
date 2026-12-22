@@ -112,11 +112,19 @@ function snapshotTree (root) {
 
 // Execute the production companion lifeBlocksNow callback itself (not a test
 // replacement) with the real memory/relation modules and synthetic workspace.
-function productionHost (w) {
+function productionHost (w, clock) {
+  // Optional controllable sandbox clock for expiry-boundary tests of the real
+  // lifeBlocksNow callback; production keeps using the real Date.
+  const SandboxDate = clock
+    ? class FakeDate extends Date {
+        constructor (...args) { if (args.length === 0) super(clock.now); else super(...args) }
+        static now () { return clock.now }
+      }
+    : Date
   const cards = [{ id: w.role, createdAt: Date.now() - 29 * 86400000 }]
   const workspaces = { [w.role]: w.ws }
   const sandbox = {
-    Date,
+    Date: SandboxDate,
     character: { get: () => cards[0], list: () => cards },
     dailyState: companionRequire('./daily-state'),
     sleepPolicy: companionRequire('./sleepPolicy'),
@@ -790,5 +798,207 @@ test('real pc_impression → host bridge → lifeBlocksNow → Session.send actu
     mod.setLifeBlocks(null)
     profileTool.setProfileBridge(null)
     config.getConfig().promptCacheLayout = previousLayout
+  }
+})
+
+test('mixed explicit+temporary: stable formed projection is unchanged, reminder follows effective temporary status across expiry, and inferred does not hijack formed', (t) => {
+  const base = Date.now(), expiresAt = base + TTL
+  const w = world(t)
+  const r1 = w.explicit('他喜欢喝咖啡', { observedAt: base })
+  const r2 = w.explicit('他习惯早上来一杯拿铁', { observedAt: base })
+  const r3 = w.apply({ note: '他今天有点不想喝咖啡', kind: 'temporary', quote: '今天有点不想喝咖啡' }, { turnText: '我今天有点不想喝咖啡。', observedAt: base, now: base })
+  for (const r of [r1, r2]) { assert.equal(r.ok, true); assert.equal(r.grantedKind, 'explicit'); assert.equal(r.downgraded, false) }
+  assert.equal(r3.ok, true); assert.equal(r3.grantedKind, 'temporary'); assert.equal(r3.downgraded, false)
+  const doc = source.document(w.read(), source.scope(w.role, w.ws))
+  assert.deepEqual(doc.items.map(i => i.source.evidence.kind), ['explicit', 'explicit', 'temporary'])
+  assert.equal(doc.items[2].source.evidence.expiresAt, expiresAt)
+  const input = '要喝咖啡吗？'
+  const themeOf = (out) => out.themes.find(x => x.conceptIds.includes('coffee'))
+  const inWindow = relation.build({ wsDir: w.ws, roleId: w.role, userText: input, memory, now: base + 60 * 1000 })
+  const activeTheme = themeOf(inWindow)
+  assert.ok(activeTheme, JSON.stringify(inWindow.themes))
+  // Stable data and count still follow explicit only.
+  assert.equal(activeTheme.state, 'formed'); assert.equal(activeTheme.count, 2); assert.equal(activeTheme.distinct, 2)
+  assert.deepEqual(activeTheme.counts, { explicit: 2, temporary: 1, inferred: 0, legacy: 0 })
+  assert.deepEqual(activeTheme.rows.map(r => r.kind).sort(), ['explicit', 'explicit', 'temporary'])
+  // Block still shows both stable and short-term lines.
+  assert.ok(inWindow.block.includes('[已形成·2次]'), inWindow.block)
+  assert.ok(inWindow.block.includes('[短期状态·别当长期]'), inWindow.block)
+  assert.ok(inWindow.block.includes('他今天有点不想喝咖啡'), inWindow.block)
+  assert.ok(inWindow.block.includes('他喜欢喝咖啡') && inWindow.block.includes('他习惯早上来一杯拿铁'))
+  assert.ok(inWindow.block.length <= relation.BLOCK_LIMIT)
+  // Reminder uses the effective temporary state instead of the formed wording.
+  assert.ok(inWindow.hint.includes('短期状态') && inWindow.hint.includes('别当成长期'), inWindow.hint)
+  assert.ok(!inWindow.hint.includes('已经形成') && !inWindow.hint.includes('可以自然顾及'), inWindow.hint)
+  assert.ok(inWindow.hint.length <= relation.HINT_LIMIT)
+  // 1ms before expiry is still the short-term reminder.
+  const edge = relation.build({ wsDir: w.ws, roleId: w.role, userText: input, memory, now: expiresAt - 1 })
+  const edgeTheme = themeOf(edge)
+  assert.equal(edgeTheme.state, 'formed'); assert.deepEqual(edgeTheme.counts, { explicit: 2, temporary: 1, inferred: 0, legacy: 0 })
+  assert.ok(edge.block.includes('[已形成·2次]') && edge.block.includes('[短期状态·别当长期]'))
+  assert.ok(edge.hint.includes('短期状态') && edge.hint.includes('别当成长期') && !edge.hint.includes('已经形成'), edge.hint)
+  // At expiresAt the temporary row and short-term reminder are gone; explicit formed reminder returns.
+  const expired = relation.build({ wsDir: w.ws, roleId: w.role, userText: input, memory, now: expiresAt })
+  const expiredTheme = themeOf(expired)
+  assert.equal(expiredTheme.state, 'formed'); assert.equal(expiredTheme.count, 2); assert.equal(expiredTheme.distinct, 2)
+  assert.deepEqual(expiredTheme.counts, { explicit: 2, temporary: 0, inferred: 0, legacy: 0 })
+  assert.deepEqual(expiredTheme.rows.map(r => r.kind), ['explicit', 'explicit'])
+  assert.ok(expired.block.includes('[已形成·2次]') && expired.block.includes('他喜欢喝咖啡') && expired.block.includes('他习惯早上来一杯拿铁'))
+  assert.ok(!expired.block.includes('[短期状态·别当长期]') && !expired.block.includes('他今天有点不想喝咖啡'))
+  assert.equal(expired.hint, '【印象提醒】可以自然顾及这条已经形成的观察（但允许他哪天改主意）。')
+  assert.ok(!expired.hint.includes('短期状态') && !expired.hint.includes('别当成长期'))
+  // No stale result is cached: a fresh read back inside the window is short-term again.
+  const again = relation.build({ wsDir: w.ws, roleId: w.role, userText: input, memory, now: base + 60 * 1000 })
+  assert.ok(again.hint.includes('短期状态') && !again.hint.includes('已经形成'), again.hint)
+  assert.ok(again.block.includes('[短期状态·别当长期]'))
+
+  // Tentative explicit + active temporary also uses the temporary reminder.
+  const wT = world(t)
+  assert.equal(wT.explicit('他喜欢喝咖啡', { observedAt: base }).grantedKind, 'explicit')
+  assert.equal(wT.apply({ note: '他今天有点不想喝咖啡', kind: 'temporary', quote: '今天有点不想喝咖啡' }, { turnText: '我今天有点不想喝咖啡。', observedAt: base, now: base }).grantedKind, 'temporary')
+  const tentative = relation.build({ wsDir: wT.ws, roleId: wT.role, userText: input, memory, now: base + 1000 })
+  const tTheme = themeOf(tentative)
+  assert.equal(tTheme.state, 'tentative'); assert.equal(tTheme.count, 1); assert.equal(tTheme.distinct, 1)
+  assert.deepEqual(tTheme.counts, { explicit: 1, temporary: 1, inferred: 0, legacy: 0 })
+  assert.ok(tentative.block.includes('[仅一次·别当定论]') && tentative.block.includes('[短期状态·别当长期]'), tentative.block)
+  assert.ok(tentative.hint.includes('短期状态') && tentative.hint.includes('别当成长期'), tentative.hint)
+  assert.ok(!tentative.hint.includes('一次观察') && !tentative.hint.includes('已经形成'), tentative.hint)
+
+  // Formed explicit + inferred auxiliary (no active temporary) keeps the formed reminder.
+  const w2 = world(t)
+  assert.equal(w2.explicit('他喜欢喝咖啡').grantedKind, 'explicit')
+  assert.equal(w2.explicit('他习惯早上来一杯拿铁').grantedKind, 'explicit')
+  assert.equal(w2.inferred('他可能有点喝腻咖啡了').grantedKind, 'inferred')
+  const withInferred = relation.build({ wsDir: w2.ws, roleId: w2.role, userText: input, memory, now: base + 1000 })
+  const iTheme = themeOf(withInferred)
+  assert.equal(iTheme.state, 'formed'); assert.equal(iTheme.count, 2); assert.equal(iTheme.distinct, 2)
+  assert.deepEqual(iTheme.counts, { explicit: 2, temporary: 0, inferred: 1, legacy: 0 })
+  assert.ok(withInferred.block.includes('[已形成·2次]') && withInferred.block.includes('[只是推测·未核实]'))
+  assert.ok(withInferred.hint.includes('已经形成') && withInferred.hint.includes('可以自然顾及'), withInferred.hint)
+  assert.ok(!withInferred.hint.includes('短期状态') && !withInferred.hint.includes('别当成长期') && !withInferred.hint.includes('推测'), withInferred.hint)
+
+  // Legacy v1 auxiliary rows also never hijack explicit tentative/formed reminders.
+  const wL = world(t)
+  fs.mkdirSync(path.dirname(wL.file), { recursive: true })
+  fs.writeFileSync(wL.file, buildV1(wL, [{ date: '2026-12-01', text: '他喜欢喝咖啡' }]), 'utf8')
+  assert.equal(wL.explicit('他习惯早上来一杯拿铁').grantedKind, 'explicit')
+  const legacyOne = relation.build({ wsDir: wL.ws, roleId: wL.role, userText: input, memory, now: base + 1000 })
+  const lt1 = themeOf(legacyOne)
+  assert.equal(lt1.state, 'tentative'); assert.deepEqual(lt1.counts, { explicit: 1, temporary: 0, inferred: 0, legacy: 1 })
+  assert.ok(legacyOne.hint.includes('一次观察') && !legacyOne.hint.includes('旧档案') && !legacyOne.hint.includes('短期状态'), legacyOne.hint)
+  assert.equal(wL.explicit('他每天早上都要喝手冲咖啡').grantedKind, 'explicit')
+  const legacyTwo = relation.build({ wsDir: wL.ws, roleId: wL.role, userText: input, memory, now: base + 1000 })
+  const lt2 = themeOf(legacyTwo)
+  assert.equal(lt2.state, 'formed'); assert.equal(lt2.count, 2); assert.deepEqual(lt2.counts, { explicit: 2, temporary: 0, inferred: 0, legacy: 1 })
+  assert.ok(legacyTwo.block.includes('[已形成·2次]') && legacyTwo.block.includes('[旧记录·未核实]'))
+  assert.ok(legacyTwo.hint.includes('已经形成') && legacyTwo.hint.includes('可以自然顾及'), legacyTwo.hint)
+  assert.ok(!legacyTwo.hint.includes('旧档案') && !legacyTwo.hint.includes('短期状态') && !legacyTwo.hint.includes('别当成长期'), legacyTwo.hint)
+})
+
+test('mixed reminder ranking: formed+temporary ranks by temporary before ordinary formed, keeps max 2 and HINT_LIMIT; current/conflict keep precedence', (t) => {
+  const base = Date.now()
+  const w = world(t)
+  for (const note of ['他喜欢喝咖啡', '他习惯早上来一杯拿铁', '他特别喜欢吃甜食', '他实在太喜欢甜点了', '他喜欢听爵士乐', '他习惯放轻快的音乐']) {
+    const r = w.explicit(note, { observedAt: base }); assert.equal(r.ok, true); assert.equal(r.grantedKind, 'explicit')
+  }
+  const tr = w.apply({ note: '他今天有点不想喝咖啡', kind: 'temporary', quote: '今天有点不想喝咖啡' }, { turnText: '我今天有点不想喝咖啡。', observedAt: base, now: base })
+  assert.equal(tr.grantedKind, 'temporary'); assert.equal(tr.downgraded, false)
+  const query = '喝咖啡配甜食的时候听点音乐怎么样？'
+  const out = relation.build({ wsDir: w.ws, roleId: w.role, userText: query, memory, now: base + 60 * 1000 })
+  const coffee = out.themes.find(x => x.conceptIds.includes('coffee'))
+  const sweets = out.themes.find(x => x.conceptIds.includes('sweets'))
+  const music = out.themes.find(x => x.conceptIds.includes('music'))
+  assert.ok(coffee && sweets && music, JSON.stringify(out.themes.map(t => [t.conceptIds, t.state, t.count, t.counts])))
+  assert.equal(coffee.state, 'formed'); assert.deepEqual(coffee.counts, { explicit: 2, temporary: 1, inferred: 0, legacy: 0 })
+  assert.equal(sweets.state, 'formed'); assert.equal(sweets.count, 2); assert.equal(music.state, 'formed'); assert.equal(music.count, 2)
+  assert.ok(out.hint.length <= relation.HINT_LIMIT, out.hint)
+  assert.equal(out.hint.split('；').length, 2, 'at most two reminders emitted: ' + out.hint)
+  assert.ok(out.hint.includes('短期状态') && out.hint.includes('别当成长期'), out.hint)
+  assert.ok(out.hint.includes('已经形成'), out.hint)
+  assert.ok(out.hint.indexOf('短期状态') < out.hint.indexOf('已经形成'), 'effective temporary reminder sorts before ordinary formed: ' + out.hint)
+  assert.equal((out.hint.match(/已经形成/g) || []).length, 1, 'only one of the two ordinary formed themes fits the two-reminder budget: ' + out.hint)
+  // At expiry the coffee theme reverts to formed and no temporary reminder is emitted.
+  const expired = relation.build({ wsDir: w.ws, roleId: w.role, userText: query, memory, now: base + 60 * 1000 + TTL })
+  assert.ok(!expired.hint.includes('短期状态') && !expired.hint.includes('别当成长期'), expired.hint)
+  assert.ok(expired.hint.includes('已经形成'), expired.hint)
+  assert.equal(expired.hint.split('；').length, 2, expired.hint)
+
+  // Current and conflict outrank active temporary; their reminders stay unchanged.
+  const wCur = world(t)
+  assert.equal(wCur.explicit('他喜欢喝咖啡', { observedAt: base }).grantedKind, 'explicit')
+  assert.equal(wCur.explicit('他以前喜欢喝咖啡，现在不喜欢了', { observedAt: base }).grantedKind, 'explicit')
+  assert.equal(wCur.apply({ note: '他今天有点不想喝咖啡', kind: 'temporary', quote: '今天有点不想喝咖啡' }, { turnText: '我今天有点不想喝咖啡。', observedAt: base, now: base }).grantedKind, 'temporary')
+  const cur = relation.build({ wsDir: wCur.ws, roleId: wCur.role, userText: '要喝咖啡吗？', memory, now: base + 1000 })
+  const curTheme = cur.themes.find(x => x.conceptIds.includes('coffee'))
+  assert.equal(curTheme.state, 'current'); assert.equal(curTheme.counts.temporary, 1)
+  assert.ok(cur.block.includes('[当前·不喜欢]') && cur.block.includes('[短期状态·别当长期]'), cur.block)
+  assert.ok(cur.hint.includes('明确改口') && cur.hint.includes('旧偏好仅作历史'), cur.hint)
+  assert.ok(!cur.hint.includes('短期状态') && !cur.hint.includes('别当成长期'), cur.hint)
+  const wCon = world(t)
+  assert.equal(wCon.explicit('他喜欢喝咖啡', { observedAt: base }).grantedKind, 'explicit')
+  assert.equal(wCon.explicit('他讨厌喝咖啡', { observedAt: base }).grantedKind, 'explicit')
+  assert.equal(wCon.apply({ note: '他今天有点不想喝咖啡', kind: 'temporary', quote: '今天有点不想喝咖啡' }, { turnText: '我今天有点不想喝咖啡。', observedAt: base, now: base }).grantedKind, 'temporary')
+  const con = relation.build({ wsDir: wCon.ws, roleId: wCon.role, userText: '要喝咖啡吗？', memory, now: base + 1000 })
+  const conTheme = con.themes.find(x => x.conceptIds.includes('coffee'))
+  assert.equal(conTheme.state, 'conflict'); assert.equal(conTheme.counts.temporary, 1)
+  assert.ok(con.block.includes('[待确认·相反]') && con.block.includes('[短期状态·别当长期]'), con.block)
+  assert.ok(con.hint.includes('先别当定论') && con.hint.includes('自然确认一下'), con.hint)
+  assert.ok(!con.hint.includes('短期状态') && !con.hint.includes('别当成长期'), con.hint)
+})
+
+test('production lifeBlocksNow → Session.send actual messages: formed+temporary reminder is short-term in window and restores formed at expiresAt', async (t) => {
+  const base = Date.now(), expiresAt = base + TTL
+  const w = world(t)
+  assert.equal(w.explicit('他喜欢喝咖啡', { observedAt: base }).grantedKind, 'explicit')
+  assert.equal(w.explicit('他习惯早上来一杯拿铁', { observedAt: base }).grantedKind, 'explicit')
+  const tr = w.apply({ note: '他今天有点不想喝咖啡', kind: 'temporary', quote: '今天有点不想喝咖啡' }, { turnText: '我今天有点不想喝咖啡。', observedAt: base, now: base })
+  assert.equal(tr.grantedKind, 'temporary'); assert.equal(tr.downgraded, false)
+  const clock = { now: base + 60 * 1000 }
+  const host = productionHost(w, clock)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-h14-et-mixed-wire-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const config = await imp('config.js')
+  config.initDataDir(dir)
+  config.getConfig().provider = { type: 'mock', model: 'mock' }
+  config.getConfig().languageGuard = false
+  const mod = await imp('core/session.js')
+  mod.setLifeBlocks(host.life)
+  try {
+    const session = new mod.Session({ id: w.role, name: '莱莎', persona: '你是莱莎，记得相处中的观察。', systemPrompt: '', systemReplace: false, worldInfo: [] })
+    const requests = []
+    session.provider.chat = async (request) => {
+      requests.push(structuredClone(request.messages))
+      return { content: '好，那就先不急着喝咖啡。', toolCalls: [] }
+    }
+    const input = '要喝咖啡吗？'
+    await session.send(input)
+    assert.ok(requests.length >= 1)
+    const activeMessages = requests.at(-1)
+    assert.equal(activeMessages[0].role, 'system')
+    const activeSystem = activeMessages[0].content
+    assert.ok(activeSystem.includes('[已形成·2次]'), 'formed stable line in actual request')
+    assert.ok(activeSystem.includes('[短期状态·别当长期]'), 'active temporary line in actual request')
+    assert.ok(activeSystem.includes('他喜欢喝咖啡') && activeSystem.includes('他习惯早上来一杯拿铁') && activeSystem.includes('他今天有点不想喝咖啡'))
+    const activeHint = (activeSystem.match(/【印象提醒】[^\n]*/) || [''])[0]
+    assert.ok(activeHint.includes('短期状态') && activeHint.includes('别当成长期'), activeHint)
+    assert.ok(!activeHint.includes('已经形成') && !activeHint.includes('可以自然顾及'), activeHint)
+    assert.equal(activeMessages.at(-1).role, 'user'); assert.match(activeMessages.at(-1).content, /要喝咖啡吗/)
+
+    clock.now = expiresAt
+    const before = requests.length
+    await session.send(input)
+    assert.ok(requests.length > before, 'next actual provider request captured')
+    const expiredMessages = requests.at(-1)
+    const expiredSystem = expiredMessages[0].content
+    assert.ok(expiredSystem.includes('[已形成·2次]'), 'formed stable line remains in next request')
+    assert.ok(expiredSystem.includes('他喜欢喝咖啡') && expiredSystem.includes('他习惯早上来一杯拿铁'))
+    assert.ok(!expiredSystem.includes('[短期状态·别当长期]'), 'expired temporary line gone from actual request')
+    assert.ok(!expiredSystem.includes('他今天有点不想喝咖啡'), 'expired temporary text gone from actual request')
+    const expiredHint = (expiredSystem.match(/【印象提醒】[^\n]*/) || [''])[0]
+    assert.equal(expiredHint, '【印象提醒】可以自然顾及这条已经形成的观察（但允许他哪天改主意）。')
+    assert.ok(!expiredHint.includes('短期状态') && !expiredHint.includes('别当成长期'))
+    assert.equal(expiredMessages.at(-1).role, 'user')
+  } finally {
+    mod.setLifeBlocks(null)
   }
 })
