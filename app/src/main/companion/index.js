@@ -6555,7 +6555,7 @@ function patchCompanionSettings (patch) {
     try { pet.setPaused(!!patch.petPaused) } catch { }
     bcast('pet:config', { petPaused: !!patch.petPaused })
   }
-  if (patch.petWalk != null || patch.petFullscreenHide != null) {
+  if (patch.petWalk != null || patch.petFullscreenHide != null || patch.petFurnitureOn != null || patch.petScale != null || patch.petPos != null) {
     try {
       pet.refreshBehavior()
       pet.setSuspended(require('../fullscreen').isFull())

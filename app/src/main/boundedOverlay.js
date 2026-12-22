@@ -8,6 +8,8 @@
  * - 拖拽期间允许平滑跨屏移动，松手后严格钳在宿主屏 bounds 内不漏 1px 到邻屏。
  */
 
+const { clampFullBodyAnchor } = require('./companion/anchorSafety')
+
 const STAGE_BASE_W = 300
 const STAGE_BASE_H = 520
 
@@ -77,11 +79,22 @@ function virtualUnion (displays) {
  * @param {{left:number,top:number,right:number,bottom:number}|null} [opts.extras] 渲染层上报的可见附属浮层全局并集
  * @param {boolean} [opts.dragging=false] 是否跨屏拖拽中
  */
-function computeBoundedRect ({ pos, scale = 1, displays = [], extras = null, dragging = false } = {}) {
+function computeBoundedRect ({ pos, scale = 1, displays = [], extras = null, dragging = false, isVideoTarget = false } = {}) {
   const sc = Number.isFinite(Number(scale)) && Number(scale) > 0.1 ? clamp(Number(scale), 0.25, 4) : 1
-  const anchor = (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) ? pos : defaultAnchor(displays)
-  const host = findDisplayForPoint(anchor, displays)
+  const rawAnchor = (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) ? pos : defaultAnchor(displays)
+  const host = findDisplayForPoint(rawAnchor, displays)
   const hostBounds = (host && host.bounds) || { x: 0, y: 0, width: 1920, height: 1080 }
+  const hostWork = (host && host.workArea) || hostBounds
+  // Unified whole-body safe anchor clamp: head (incl. 0008_01 +24% headroom)
+  // never crosses the display top and the stage never clips sideways.
+  const safe = clampFullBodyAnchor({
+    pos: rawAnchor,
+    workArea: hostWork,
+    displayBounds: hostBounds,
+    scale: sc,
+    isVideoTarget
+  })
+  const anchor = { x: safe.x, y: safe.y }
   const clampBox = dragging ? virtualUnion(displays) : hostBounds
 
   const stageW = Math.round(STAGE_BASE_W * sc)
@@ -139,7 +152,10 @@ function computeBoundedRect ({ pos, scale = 1, displays = [], extras = null, dra
     width: Math.round(Math.min(width, clampBox.width)),
     height: Math.round(Math.min(height, clampBox.height)),
     displayId: host ? host.id : null,
-    displayBounds: { ...hostBounds }
+    displayBounds: { ...hostBounds },
+    anchor,
+    fullH: safe.fullH,
+    headTop: safe.y - safe.fullH
   }
 }
 

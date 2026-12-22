@@ -75,7 +75,15 @@ function splitWords (s) {
 const diagnosticPermit = Symbol('local-diagnostic-output')
 const preparedPermit = Symbol('prepared-narration-output')
 function normalizeSayText (script) {
-  return String(script || '').replace(/【[^】]*】/g, '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, SAY_MAX_CHARS)
+  const out = []
+  const src = String(script || '')
+  // preserve legitimate titles like 【第一版·...】; strip stage directions
+  const stripped = src
+    .replace(/【([^】]*)】/g, (m, body) => (/^(?:第[一二三四五六七八九十0-9]+(?:版|章|卷|部|集|回))/.test(body) ? m : ' '))
+    .replace(/\[(?:action|expr|expression|actions|动作|行动|表情)\s*[:：][^\]]*\]/gi, ' ')
+    .replace(/<(?:pet_act|expr|exprs|expression|actions)[^>]*>[\s\S]*?<\/[^>]+>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+  return stripped.replace(/\s+/g, ' ').trim().slice(0, SAY_MAX_CHARS)
 }
 async function say ({ script, speech, vol, dmHold, returnEventId, continuityKind, awaitDisplay, source, traceId, diagnosticAudio, preparedVoice, permit, displayText, sourceCurrent } = {}) {
   try { if(typeof sourceCurrent==='function'&&sourceCurrent()!==true)return{displayed:false,suppressed:true,reason:'stale-source'} } catch { return{displayed:false,suppressed:true,reason:'stale-source'} }
@@ -95,11 +103,24 @@ async function say ({ script, speech, vol, dmHold, returnEventId, continuityKind
     if (require('./companion/presenceClaims').claimsReturn(raw) && !host.returnEventValid(returnEventId)) return { suppressed: true, reason: 'no-return-event' }
     }
   } catch { if (require('./companion/presenceClaims').claimsReturn(raw)) return { suppressed: true, reason: 'no-return-event' } }
-  // 【…】先播动作再出新气泡；<…> 气泡出现后接着播
+  // 0.98.53-rc.27-b39：正文内嵌动作/表情提取（【...】不再限 2 个，认不出的舞台描写也剥离）
   const lead = []
-  for (const m of raw.matchAll(/【([^】]*)】/g)) lead.push(...splitWords(m[1]))
+  const stageOfRaw = INLINE_PRESETS ? null : null
+  // 【...】必须先走 extractInlineAct 语义（保留正经标题）；simple bracket refs only as actions
+  for (const m of raw.matchAll(/【([^】]*)】/g)) {
+    const body = m[1]
+    if (/^(?:第[一二三四五六七八九十0-9]+(?:版|章|卷|部|集|回))/.test(body)) continue
+    if (INLINE_PRESETS.isStageDirectionBody(body)) continue // handled by extractInlineAct below
+    lead.push(...splitWords(body))
+  }
   const inline = []
   for (const m of raw.matchAll(/<([^>]*)>/g)) inline.push(...splitWords(m[1]))
+  // 0.98.53-rc.27-b39：pet_say 的内联标记（[action:] / [expr:] / 【动作:】 / <expr>）
+  // 由 extractInlineAct 统一提取为 cmd.lead，供渲染层即使在静音/纯字幕路径也执行。
+  try {
+    const inl = extractInlineAct(raw, { keepMarkers: false })
+    if (inl.actions && inl.actions.length) lead.push(...inl.actions)
+  } catch {}
   const text = normalizeSayText(raw)
   if (!text && !lead.length && !inline.length) throw new Error('script 里没有任何内容')
   // 一次说话会打断上一个没答的提问（与参考项目一致：新说/新问替换旧问题）
@@ -648,13 +669,18 @@ function moodActsIn (text, opts) {
  * （坐/站是状态机命令，不受闸）。被滤掉不报错——动作本来就是锦上添花。
  * 手动测试面板传 manual:true 豁免（点播就要响）。 */
 const ACT_GOV = { lastAt: {}, minute: [] }
-function governActions (words) {
+/** 0.98.53-rc.27-b39：聊天正文明确携带的动作/表情（flags.chat）放宽为每轮直接放行：
+ * 同词 5 分钟 / 每分钟 2 个的旧闸只拦高频背景自发反应，不再误杀当前轮对话里的动作表情。 */
+function governActions (words, flags) {
   const now = Date.now()
+  const bypass = !!(flags && (flags.chat === true || flags.manual === true))
   ACT_GOV.minute = ACT_GOV.minute.filter((t) => now - t < 60 * 1000)
   const out = []
   for (const w of words) {
-    if (ACT_GOV.minute.length >= 2) break
-    if (now - (ACT_GOV.lastAt[w] || 0) < 5 * 60 * 1000) continue
+    if (!bypass) {
+      if (ACT_GOV.minute.length >= 2) break
+      if (now - (ACT_GOV.lastAt[w] || 0) < 5 * 60 * 1000) continue
+    }
     ACT_GOV.lastAt[w] = now
     ACT_GOV.minute.push(now)
     out.push(w)
@@ -732,7 +758,7 @@ async function act (args = {}) {
   }
   if (sitResult) {
     // 坐/站/家具已由状态机接管；剩余的普通动作词过闸后照旧播
-    const restG = (args && args.manual) ? rest : governActions(rest)
+    const restG = (args && (args.manual || args.chat)) ? rest : governActions(rest, { chat: !!(args && args.chat) })
     if (restG.length) bcast('pet:cmd', { kind: 'act', actions: restG })
     return { played: list.filter((w) => !consumed.has(w) || restG.includes(w)), sit: sitResult, note: '坐/站/家具由状态机处理（持续姿态）' }
   }
@@ -741,7 +767,7 @@ async function act (args = {}) {
     bcast('pet:cmd', { kind: 'act', actions: list })
     return { played: list, note: '动作已开始播放（不等待播完）' }
   }
-  const governed = (args && args.manual) ? list : governActions(list)
+  const governed = (args && (args.manual || args.chat)) ? list : governActions(list, { chat: !!(args && args.chat) })
   if (!governed.length) {
     log('[petBridge] 动作闸收着了：' + list.join('/'))
     return { played: [], note: '动作太密/太重复，这次收着没播' }
@@ -902,52 +928,115 @@ const ACT_EN2ZH = {
   comfort: '抱抱', playful: '俏皮', invite: '邀请'
 }
 const actZhOf = (v) => ACT_EN2ZH[v] || null
+const INLINE_PRESETS = require('../shared/expression-presets')
 
 function extractInlineAct (text, opts) {
-  /* 0.52.2 keepMarkers（边说边演）：动作不再「回复一出就立刻全播」，而是按原位置
-   * 折叠成 ⟦act:词/词⟧ 标记留在正文里——朗读侧分句流水线念到哪段，动作就在那段开口时
-   * 执行（AIRI 内联动作标记思想）。text=带标记正文（气泡/朗读脚本用），clean=剥掉标记
-   * 的干净文本（历史/翻译/记账用，旧模式两者相同）。 */
   const keepMarkers = opts && opts.keepMarkers === true
   const repl = (words) => (keepMarkers && words && words.length) ? '⟦act:' + words.join('/') + '⟧' : ' '
   const actions = []
   let t = String(text || '')
   const zhOf = actZhOf
-  // 0.46.9 AgentAtelierR 同款：正文内嵌 [action:语义标签] / [action:grp_fg_106]（自动调用规则）。
-  // 标识符样的都剥掉并归一成 'action:xxx' 词（未知语义渲染层按 none 处理、不播也不显示），
-  // 非标识符（含空格/符号的普通方括号文本）原样保留不误伤。
+  const pushAct = (w) => { const v = String(w || '').trim(); if (v && !actions.includes(v)) actions.push(v) }
+  const pushExprWords = (raw) => {
+    for (const part of INLINE_PRESETS.splitExprList(raw)) {
+      const word = String(part || '').trim()
+      if (!word) continue
+      const isFacialAlias = !!INLINE_PRESETS.resolveExpression(word) && !INLINE_PRESETS.matchPresetIds(word).length
+      if (isFacialAlias) { pushAct(INLINE_PRESETS.resolveExpression(word)); continue }
+      const preset = INLINE_PRESETS.resolvePreset(word)
+      if (preset) { pushAct('preset:' + preset.id); continue }
+      const fx = INLINE_PRESETS.resolveExpression(word)
+      if (fx) { pushAct(fx); continue }
+      const zh = zhOf(word.toLowerCase())
+      if (zh) { pushAct(zh); continue }
+      if (/^grp_[a-z0-9_]+$/i.test(word)) { pushAct('action:' + word); continue }
+      if (/^drv:[\w.-]+$/i.test(word)) { pushAct('action:' + word); continue }
+      if (/^action:/i.test(word)) { pushAct(word); continue }
+      pushAct(word)
+    }
+  }
+  const pushActToken = (raw) => {
+    const word = String(raw || '').trim()
+    if (!word) return
+    const tagged = /^(?:动作|行动|行动)\s*[:：]\s*(.+)$/.exec(word)
+    if (tagged) {
+      const v = tagged[1].trim().toLowerCase()
+      const zh = zhOf(v)
+      if (zh) { pushAct(zh); return }
+      if (/^grp_/.test(v) || /^drv:/.test(v)) { pushAct('action:' + v); return }
+      if (/^[a-z_]+$/.test(v)) { pushAct('action:' + v); return }
+      pushAct(tagged[1].trim()); return
+    }
+    const exprTagged = /^(?:表情|神态)\s*[:：]\s*(.+)$/.exec(word)
+    if (exprTagged) { pushExprWords(exprTagged[1]); return }
+    if (/^action:/i.test(word)) { pushAct(word); return }
+    if (/^grp_[a-z0-9_]+$/i.test(word)) { pushAct('action:' + word); return }
+    if (/^drv:[\w.-]+$/i.test(word)) { pushAct('action:' + word); return }
+    if (/^facial_/i.test(word)) { pushAct(word); return }
+    if (/^preset:/i.test(word)) { pushAct(word); return }
+    const zh = zhOf(word.toLowerCase())
+    if (zh) { pushAct(zh); return }
+    if (/^[a-z_]+$/i.test(word)) { pushAct('action:' + word); return }
+    pushAct(word)
+  }
+  // 0.98.53-rc.27-b39：任意标识符样 [action:xxx]（含未知语义）一律剥掉，不显示成乱码；
+  // 非标识符（含空格/符号的普通方括号文本）原样保留不误伤（0.46.9 契约）。
   t = t.replace(/\[action\s*:\s*([^\[\]\r\n]+)\]/gi, (m, raw) => {
-    let v = String(raw || '').trim().toLowerCase()
-    // 0.71.1 认许愿驱动标签 drv:<id>（官方 gesture.json DriverDefs 实时驱动）
-    if (/^grp_[a-z0-9_]+$/.test(v) || /^[a-z_]+$/.test(v) || /^drv:[\w.-]+$/.test(v)) {
-      const zh = zhOf(v)
-      // 0.64.7 翻译命中下发纯中文词（渲染层 findAnim→SPINE_WORD_MAP 按姿态播），
-      // 带 action: 前缀会撞 playSemanticAction 的英文计划表查不到=不播
-      if (zh) { actions.push(zh); return repl([zh]) }
-      actions.push('action:' + v); return repl(['action:' + v])
+    const v = String(raw || '').trim()
+    const low = v.toLowerCase()
+    if (/^[a-z_][a-z0-9_]*$/i.test(low)) {
+      const zh = zhOf(low)
+      if (zh) { pushAct(zh); return repl([zh]) }
+      pushAct('action:' + low); return repl(['action:' + low])
+    }
+    if (/^grp_[a-z0-9_]+$/i.test(v) || /^drv:[\w.-]+$/i.test(low)) {
+      pushAct('action:' + v); return repl(['action:' + v])
+    }
+    if (/[+/,，、]/.test(v) && v.split(/[+/,，、]/).every((x) => /^(?:[a-z_][\w.-]*|drv:[\w.-]+)$/i.test(x.trim()))) {
+      const before = actions.length
+      const parts = v.split(/[+/,，、]/).filter(Boolean)
+      for (const p of parts) {
+        const pv = p.trim()
+        const preset = INLINE_PRESETS.resolvePreset(pv)
+        if (preset && !/^drv:/i.test(pv)) pushAct('preset:' + preset.id)
+        else if (/^drv:/i.test(pv)) pushAct('action:' + pv.toLowerCase())
+        else pushExprWords(pv)
+      }
+      return repl(actions.slice(before))
     }
     return m
   })
-  // 0.64.6 畸变全角标签：【动作:acknowledge】——模型把半角 [action:xxx] 写成全角【】，
-  // 旧正则不认，标签原样漏进聊天记录（11-14 实锤多条）。认出即映射剥掉（动作词同 0.46.9 规则）。
-  t = t.replace(/【\s*(?:动作|行动)\s*[:：]\s*([^\【】\s]+)\s*】/gi, (m, raw) => {
-    let v = String(raw || '').trim().toLowerCase()
-    if (/^grp_[a-z0-9_]+$/.test(v) || /^[a-z_]+$/.test(v) || /^drv:[\w.-]+$/.test(v)) {
-      const zh = zhOf(v)
-      if (zh) { actions.push(zh); return repl([zh]) }
-      actions.push('action:' + v); return repl(['action:' + v])
-    }
-    return m
+  // 0.98.53-rc.27-b39：[expr:...] [expression:...] [表情:...]
+  t = t.replace(/\[(?:expr|expression|表情|神态)\s*[:：]\s*([^\[\]\r\n]+)\]/gi, (m, raw) => {
+    const before = actions.length
+    pushExprWords(raw)
+    return repl(actions.slice(before))
   })
-  // 0.46.43 畸变裸标签：模型偶尔把 [action:shy] 写丢前缀成 [shy]，正文原样漏出
-  //（11-04 15:36 实锤「う……当たり。[shy]」）。只认 11 个正牌语义标签的裸写，
-  // 命中按同义动作处理并剥掉（她本意是想演）；其它方括号词原样保留不误伤。
+  // 0.46.43 畸变裸标签（0.64.7 回归）：模型偶尔把 [action:shy] 写丢前缀成 [shy]，
+  // 只认 11 个正牌语义标签的裸写，其它方括号词（[mock]/markdown）一律不碰。
   t = t.replace(/\[\s*(acknowledge|disagree|think|explain|excited|wave|shy|surprised|comfort|playful|invite)\s*\]/gi, (m, v) => {
     const zh = zhOf(String(v).toLowerCase())
-    if (zh) { actions.push(zh); return repl([zh]) }
+    if (zh) { pushAct(zh); return repl([zh]) }
     const act = String(v).toLowerCase()
-    actions.push('action:' + act)
+    pushAct('action:' + act)
     return repl(['action:' + act])
+  })
+  // 0.98.53-rc.27-b39：【动作:...】/【行动:...】（全角畸变）——含未知标识符一律剥掉
+  t = t.replace(/【\s*(?:动作|行动)\s*[:：]\s*([^\【】\r\n]+)\s*】/gi, (m, raw) => {
+    const v = String(raw || '').trim()
+    const low = v.toLowerCase()
+    if (/^[a-z_][a-z0-9_]*$/i.test(low)) {
+      const zh = zhOf(low)
+      if (zh) { pushAct(zh); return repl([zh]) }
+      pushAct('action:' + low); return repl(['action:' + low])
+    }
+    if (/^grp_[a-z0-9_]+$/i.test(v) || /^drv:[\w.-]+$/i.test(low)) { pushAct('action:' + v); return repl(['action:' + v]) }
+    return m
+  })
+  t = t.replace(/【\s*(?:表情|神态)\s*[:：]\s*([^【】\r\n]+)\s*】/gi, (m, raw) => {
+    const before = actions.length
+    pushExprWords(raw)
+    return repl(actions.slice(before))
   })
   /* 0.46.13 舞台指示兜底映射（用户两天第三次「手势还是没动」后的换路打法）：
    * 模型（deepseek 系、日语人格）在正文里写的是【少し照れる】【少し首をかしげる】
@@ -1009,42 +1098,62 @@ function extractInlineAct (text, opts) {
      * （她的真实习惯是【日本語舞台指示】——顔を上げて/目を逸らす这类动词高频出现）。 */
   ]
   for (const [re, w] of WISH_ACT_MAP) STAGE_DIR_ACTIONS.push([re, w])
-  let stageDirCount = 0
-  t = t.replace(/【([^【】]{1,14})】/g, (m, body) => {
-    if (stageDirCount >= 2) return m
+  // 0.98.53-rc.27-b39：【...】舞台指示不再有 14 字/前 2 个限制：
+  // 凡属角色动作/神态/表情描写的【...】一律提取动作与表情语义并从正文剥离；
+  // 正经标题/书名（【第一版·...】等）保留不误剥。
+  t = t.replace(/【([^【】]*)】/g, (m, body) => {
+    if (INLINE_PRESETS.isTitleBody(body)) return m
+    const before = actions.length
+    let staged = false
     for (const [re, w] of STAGE_DIR_ACTIONS) {
-      if (re.test(body)) { actions.push(w); stageDirCount++; return repl([w]) }
+      if (re.test(body)) {
+        if (/^action:/.test(w) && /[+]/.test(w)) pushAct(w)
+        else if (/^action:/.test(w)) pushAct(zhOf(w.slice(7)) || w)
+        else pushAct(w)
+        staged = true
+        break
+      }
     }
-    return m
-  })
-  /* 0.64.2 长旁白（≥15 字）——「文字间表达动作」是主人拍板保留的价值（11-14，
-   * 参考优秀案例：台词之间穿插中文旁白写具体动作神态）。长旁白**原文保留**进气泡与
-   * 聊天记录（TTS 侧自行剥【…】不念），但里面的动作关键词仍触发一次动作，
-   * 让身体与文字同在。字数上限闸（stageDirCount）与短指示共用。 */
-  t = t.replace(/【([^【】]{15,})】/g, (m, body) => {
-    if (stageDirCount >= 2) return m
-    for (const [re, w] of STAGE_DIR_ACTIONS) {
-      if (re.test(body)) { actions.push(w); stageDirCount++; break }
+    if (!staged) {
+      const fx = INLINE_PRESETS.resolveExpression(body)
+      if (fx) pushAct(fx)
+      for (const id of INLINE_PRESETS.matchPresetIds(body)) pushAct('preset:' + id)
     }
+    if (actions.length > before) return repl(actions.slice(before))
+    if (INLINE_PRESETS.isStageMarkerBody(body)) return ' '
     return m
   })
   // 带标准 <actions> 包装的（容许漏写收尾标签）
   t = t.replace(/<pet_act>\s*<actions>([\s\S]*?)<\/actions>\s*(?:<\/pet_act>)?/gi, (m, body) => {
     const w = parseActWords(body)
-    if (w.length) actions.push(...w)
-    return repl(w)
+    const before = actions.length
+    for (const x of w) pushActToken(x)
+    return repl(actions.slice(before).length ? actions.slice(before) : w)
   })
   // 裸 <pet_act>坐下</pet_act> / <pet_act>【坐下】【摇头】</pet_act>
   t = t.replace(/<pet_act>([\s\S]*?)<\/pet_act>/gi, (m, body) => {
     const w = parseActWords(body)
-    if (w.length) actions.push(...w)
-    return repl(w)
+    const before = actions.length
+    for (const x of w) pushActToken(x)
+    return repl(actions.slice(before).length ? actions.slice(before) : w)
   })
-  // 漏了收尾标签的残尾巴（<pet_act> 开头直到文本末尾）
+  // <expr>...</expr> / <expression>...</expression> / <actions>...</actions>
+  t = t.replace(/<(?:expr|exprs|expression|actions)>([\s\S]*?)<\/(?:expr|exprs|expression|actions)>/gi, (m, body) => {
+    const before = actions.length
+    pushExprWords(body)
+    return repl(actions.slice(before))
+  })
+  // 漏了收尾标签的残尾巴（<pet_act>/<expr> 开头直到文本末尾）
   t = t.replace(/<pet_act>\s*(?:<actions>)?([\s\S]*)$/i, (m, body) => {
     const w = parseActWords(body)
-    if (w.length) actions.push(...w)
-    return repl(w)
+    const before = actions.length
+    for (const x of w) pushActToken(x)
+    return repl(actions.slice(before).length ? actions.slice(before) : w)
+  })
+  t = t.replace(/<(?:expr|exprs|expression)>([\s\S]*)$/i, (m, body) => {
+    const before = actions.length
+    pushExprWords(body)
+    return repl(actions.slice(before))
   })
   t = t.replace(/\s{2,}/g, ' ').trim()
   // 0.64.7 出口统一翻译：STAGE_DIR 等路径仍直接产 action:english（如【少し照れる】→

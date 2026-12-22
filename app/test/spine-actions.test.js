@@ -93,25 +93,33 @@ test('petBridge.extractInlineAct: 【…】舞台指示映射成动作并剥掉�
   // 中文舞台指示也认
   const r4 = pb.extractInlineAct('【微笑】そうだね')
   assert.deepEqual(r4.actions, ['轻笑'])
-  // 每条回复最多取 2 个（动作闸之外的第二道限），超出的保留原文
+  // 0.98.53-rc.27-b39：不再限制每条回复最多 2 个——舞台指示全量提取并剥离
   const r5 = pb.extractInlineAct('【害羞】【点头】【思考】三连')
-  assert.equal(r5.actions.length, 2)
-  assert.ok(r5.text.includes('【思考】'), '超限的舞台指示不剥')
+  assert.equal(r5.actions.length, 3)
+  assert.equal(r5.actions[0], '害羞')
+  assert.equal(r5.actions[2], '思考')
+  assert.equal(r5.text, '三连')
   // 0.46.14 补漏：真机 21:55 【少し笑う】没接住——「笑う」是最高频舞台指示必须在表
   const r7 = pb.extractInlineAct('変だった？【少し笑う】だから、たまに呼んでね。')
   assert.deepEqual(r7.actions, ['轻笑'])
   assert.ok(!r7.text.includes('少し笑う'), '【少し笑う】也要从正文剥掉')
 })
 
-test('petBridge.extractInlineAct: 长旁白（≥15字）文字保留 + 关键词仍触发动作（0.64.2）', () => {
+test('petBridge.extractInlineAct: 长旁白（≥15字）舞台描写也剥离 + 关键词仍触发动作（0.98.53-rc.27-b39）', () => {
   const pb = require(path.join(APP, 'src/main/petBridge.js'))
-  // 参考案例式旁白：>14 字，含动作关键词——文字必须留在正文里（主人拍板保留「文字间表达动作」），
-  // 关键词仍触发动画（身体与文字同在）；TTS 侧自行剥【…】不念
+  // 0.98.53-rc.27-b39：凡属角色动作/神态描写的【...】全量提取动作语义并从可见台词剥离
+  // （不再因 >14 字而把舞台描写漏进气泡/TTS/聊天记录）。
   const r1 = pb.extractInlineAct('わ、わかってるよ……！【她有些慌乱地抬手在发烫的脸颊旁扇了扇风，咬了咬下唇瞪了你一眼】無理してるわけじゃないから！')
-  assert.ok(r1.text.includes('她有些慌乱地抬手'), '长旁白文字要保留在正文里（0.64.2）')
+  assert.ok(!r1.text.includes('她有些慌乱地抬手'), '长旁白舞台描写要从正文剥离')
   assert.ok(r1.actions.length >= 1, '旁白里的动作关键词仍触发动作')
-  // 无关键词的长旁白也保留、不触发动作
+  assert.ok(r1.text.includes('無理してるわけじゃないから'))
+  // 无动作关键词的长旁白舞台描写同样剥离，不触发动作
   const r2 = pb.extractInlineAct('……【她转过目光，深吸了一口气把乱撞的心跳压回去，表情认真了几分】それで、行こう。')
-  assert.ok(r2.text.includes('她转过目光'))
+  assert.ok(!r2.text.includes('她转过目光'))
   assert.equal(r2.actions.length, 0)
+  assert.ok(r2.text.includes('それで、行こう。'))
+  // 正经标题/书名保护不误剥
+  const r3 = pb.extractInlineAct('【第一版·炼金工房】的故事')
+  assert.equal(r3.actions.length, 0)
+  assert.ok(r3.text.includes('第一版·炼金工房'))
 })

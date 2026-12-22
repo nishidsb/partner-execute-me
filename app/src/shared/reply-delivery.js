@@ -1,6 +1,13 @@
 ;(function(root){
  'use strict'
- function visible(text){return String(text||'').replace(/<(pet_act|tool_call)>[\s\S]*?<\/\1>/gi,'').replace(/⟦[^⟧]*⟧|【[^】]*】|<(?:listen|\/?tool_call)[^>]*>|\[action:[^\]]*\]|\[(?:acknowledge|disagree|think|explain|excited|wave|shy|surprised|comfort|playful|invite)\]/gi,'').trim()}
+ function visible(text){
+   let s=String(text||'').replace(/<(pet_act|tool_call)>[\s\S]*?<\/\1>/gi,'').replace(/<(pet_act|expr|exprs|actions)[^>]*>[\s\S]*?<\/\1>/gi,'').replace(/⟦[^⟧]*⟧|<(?:listen|\/?tool_call)[^>]*>|\[(?:action|expr|expression|actions|动作|行动|表情|神态)\s*[:：][^\]]*\]|\[(?:acknowledge|disagree|think|explain|excited|wave|shy|surprised|comfort|playful|invite)\]/gi,'')
+   let rt=null
+   try { rt=(typeof window!=='undefined'&&window.replyText)||root.replyText||null } catch {}
+   if(!rt){ try { if(typeof require==='function') rt=require('./reply-text') } catch {} }
+   if(rt&&typeof rt.stripStageMarks==='function') { try { s=rt.stripStageMarks(s) } catch {} }
+   return s.trim()
+ }
  function classify(raw,{cleaned=raw,allowListen=false,reasoningChars=0,toolCount=0,transport=null}={}){
   const s=String(raw||'').trim(),c=String(cleaned||'').trim()
   if(allowListen&&s==='<listen>')return {status:'silent',reason:'intentional-listen'}

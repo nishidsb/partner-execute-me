@@ -1162,7 +1162,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
         // 只直发官方驱动词（重复触发只是重采样注视目标，无二次播放突兀），普通词仍走标记。
         try {
           const wishOnly = inl.actions.filter((w) => /^action:drv:/i.test(w))
-          if (wishOnly.length) require('../petBridge').invoke('pet_act', { actions: wishOnly.slice(0, 2) })
+          if (wishOnly.length) require('../petBridge').invoke('pet_act', { actions: wishOnly.slice(0, 2), chat: true })
         } catch { }
       }
     } catch { }
@@ -1174,7 +1174,7 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
       try { _lowMood2 = require('../companion').moodNow() } catch { }
       const rm = _pbM.moodActsIn(r.content, { lowMood: _lowMood2 })
       if (rm.length) {
-        _pbM.invoke('pet_act', { actions: rm.slice(0, 1) })
+        _pbM.invoke('pet_act', { actions: rm.slice(0, 1), chat: true })
         log('[assistant] 回复情绪反应：' + rm.join('/'))
       }
     } catch { }

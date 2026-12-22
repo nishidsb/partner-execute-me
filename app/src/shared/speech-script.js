@@ -47,7 +47,20 @@
     return out
   }
 
-  const api = { splitSpeechScript }
+  /** Extract every ⟦act:...⟧ action word regardless of TTS / readReply / quiet. */
+  function actsOf (text) {
+    const out = []
+    const src = String(text || '')
+    for (const m of src.matchAll(/⟦act:([^⟧]*)⟧/g)) {
+      for (const a of m[1].split('/')) {
+        const w = a.trim()
+        if (w && !out.includes(w)) out.push(w)
+      }
+    }
+    return out
+  }
+
+  const api = { splitSpeechScript, actsOf }
   root.speechScript = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof window !== 'undefined' ? window : globalThis)

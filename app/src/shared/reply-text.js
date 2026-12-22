@@ -109,9 +109,50 @@
     return String(text || '').replace(new RegExp('\\s*\\[(?:action\\s*:\\s*)?(' + ACT_TAGS + ')\\]', 'gi'), ' ')
   }
 
+  function resolveStagePresets () {
+    try { if (typeof window !== 'undefined' && window.RyzaExpressionPresets) return window.RyzaExpressionPresets } catch {}
+    try { if (root && root.RyzaExpressionPresets) return root.RyzaExpressionPresets } catch {}
+    try { if (typeof require === 'function') return require('./expression-presets') } catch {}
+    return null
+  }
+
+  /** 0.98.53-rc.27-b39：舞台/动作/表情标签统一剥离（流式未闭合也可剥）。 */
+  function stripStageMarks (text, isStageDirectionBody) {
+    let t = String(text == null ? '' : text)
+    const presets = resolveStagePresets()
+    const bodyIsStage = (body) => {
+      let isStage = false
+      if (typeof isStageDirectionBody === 'function') { try { isStage = !!isStageDirectionBody(body) } catch {} }
+      if (!isStage && presets) {
+        try {
+          if (typeof presets.isTitleBody === 'function' && presets.isTitleBody(body)) isStage = false
+          else if (typeof presets.isStageMarkerBody === 'function') isStage = !!presets.isStageMarkerBody(body)
+          else if (typeof presets.isStageDirectionBody === 'function') isStage = !!presets.isStageDirectionBody(body)
+        } catch {}
+      }
+      return isStage
+    }
+    // complete marker forms
+    t = t.replace(/⟦act:[^⟧]*⟧/g, '')
+      .replace(/<(pet_act|actions|expr|exprs)[^>]*>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<(pet_act|actions|expr|exprs)[^>]*>[\s\S]*$/gi, '')
+      .replace(/\[(?:action|expr|expression|actions|动作|行动|表情|神态)\s*[:：]\s*[^\[\]\r\n]*\]/gi, '')
+      .replace(/\[(?:acknowledge|disagree|think|explain|excited|wave|shy|surprised|comfort|playful|invite)\]/gi, '')
+    // unclosed streaming tags/markers: hide until closed (or consume to end)
+    t = t.replace(/\[(?:action|expr|expression|actions|动作|行动|表情|神态)\s*[:：][^\[\]]*$/i, '')
+      .replace(/\[(?:action|expr|expression|actions|动作|行动|表情|神态)\s*[:：]?$/i, '')
+      .replace(/⟦act:[^⟧]*$/i, '')
+      .replace(/<[^>]*$/i, '')
+    // 【...】 stage directions only; preserve legitimate titles like 【第一版·...】
+    t = t.replace(/【([^【】]*)】/g, (m, body) => (bodyIsStage(body) ? ' ' : m))
+    // unclosed 【 stage direction streaming
+    t = t.replace(/【[^【】]*$/g, (m) => (bodyIsStage(m.slice(1)) ? ' ' : m))
+    return t.replace(/[ \t]{2,}/g, ' ').replace(/\s+$/g, '')
+  }
+
   /** 朗读/发送用：剥前缀 + 丢括号译文 */
   function plainText (text) {
-    return stripActTags(stripEchoTranslation(stripChannelTag(text)))
+    return stripActTags(stripEchoTranslation(stripChannelTag(stripStageMarks(text))))
   }
 
   /** The existing overlay speech transformation, shared with host receipt binding. */
@@ -123,7 +164,6 @@
       .replace(/`[^`]*`/g, ' ')
       .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
       .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/【[^】]*】/g, ' ') // 【动作/神态】只演不念（主人 2026-10-31）
       .replace(/[*_#~>|]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
@@ -152,12 +192,13 @@
    * 纯文字出口（QQ）该发什么：有括号译文就只发译文，否则发原文（已剥前缀）。
    * 这样一条消息只有一种语言——她「说日语、显示中文」的规则在这条通道上同样成立。
    */
+  /** 0.98.53-rc.27-b39：纯文字出口同样剥离动作/表情/舞台标记（历史/翻译/QQ/记忆全链路干净）。 */
   function readableText (text) {
-    const t = stripActTags(stripChannelTag(text))
+    const t = stripStageMarks(stripActTags(stripChannelTag(text)))
     return echoTranslation(t) || stripEchoTranslation(t)
   }
 
-  const api = { stripChannelTag, stripEchoTranslation, echoTranslation, stripActTags, plainText, speechText, readableText, langOf }
+  const api = { stripChannelTag, stripEchoTranslation, echoTranslation, stripActTags, stripStageMarks, plainText, speechText, readableText, langOf }
   root.replyText = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof window !== 'undefined' ? window : globalThis)

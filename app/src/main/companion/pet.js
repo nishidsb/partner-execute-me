@@ -419,6 +419,17 @@ function startWander () {
 let walkStartTimer = null // 0.75.2 起身拍：坐→站骨架切换先演完再迈步（见 walkTo）
 
 function walkTo (targetX, speed, onDone) {
+  // 0.98.53-rc.27-b39：距离 ≤64px 的地面步行不播 19s flow 走路大片，直接滑移落位。
+  const fromX = state.pos ? state.pos.x : targetX
+  if (Math.abs(targetX - fromX) <= 64 && !(groundRest || furnRest || rest)) {
+    const ms = Math.max(160, Math.min(400, Math.round(Math.abs(targetX - fromX) / Math.max(1, speed) * 1000)))
+    leaveLedge()
+    const from = state.pos ? { ...state.pos } : { x: targetX, y: state.pos ? state.pos.y : 0 }
+    state.pos = { x: Math.round(targetX), y: from.y }
+    pushPos()
+    setTimeout(() => { if (typeof onDone === 'function') onDone() }, ms)
+    return
+  }
   // 0.75.2 起身拍：坐着（卡片/原地/家具）被叫走时，坐→站的骨架切换和位移
   // 同帧发生的话，用户看到的就是「坐着滑走」。先广播站姿停 ~480ms 让
   // 「站起来」被看见，再广播 walk 迈步——链：起身→(转身翻转)→迈步→位移。
@@ -503,13 +514,14 @@ function restOnCard (card, opt) {
   // 记住坐卡前的地面高度：坐上卡片时窗口会抬到卡片顶边，
   // 起身时必须落回来，否则之后待机/溜达一直悬在半空（0.31.0 用户报的「角色像漂浮的」）
   const fromY = state.pos ? state.pos.y : 0
-  walkTo(cx, 46, () => {
+  const near = state.pos && Math.abs(cx - state.pos.x) <= 64
+  const land = () => {
     if (!state.pos) return
     // 锚点是「舞台底边中点」：坐姿胯部在底边上方 0.37 身高处，对齐卡片顶边
     state.pos = { x: cx, y: Math.round(Number(card.y) + stageHeight() * SIT_HIPS) }
     pushPos()
     if (patchCfgFnRef && state.pos) { try { patchCfgFnRef({ petPos: state.pos }) } catch {} }
-    try { if (broadcast) broadcast('pet:pose', { pose: 'sit' }) } catch {}
+    try { if (broadcast) broadcast('pet:pose', { pose: 'sit', style: 'card', immediate: true }) } catch {}
     petlink.writePet({ cardId: String(card.id || ''), mode: 'rest' })
     // 0.45.35 命令坐下 = 持续坐姿：不设自动起身闹钟，一直坐着直到被打断
     // （拎起来 / 叫她走路 / 命令站起来）。自主随机休息 0.98.3 起时长随心意（sampleRestStayMs）。
@@ -520,7 +532,10 @@ function restOnCard (card, opt) {
       timer: persistent ? null : setTimeout(leaveCard, stay), persistent
     }
     log('[petlink] 坐到卡片', card.name || card.id, persistent ? '（持续坐，等叫起）' : '休息 ' + Math.round(stay / 1000) + 's')
-  })
+  }
+  // 0.98.53-rc.27-b39：近距（≤64px）原地坐下——绝不走 walkTo 的 19s flow 走路/转身大片
+  if (near) { land(); return }
+  walkTo(cx, 46, land)
 }
 
 /* ---------------- 0.45.35 命令坐下/站起来（主人 2026-10-31：坐下是持续动作，还要找卡片联动） ----------------
@@ -531,9 +546,6 @@ function sitOnCommand () {
   if (!state.visible) return { ok: false, reason: '角色当前没有显示' }
   if (drag) return { ok: false, reason: '正被拎着，放下再坐' }
   if (!canSitNow()) return { ok: false, reason: '当前形象没有坐姿（3D 模型，或配了坐姿骨架的 Spine 才能坐）' }
-  /* 0.75.8 修：家具休息中不再 already 拒坐——主人「去沙发上歇会儿」时她在床上
-   * 也应该起身换过去（17:31 真机实锤：床上被 already:true 拦死）。先退掉家具
-   * 休息再走下面的正常坐流程（卡片→沙发→原地）。已在沙发上是唯一合理的不动。 */
   if (furnRest && furnRest.item && furnRest.item.kind === 'sofa' && !furnRest.nap) {
     upgradeFurnRest('sit-command') // 0.91.0（C1）：短休计时还在 → 升级持续坐，旧计时失效
     return { ok: true, on: furnRest.item.name, already: true, note: '已经窝在沙发上了' }
@@ -570,7 +582,7 @@ function sitOnCommand () {
   // 没有可坐的卡片和家具 → 原地持续坐
   if (groundRest) { clearTimeout(groundRest.timer); groundRest.persistent = true; groundRest.timer = null; return { ok: true, on: 'ground', already: true } }
   groundRest = { timer: null, persistent: true }
-  try { if (broadcast) broadcast('pet:pose', { pose: 'sit', style: 'ground' }) } catch { }
+  try { if (broadcast) broadcast('pet:pose', { pose: 'sit' }) } catch { }
   log('[pet] 命令坐下（持续坐，附近没有可坐的卡片）')
   return { ok: true, on: 'ground' }
 }
@@ -673,7 +685,7 @@ function sampleRestStayMs (rand) {
  *  渲染层 setPose('sit') 是程序化姿势（能无限保持），比一次性官方 clip 更像「坐着歇会儿」。 */
 function restInPlace () {
   if (groundRest || drag || ledge || rest || !state.visible) return
-  try { if (broadcast) broadcast('pet:pose', { pose: 'sit', style: 'ground' }) } catch { }
+  try { if (broadcast) broadcast('pet:pose', { pose: 'sit' }) } catch { }
   const stay = sampleRestStayMs()
   groundRest = { timer: setTimeout(() => leaveGroundRest(true), stay) }
   log('[pet] 原地坐下休息 ' + Math.round(stay / 1000) + 's')
@@ -874,24 +886,17 @@ function visitFurniture (item, opt) {
   /* 0.75.8 修：换家具先退掉旧 furnRest——不然旧的「自发睡 2~4 分钟」闹钟
    * 会到点把正在新座位上的她踢下来（床→沙发切换必踩） */
   if (furnRest) { try { clearTimeout(furnRest.timer) } catch { } furnRest = null }
-  walkTo(item.spotX, 46, () => {
+  const near = state.pos && Math.abs(item.spotX - state.pos.x) <= 64
+  const land = () => {
     if (!state.pos || drag || !state.visible) return
     const nap = !!(opt && opt.nap)
     const corner = !!(opt && opt.corner)
-    /* 0.91.0（Spine 任务书 C1）：沙发=持续状态。自主探访与点播一致——非睡眠沙发坐
-     * 不设自动起身闹钟，起身只来自明确命令（站起来/走开）/拎起/走路/座位失效。
-     * 0.90.0 的 60~150s「分钟级初始调参」被本轮任务书升格覆盖：沙发可以一直坐着，
-     * 旧短休计时若还在，下次点播会把它作废升级（upgradeFurnRest）。 */
     const sofaSit = item.kind === 'sofa' && !nap && !corner
     const persistent = !!(opt && opt.persistent) || sofaSit
-    /* 真睡着：点播=持续睡到被叫醒（主人词/走路/拎起）；自发=睡 2~4 分钟——
-     * 旧家具 30~60s「趴一下就醒」正是主人不满意的那种假寐 */
     const stay = corner || nap ? (120000 + Math.random() * 120000) : 0
     furnRest = {
       item: { id: item.id, kind: item.kind, name: item.name },
       fromY: state.pos.y,
-      /* 0.90.0（DC 任务书 D）：坐下时间与计划停留落账——「坐得短」的观感追踪
-         靠这三笔（sitAt/plannedMs/起身原因），不再只靠猜 */
       sitAt: Date.now(),
       plannedMs: persistent ? 0 : stay,
       timer: persistent ? null : setTimeout(() => leaveFurnitureRest(true, 'planned-up'), stay),
@@ -899,23 +904,24 @@ function visitFurniture (item, opt) {
       gen: ++furnGen
     }
     if (corner) {
-      // 地面打盹：x 对齐右下角锚点，y 保持地面高度不动（坐姿程序化姿势本来就是坐在原地）
       state.pos = { x: item.spotX, y: state.pos.y }
     } else {
-      // 0.75.9 坐姿锚点 = seatTop + 0.37 舞台高 + 该家具的校准偏移（sitNudge 截屏实测）
       const nd = sitNudge[item.kind] || { dx: 0, dy: 0 }
       state.pos = { x: item.spotX + nd.dx, y: Math.round(item.seatTop + stageHeight() * SIT_HIPS + nd.dy) }
     }
     pushPos()
     if (patchCfgFnRef && state.pos) { try { patchCfgFnRef({ petPos: state.pos }) } catch {} }
-    try { if (broadcast) broadcast('pet:pose', { pose: 'sit', style: corner ? 'ground' : item.kind }) } catch {}
+    try { if (broadcast) broadcast('pet:pose', { pose: 'sit', style: corner ? 'ground' : item.kind, immediate: true }) } catch {}
     if (nap) {
       try { if (broadcast) broadcast('pet:cmd', { kind: 'nap', on: true }) } catch {}
       log('[pet] ' + (corner ? '走到副屏右下角坐下睡着' : '走到' + item.name + '边坐下打盹') + (persistent ? '（持续，等叫起）' : ' ' + Math.round(stay / 1000) + 's'))
     } else {
       log('[pet] 窝进' + item.name + (persistent ? '（持续坐 gen=' + furnRest.gen + '，明确叫起/拎起/座位失效才起身）' : '休息 ' + Math.round(stay / 1000) + 's'))
     }
-  })
+  }
+  // 0.98.53-rc.27-b39：近距/已在座位旁 ≤64px 直接原地落座，严禁触发 walkTo/flow 视频流
+  if (near) { land(); return }
+  walkTo(item.spotX, 46, land)
 }
 
 /** 0.75.7 无家具时代的真打盹：走到副屏右下角坐下闭眼睡。
@@ -1093,8 +1099,6 @@ function refreshBehavior () {
 }
 
 /* ---------------- S3：模型驱动走动（pet_move_to）/ 安静（pet_quiet） ---------------- */
-
-/** 目标解析：数字(0~1 屏宽比例) / left / center / right / cursor → 全局 x 坐标 */
 function resolveTargetX (to) {
   const { screen } = require('electron')
   if (!state.pos) return null
@@ -1165,10 +1169,11 @@ function setQuiet (on) {
   if (next === quietOn) return
   quietOn = next
   if (next) {
+    // 0.98.53-rc.27-b39：安静模式/进游戏只停自主走动；不离开沙发/卡片/地面休息座位，
+    // 不切站姿（她本来安静窝着休息，进游戏也应继续坐着）。
     stopWalk()
     clearTimeout(walkTimer)
     walkTimer = null
-    leaveFurnitureRest(false) // 安静模式不窝家具：起来原地待着（也不探访，furnIdle 有 quietOn 守卫）
   } else {
     scheduleWander()
   }
@@ -1338,19 +1343,55 @@ function pushTo (win) {
   } catch (e) { log('[pet] pushTo 失败:', e && e.message) }
 }
 
-/** 虚拟桌面并集边界，把锚点夹回屏内（x 留 60px 边距，y 是底边：上留 140px 露出头部，下贴任务栏上方 6px） */
+/** 全身安全锚点夹紧（0.98.53-rc.27-b39）：统一走 anchorSafety.clampFullBodyAnchor，
+ *  以当前宿主屏 workArea/bounds + 实时生效 scale（gameMode 激活取 activeScale）+ 0008_01 +24% headroom
+ *  夹紧；保留托回/拖拽保护行为。 */
 function clampPos (p) {
   const { screen } = require('electron')
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-  for (const d of screen.getAllDisplays()) {
+  let displays = []
+  try { displays = screen.getAllDisplays() } catch { displays = [] }
+  for (const d of displays) {
     const b = d.bounds
     minX = Math.min(minX, b.x); minY = Math.min(minY, b.y)
     maxX = Math.max(maxX, b.x + b.width); maxY = Math.max(maxY, b.y + b.height)
   }
   if (!isFinite(minX)) return p
+  const legacyMinY = minY + 140 // 兼容旧拖拽托回基准（实际安全夹紧在下方按全身高度计算）
+  const safety = require('./anchorSafety')
+  let scale = Number(petCfg().petScale)
+  if (!Number.isFinite(scale) || scale <= 0.1) scale = 1
+  try {
+    const gm = require('../gameMode')
+    if (gm && typeof gm.isActive === 'function' && gm.isActive() && typeof gm.effectiveScale === 'function') {
+      const s = Number(gm.effectiveScale())
+      if (Number.isFinite(s) && s > 0.1) scale = s
+    }
+  } catch {}
+  const px = Number.isFinite(p && p.x) ? p.x : (minX + maxX) / 2
+  const py = Number.isFinite(p && p.y) ? p.y : Math.max(legacyMinY, minY + stageHeight())
+  let host = null
+  try {
+    if (displays.length && typeof screen.getDisplayNearestPoint === 'function') {
+      host = screen.getDisplayNearestPoint({ x: Math.round(px), y: Math.round(py) })
+    }
+  } catch { host = null }
+  if (!host) host = displays[0]
+  if (host && host.bounds) {
+    let isVideoTarget = false
+    try { const v = state.char && state.char.visual; isVideoTarget = !!(v && require('../../shared/spine-video-profile').isTarget(v)) } catch {}
+    const safe = safety.clampFullBodyAnchor({
+      pos: { x: px, y: py },
+      workArea: host.workArea || host.bounds,
+      displayBounds: host.bounds,
+      scale,
+      isVideoTarget
+    })
+    return { x: safe.x, y: safe.y }
+  }
   return {
-    x: Math.round(Math.max(minX + 60, Math.min(maxX - 60, p.x))),
-    y: Math.round(Math.max(minY + 140, Math.min(maxY - 6, p.y)))
+    x: Math.round(Math.max(minX + 60, Math.min(maxX - 60, px))),
+    y: Math.round(Math.max(legacyMinY, Math.min(maxY - 6, py)))
   }
 }
 
@@ -1534,6 +1575,8 @@ module.exports = {
   sampleRestStayMs,
   // 0.75.8 渲染层 3D 家具加载结果上报（失败 → 家具降级，躺词走右下角兜底）
   furn3dReport,
+  // 0.98.53-rc.27-b39：窝在沙发/卡片/地面休息判定（进游戏保座不挪窝）
+  isRestingOnSeat: () => !!(furnRest || rest || groundRest),
   // 0.75.7 无家具兜底：躺/盹词 → 副屏右下角真睡着（位置锁死右下角，主人拍板）
   napOnCommand,
   // 家具布局快照（设置页/对话上下文用）

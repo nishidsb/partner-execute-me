@@ -28,6 +28,7 @@ const assistant = require('./assistant')
 const gameLib = require('./gameLib')
 const gameMode = require('./gameMode')
 const boundedOverlay = require('./boundedOverlay')
+const furnitureBounded = require('./furnitureBounded')
 const win32Overlay = require('./win32Overlay')
 const { log } = require('./logger')
 const buildInfo = require('./buildInfo')
@@ -60,6 +61,9 @@ const overlayFocusHold = new Map() // key -> timeout；输入条刚打开时的�
 let boundedExtras = null // 有界原生窗模式下，渲染层上报的可见附属浮层全局并集 {left,top,right,bottom}
 let cuaParked = false // CUA 动作执行期间 poll 不得把窗口翻回可交互
 let rebuildTimer = null
+// 0.98.53-rc.27-b39：bounded 模式独立静态有界家具窗（不在 overlayWins 内，不参与热区/焦点轮询）
+let furnitureWin = null
+let furnitureLayoutNow = null
 
 function overlayWindowMode () {
   if (CAPTURE) return 'fullscreen'
@@ -82,19 +86,52 @@ function diagOverlay (stage, key, w, extra = '') {
   } catch {}
 }
 
+function overlayEffectiveScale () {
+  const g = store.get()
+  const c = (g.global && g.global.companion) || {}
+  try {
+    const gm = require('./gameMode')
+    if (gm && typeof gm.isActive === 'function' && gm.isActive() && typeof gm.effectiveScale === 'function') {
+      const s = Number(gm.effectiveScale())
+      if (Number.isFinite(s) && s > 0.1) return Math.max(0.4, Math.min(1.3, s))
+    }
+  } catch {}
+  const s = Number(c.petScale)
+  return Number.isFinite(s) && s > 0.1 ? Math.max(0.6, Math.min(2, s)) : 1
+}
+
+function overlayIsVideoTarget () {
+  try {
+    const pm = require('./companion/pet')
+    const v = pm && typeof pm.currentVisual === 'function' ? pm.currentVisual() : null
+    return !!(v && require('../shared/spine-video-profile').isTarget(v))
+  } catch { return false }
+}
+
+function computeBoundedGeometry (opts = {}) {
+  const displays = screen.getAllDisplays()
+  const g = store.get()
+  const c = (g.global && g.global.companion) || {}
+  const petMod = (() => { try { return require('./companion/pet') } catch { return null } })()
+  const pos = opts.pos || (petMod && typeof petMod.getPos === 'function' && petMod.getPos()) || c.petPos || boundedOverlay.defaultAnchor(displays)
+  const dragging = opts.dragging != null ? !!opts.dragging : isPetDragging()
+  const rect = boundedOverlay.computeBoundedRect({
+    pos,
+    scale: overlayEffectiveScale(),
+    displays,
+    extras: boundedExtras,
+    dragging,
+    isVideoTarget: overlayIsVideoTarget()
+  })
+  return { displays, rect, pos, dragging }
+}
+
 function syncBoundedOverlayBounds (opts = {}) {
   if (overlayWindowMode() !== 'bounded') return false
   const win = overlayWins.get('bounded')
   if (!win || win.isDestroyed()) return false
   try {
-    const displays = screen.getAllDisplays()
-    const g = store.get()
-    const c = (g.global && g.global.companion) || {}
-    const petMod = (() => { try { return require('./companion/pet') } catch { return null } })()
-    const pos = opts.pos || (petMod && typeof petMod.getPos === 'function' && petMod.getPos()) || c.petPos || boundedOverlay.defaultAnchor(displays)
-    const scale = Number(c.petScale) || 1
-    const dragging = opts.dragging != null ? !!opts.dragging : isPetDragging()
-    const rect = boundedOverlay.computeBoundedRect({ pos, scale, displays, extras: boundedExtras, dragging })
+    const { rect } = computeBoundedGeometry(opts)
     const cur = win.getBounds()
     if (!boundedOverlay.boundsEqual(cur, rect, 1)) {
       win.setBounds({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
@@ -106,6 +143,107 @@ function syncBoundedOverlayBounds (opts = {}) {
     }
   } catch {}
   return false
+}
+
+function sendFurnitureWindowState (lay) {
+  if (!furnitureWin || furnitureWin.isDestroyed()) return
+  const data = lay || furnitureLayoutNow
+  try { const b = furnitureWin.getBounds(); furnitureWin.webContents.send('overlay:bounds', b) } catch {}
+  if (data) { try { furnitureWin.webContents.send('pet:furniture', data) } catch {} }
+}
+
+function destroyFurnitureWindow () {
+  if (typeof furnitureWin !== 'undefined' && furnitureWin && !furnitureWin.isDestroyed()) { try { furnitureWin.destroy() } catch {} }
+  furnitureWin = null
+}
+
+function hideFurnitureWindow () {
+  if (typeof furnitureWin !== 'undefined' && furnitureWin && !furnitureWin.isDestroyed()) { try { furnitureWin.hide() } catch {} }
+}
+
+function raiseFurnitureBelowRole () {
+  if (overlayWindowMode() !== 'bounded') return
+  if (!furnitureWin || furnitureWin.isDestroyed() || !furnitureWin.isVisible()) return
+  try { furnitureWin.setAlwaysOnTop(true, 'screen-saver') } catch {}
+  try { if (typeof win32Overlay !== 'undefined') win32Overlay.raiseTopmost(furnitureWin) } catch {}
+  const role = overlayWins.get('bounded')
+  if (role && !role.isDestroyed() && role.isVisible()) {
+    try { if (typeof win32Overlay !== 'undefined') win32Overlay.raiseTopmost(role) } catch {}
+  }
+}
+
+function syncFurnitureWindow (lay) {
+  if (overlayWindowMode() !== 'bounded') { destroyFurnitureWindow(); return null }
+  if (lay !== undefined) furnitureLayoutNow = lay
+  const data = furnitureLayoutNow
+  if (!data || !data.displayId || !Array.isArray(data.items) || !data.items.length) {
+    destroyFurnitureWindow()
+    return null
+  }
+  const displays = screen.getAllDisplays()
+  const rect = furnitureBounded.computeFurnitureBoundedRect({
+    displayId: data.displayId,
+    items: data.items,
+    displays
+  })
+  if (!rect) { destroyFurnitureWindow(); return null }
+  if (!furnitureWin || furnitureWin.isDestroyed()) {
+    const win = new BrowserWindow({
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      focusable: false,
+      acceptFirstMouse: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, '../preload/overlay.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+        webSecurity: true
+      }
+    })
+    furnitureWin = win
+    win.loadFile(path.join(__dirname, '../renderer/overlay/furniture.html'))
+    win.webContents.on('did-finish-load', () => {
+      if (!furnitureWin || furnitureWin !== win || win.isDestroyed()) return
+      sendFurnitureWindowState(data)
+      try { win.setIgnoreMouseEvents(true) } catch {}
+      try { win.setFocusable(false) } catch {}
+      if (store.get().global && store.get().global.alwaysOnTop) {
+        try { win.setAlwaysOnTop(true, 'screen-saver') } catch {}
+      }
+      win.showInactive()
+      try { win.setIgnoreMouseEvents(true) } catch {}
+      raiseFurnitureBelowRole()
+    })
+    win.on('closed', () => { if (furnitureWin === win) furnitureWin = null })
+  } else {
+    const cur = furnitureWin.getBounds()
+    if (!boundedOverlay.boundsEqual(cur, rect, 1)) {
+      furnitureWin.setBounds({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+    }
+    sendFurnitureWindowState(data)
+    try { furnitureWin.setIgnoreMouseEvents(true) } catch {}
+    try { furnitureWin.setFocusable(false) } catch {}
+    if (store.get().global && store.get().global.alwaysOnTop) {
+      try { furnitureWin.setAlwaysOnTop(true, 'screen-saver') } catch {}
+    }
+    if (!furnitureWin.isVisible()) { try { furnitureWin.showInactive(); furnitureWin.setIgnoreMouseEvents(true) } catch {} }
+    raiseFurnitureBelowRole()
+  }
+  return furnitureWin
 }
 
 /** 恢复 overlay 的穿透基线：始终不转发鼠标事件；热区由主进程光标轮询驱动。 */
@@ -422,6 +560,10 @@ function applyTopLevel (win) {
   if (on && typeof win32Overlay !== 'undefined') {
     try { win32Overlay.raiseTopmost(win) } catch {}
   }
+  // bounded 模式：角色窗必须始终压在家具静态窗之上
+  if (win === overlayWins.get('bounded') && overlayWindowMode() === 'bounded') {
+    try { raiseFurnitureBelowRole() } catch {}
+  }
 }
 
 /* 拖拽期间禁止再动窗口层级：SetAlwaysOnTop/SetIgnoreMouseEvents 会改变窗口的
@@ -444,6 +586,9 @@ function raiseOverlays (force) {
     if (typeof win32Overlay !== 'undefined') {
       try { win32Overlay.raiseTopmost(w) } catch {}
     }
+  }
+  if (overlayWindowMode() === 'bounded') {
+    try { raiseFurnitureBelowRole() } catch {}
   }
 }
 
@@ -473,6 +618,7 @@ function hideOverlayWindow (key, w) {
   if (!w || w.isDestroyed()) return false
   let didHide = false
   try {
+    if (key === 'bounded' && typeof overlayWindowMode === 'function' && overlayWindowMode() === 'bounded' && typeof hideFurnitureWindow === 'function') hideFurnitureWindow()
     if (w.isVisible()) {
       w.hide()
       didHide = true
@@ -534,6 +680,10 @@ function restoreOverlayWindow (key, w, opts = {}) {
       try { require('./companion/pet').pushTo(w) } catch {}
     }
     syncOverlayHitNow(key, w)
+    if (key === 'bounded' && typeof overlayWindowMode === 'function' && overlayWindowMode() === 'bounded') {
+      try { if (typeof syncFurnitureWindow === 'function') syncFurnitureWindow(furnitureLayoutNow || require('./companion/pet').furnitureLayout()) } catch {}
+      try { if (typeof raiseFurnitureBelowRole === 'function') raiseFurnitureBelowRole() } catch {}
+    }
     if (typeof diagOverlay === 'function') diagOverlay('restore', key, w)
     return true
   } catch (e) {
@@ -571,6 +721,7 @@ function syncOverlaysFullscreen (isFull, fsInfo) {
           log('[fullscreen] overlay 让位 key=' + key + '（同屏全屏防黑帧）')
         }
         hideOverlayWindow(key, w)
+        if (key === 'bounded' && typeof overlayWindowMode === 'function' && overlayWindowMode() === 'bounded' && typeof hideFurnitureWindow === 'function') hideFurnitureWindow()
       } else if (fsHidden.has(key)) {
         fsHidden.delete(key)
         if (!userHidesOverlays) {
@@ -668,6 +819,10 @@ function createOverlay (key, display, opts = {}) {
       applyTopLevel(win)
       if (CAPTURE) win.setAlwaysOnTop(true, 'screen-saver')
       raiseOverlays()
+      if (key === 'bounded' && overlayWindowMode() === 'bounded') {
+        try { syncFurnitureWindow(furnitureLayoutNow || require('./companion/pet').furnitureLayout()) } catch {}
+        try { raiseFurnitureBelowRole() } catch {}
+      }
       // A-afmf21：移除默认 1s 全窗 webContents.invalidate()（每秒重绘会打扰 DWM 合成与 AFMF 2.1）。
       // 仅当显式开启诊断开关 overlayDiagInvalidate=true 时启用。
       const diagInv = (() => { try { return typeof store !== 'undefined' && store.get().global?.companion?.overlayDiagInvalidate === true } catch { return false } })()
@@ -753,17 +908,19 @@ function buildOverlays () {
   }
 
   if (overlayWindowMode() === 'bounded') {
-    const g = store.get()
-    const cc = (g.global && g.global.companion) || {}
-    const petMod = (() => { try { return require('./companion/pet') } catch { return null } })()
-    const pos = (petMod && typeof petMod.getPos === 'function' && petMod.getPos()) || cc.petPos || boundedOverlay.defaultAnchor(displays)
-    const rect = boundedOverlay.computeBoundedRect({ pos, scale: Number(cc.petScale) || 1, displays, extras: boundedExtras, dragging: isPetDragging() })
-    const hostDisp = displays.find((d) => d.id === rect.displayId) || screen.getPrimaryDisplay()
+    const geo = computeBoundedGeometry({ dragging: isPetDragging() })
+    const rect = geo.rect
+    const hostDisp = geo.displays.find((d) => d.id === rect.displayId) || screen.getPrimaryDisplay()
     present.add('bounded')
     log('[overlay] 有界原生窗 key=bounded ' + rect.width + 'x' + rect.height + '@' + rect.x + ',' + rect.y +
       '（宿主屏 ' + hostDisp.bounds.width + 'x' + hostDisp.bounds.height + '@' + hostDisp.bounds.x + ',' + hostDisp.bounds.y + '，其余屏零覆盖）')
     createOverlay('bounded', { ...hostDisp, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } })
+    try {
+      const petRoot = require('./companion/pet')
+      syncFurnitureWindow(typeof petRoot.furnitureLayout === 'function' ? petRoot.furnitureLayout() : null)
+    } catch {}
   } else {
+    destroyFurnitureWindow()
     for (const d of displays) {
       const key = displayKey(d)
       const cfg = store.ensureDisplay(key, { primary: key === pKey, primaryKey: pKey })
@@ -795,6 +952,10 @@ function buildOverlays () {
 function syncBounds () {
   if (overlayWindowMode() === 'bounded') {
     syncBoundedOverlayBounds({ forceNotify: true })
+    try {
+      const petRoot = require('./companion/pet')
+      syncFurnitureWindow(typeof petRoot.furnitureLayout === 'function' ? petRoot.furnitureLayout() : null)
+    } catch {}
     return
   }
   for (const [key, win] of overlayWins) {
@@ -855,6 +1016,7 @@ function toggleOverlays () {
       if (w.isDestroyed()) continue
       hideOverlayWindow(k, w)
     }
+    if (typeof hideFurnitureWindow === 'function') hideFurnitureWindow()
     userHidesOverlays = true // 手动全藏了：全屏让位恢复时别强行顶回去
   } else {
     userHidesOverlays = false
@@ -1320,7 +1482,26 @@ app.whenReady().then(async () => {
     }
     let n = 0
     for (const [, w] of overlayWins) if (!w.isDestroyed()) { w.webContents.send(ch, data); n++ }
-    if (ch === 'pet:furniture') log('[pet] broadcast ' + ch + ': items=' + (data && data.items ? data.items.length : '?') + ' → ' + n + ' 窗')
+    if (ch === 'pet:furniture') {
+      log('[pet] broadcast ' + ch + ': items=' + (data && data.items ? data.items.length : '?') + ' → ' + n + ' 窗')
+      try { syncFurnitureWindow(data) } catch (e) { log('[pet] 家具静态窗同步失败:', e && e.message) }
+      try { raiseFurnitureBelowRole() } catch {}
+    }
+    // 0.98.53-rc.27-b39：角色缺失/隐藏/恢复时同步家具窗显隐
+    if (ch === 'pet:state') {
+      try {
+        if (data && data.visible) syncFurnitureWindow(furnitureLayoutNow)
+        else hideFurnitureWindow()
+      } catch {}
+    }
+    if (ch === 'pet:config') {
+      try {
+        if (data && data.scale != null) {
+          syncBoundedOverlayBounds()
+          syncFurnitureWindow(furnitureLayoutNow)
+        }
+      } catch {}
+    }
     // S4/3.5：触摸事件 2.5 秒合并后注入上下文（否则「一直摸」会把上下文刷爆）
     // kind=tap（手机远程点摸）不走这里：bridges.touch 已经直接 noteTouch(part)，别记成「tap」
     if (ch === 'pet:touch' && data && data.kind && data.kind !== 'tap') {
@@ -1378,6 +1559,12 @@ app.whenReady().then(async () => {
   gameMode.attach({
     bcast: (ch, data) => {
       for (const [, w] of overlayWins) if (!w.isDestroyed()) { try { w.webContents.send(ch, data) } catch {} }
+      // 0.98.53-rc.27-b39：游戏模式生效 scale 变化 → 立即同步有界角色窗与家具静态窗
+      if (ch === 'pet:config') {
+        try { syncBoundedOverlayBounds() } catch {}
+        try { syncFurnitureWindow(furnitureLayoutNow || require('./companion/pet').furnitureLayout()) } catch {}
+        try { raiseFurnitureBelowRole() } catch {}
+      }
     }
   })
   gameMode.setStateListener(() => { try { refreshTrayMenu() } catch {} })
@@ -1564,7 +1751,7 @@ app.whenReady().then(async () => {
 
   screen.on('display-added', () => queueRebuild())
   screen.on('display-removed', () => queueRebuild())
-  screen.on('display-metrics-changed', () => queueRebuild())
+  screen.on('display-metrics-changed', () => { queueRebuild(); try { syncFurnitureWindow(furnitureLayoutNow) } catch {} })
 
   // 首次启动（还没有配置文件）：自动打开角色设置，引导导入角色素材
   if (!fs.existsSync(path.join(app.getPath('userData'), 'config.json'))) {
@@ -1752,6 +1939,7 @@ ipcMain.on('pet:self-report', (_e, kind) => {
 /* 0.75.8 渲染层 3D 家具加载结果上报：失败 → companion 侧降级（家具下线，躺词走右下角兜底） */
 ipcMain.on('pet:furn3d-report', (_e, d) => {
   try { require('./companion/pet').furn3dReport(d) } catch { /* companion 未就绪就忽略 */ }
+  try { syncFurnitureWindow(require('./companion/pet').furnitureLayout()) } catch {}
 })
 
 /* 渲染层未捕获异常：boot 挂掉 / 按钮没绑上这类问题，只有这里能看到 */
@@ -1779,6 +1967,8 @@ ipcMain.handle('settings:patch-global', (e, patch) => {
   if ('alwaysOnTop' in patch) {
     for (const [, w] of overlayWins) if (!w.isDestroyed()) applyTopLevel(w)
     if (patch.alwaysOnTop) setTimeout(raiseOverlays, 30)
+    try { if (furnitureWin && !furnitureWin.isDestroyed()) { furnitureWin.setAlwaysOnTop(!!patch.alwaysOnTop, patch.alwaysOnTop ? 'screen-saver' : 'normal') } } catch {}
+    try { raiseFurnitureBelowRole() } catch {}
   }
   if ('autoLaunch' in patch) {
     try {

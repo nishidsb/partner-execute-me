@@ -34,6 +34,7 @@ function sampleParticipation () {
 let bcastFn = null
 let active = false
 let saved = null // { pos, scale }
+let activeScale = null
 let startedAt = 0
 let accMs = 0     // 0.45.73 这一场（可能跨多次进出）已经累计玩的时间
 let settledConfirmedMs = 0
@@ -79,19 +80,29 @@ function patch (p) {
   store.patchGlobal({ companion: { ...cfg(), ...p } })
 }
 
-function cornerPoint (corner, base) {
+function cornerPoint (corner, base, opts) {
   const { screen } = require('electron')
   const anchor = (base && isFinite(base.x) && isFinite(base.y))
     ? base
     : (screen.getCursorScreenPoint ? screen.getCursorScreenPoint() : { x: 0, y: 0 })
   const d = screen.getDisplayNearestPoint({ x: Math.round(anchor.x), y: Math.round(anchor.y) })
   const b = d.workArea
+  // 0.98.53-rc.27-b39：全身安全锚点夹紧（含 0008_01 +22% headroom；任何 corner 不得削头/裁边）
+  // 生效缩放：gameMode 激活时取 activeScale，否则取 petScale（与 clampPos / boundedOverlay 同一口径）。
+  const safety = require('./companion/anchorSafety')
+  const c0 = cfg()
+  const rawScale = active && Number.isFinite(activeScale) ? activeScale : Number(c0.petScale)
+  const scale = Number.isFinite(rawScale) && rawScale > 0.1 ? rawScale : 1
+  const isVideoTarget = !!(opts && opts.isVideoTarget)
+  let x, y
   switch (String(corner)) {
-    case 'bottom-left': return { x: b.x + 80, y: b.y + b.height - 6 }
-    case 'top-right': return { x: b.x + b.width - 80, y: b.y + 150 }
-    case 'top-left': return { x: b.x + 80, y: b.y + 150 }
-    default: return { x: b.x + b.width - 80, y: b.y + b.height - 6 } // bottom-right
+    case 'bottom-left': x = b.x + 80; y = b.y + b.height - 6; break
+    case 'top-right': x = b.x + b.width - 80; y = b.y + 150; break
+    case 'top-left': x = b.x + 80; y = b.y + 150; break
+    default: x = b.x + b.width - 80; y = b.y + b.height - 6; break // bottom-right
   }
+  const safe = safety.clampFullBodyAnchor({ pos: { x, y }, workArea: b, displayBounds: d.bounds, scale, isVideoTarget })
+  return { x: safe.x, y: safe.y }
 }
 
 function pushHistory (entry) {
@@ -125,9 +136,30 @@ function enter (reason, opt) {
   }
   const prevPos = pet.getPos ? pet.getPos() : null
   const corner = c.gameModeCorner || 'bottom-right'
-  // 0.45.83 corner='none'：不挪窝（角色本来就在副屏，进出只缩放不搬家）；
-  // 其余角启用平滑滑动（glideTo），滑动失败兜底瞬移。
-  saved = { pos: prevPos, scale: c.petScale != null ? Number(c.petScale) : 1, moved: corner !== 'none' }
+  const userCornerExplicit = !!(c.gameModeCorner && c.gameModeCorner !== 'auto' && c.gameModeCorner !== 'none')
+  // 0.98.53-rc.27-b39：窝在沙发/卡片/地面休息（furnRest/rest/groundRest）时进游戏保持原位，不离开座位；
+  // corner=auto/none 不挪动；只有同屏且用户显式配置了角落才避让挪角。
+  const seated = !!(pet.isRestingOnSeat && pet.isRestingOnSeat())
+  let gameDisplay = null
+  try {
+    const { screen } = require('electron')
+    const fs = require('./fullscreen')
+    const info = typeof fs.info === 'function' ? fs.info() : null
+    if (info && info.monitor && Number.isFinite(info.monitor.x) && Number.isFinite(info.monitor.y)) {
+      gameDisplay = screen.getAllDisplays().find((d) => Math.abs(d.bounds.x - info.monitor.x) <= 2 && Math.abs(d.bounds.y - info.monitor.y) <= 2) || null
+    }
+    if (!gameDisplay && screen.getDisplayNearestPoint && prevPos) gameDisplay = screen.getDisplayNearestPoint({ x: Math.round(prevPos.x), y: Math.round(prevPos.y) })
+  } catch {}
+  let sameDisplay = false
+  try {
+    const { screen } = require('electron')
+    if (prevPos && gameDisplay) {
+      const pd = screen.getDisplayNearestPoint({ x: Math.round(prevPos.x), y: Math.round(prevPos.y) })
+      sameDisplay = !!pd && pd.id === gameDisplay.id
+    }
+  } catch {}
+  const canMove = userCornerExplicit && !seated && sameDisplay
+  saved = { pos: prevPos, scale: c.petScale != null ? Number(c.petScale) : 1, moved: canMove, corner, seated, sameDisplay }
   active = true
   startedAt = Date.now()
   startedMono = performance.now()
@@ -149,9 +181,12 @@ function enter (reason, opt) {
   const scale = Number.isFinite(scaleRaw)
     ? Math.max(0.4, Math.min(1.3, scaleRaw))
     : (saved && Number.isFinite(saved.scale) ? saved.scale : 1)
+  activeScale = scale
   const mute = c.gameModeMute === true // 0.46.47 默认不静音（原默认 true 强加给副屏用户）
-  if (corner !== 'none') {
-    const target = cornerPoint(corner, prevPos)
+  if (canMove) {
+    let isVideoTarget = false
+    try { const v = pet.currentVisual && pet.currentVisual(); isVideoTarget = !!(v && require('../shared/spine-video-profile').isTarget(v)) } catch {}
+    const target = cornerPoint(corner, prevPos, { isVideoTarget })
     const glided = typeof pet.glideTo === 'function' ? pet.glideTo(target, { ms: 700 }) : false
     if (!glided) { try { pet.placeAt(target) } catch (e) { log('[gameMode] 挪位置失败:', e.message) } }
   }
@@ -206,6 +241,7 @@ function exit (reason, opt) {
     const glided = typeof pet.glideTo === 'function' ? pet.glideTo(target, { ms: 700 }) : false
     if (!glided) { try { pet.placeAt(target) } catch (e) { log('[gameMode] 恢复位置失败:', e.message) } }
   }
+  activeScale = null
   try { pet.setQuiet(false) } catch {}
   /* 0.88.1 R8-4：退出游戏同样作废旧快照——游戏期间的注意力被游戏模式压成 idle，
      回来以后要不要加戏得按退出那一刻的事实重算，不能带着进游戏前的残影。 */
@@ -259,6 +295,7 @@ function state () {
     by: enteredBy,
     name: sessionName,
     scale: c.gameModeScale != null ? c.gameModeScale : (c.petScale != null ? c.petScale : 1),
+    activeScale: active && Number.isFinite(activeScale) ? activeScale : null,
     corner: c.gameModeCorner || 'bottom-right',
     mute: c.gameModeMute === true,
     enabled: c.gameMode !== false,
@@ -273,5 +310,14 @@ function sessionMs () { return accMs + (active ? Math.max(0, performance.now() -
 
 module.exports = {
   attach, setStateListener, setMemoryListener, enter, exit, toggle, state, sessionMs, sessionLabel,
-  isActive: () => active, cornerPoint
+  isActive: () => active, cornerPoint,
+  effectiveScale: () => {
+    if (!active) return null
+    if (Number.isFinite(activeScale) && activeScale > 0.1) return activeScale
+    const c = cfg()
+    const sp = Number(c.gameModeScale)
+    if (Number.isFinite(sp)) return Math.max(0.4, Math.min(1.3, sp))
+    const ps = Number(c.petScale)
+    return Number.isFinite(ps) && ps > 0.1 ? ps : 1
+  }
 }

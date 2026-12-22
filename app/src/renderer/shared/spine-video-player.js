@@ -165,6 +165,19 @@
       }
       function step () {
         if (!active || disposed) return true
+        // 0.98.53-rc.27-b39：sit_to_stand / walk_*_turn 静态尾帧保持，不再每帧重写
+        // 官方插槽 null（否则会吞掉聊天动作/表情/眨眼/口型）；playSpineAction 会 restore()。
+        if (complete) {
+          state.update(0)
+          state.apply(skeleton)
+          if (calibration) {
+            const pose = skeleton.bones[integration.boneIndex].pose
+            pose.scaleX = pose.scaleY = calibration.scale
+            pose.x = calibration.x; pose.y = calibration.y
+          }
+          for (let i = 0; i < integration.originalSlotCount; i++) skeleton.slots[i].appliedPose.attachment = null
+          return true
+        }
         const stamp = now()
         if (schedule && stamp >= schedule.startedAt && active !== schedule.name) {
           const next = schedule
@@ -184,15 +197,20 @@
         // A late gesture timer must never uncover a fragment of the official skin.
         for (let i = 0; i < integration.originalSlotCount; i++) skeleton.slots[i].appliedPose.attachment = null
         appliedTime = target
-        if (target >= duration && !complete) {
+        // 0.98.53-rc.27-b39：仅 flow_*/stand_to_sit 播完自动回官方骨架并报 sit；
+        // sit_to_stand 播完仍保留 static 尾帧（stand），但由 step 在非 busy 完成态保持帧，
+        // 不再每帧清官方插槽吞掉聊天动作/表情/眨眼/口型——由 playSpineAction 自动 restore()。
+        if (target >= duration && /^(flow_|stand_to_sit)/.test(active)) {
           complete = true
-          const pose = /^(flow_|stand_to_sit)/.test(active) ? 'sit' : 'stand'
-          onPose(pose)
-          if (pose === 'sit') {
-            const finished = { name: active, time: target, pose, events: events.slice(), calibration }
-            restore()
-            lastCompleted = finished; complete = true; appliedTime = target
-          }
+          onPose('sit')
+          const finished = { name: active, time: target, pose: 'sit', events: events.slice(), calibration }
+          restore()
+          lastCompleted = finished; complete = true; appliedTime = target
+        } else if (target >= duration && active && /^sit_to_stand|^walk_(left|right)_turn/.test(active) && !complete) {
+          complete = true
+          onPose('stand')
+          const finished = { name: active, time: target, pose: 'stand', events: events.slice(), calibration }
+          lastCompleted = finished; complete = true; appliedTime = target
         }
         return true
       }
@@ -208,11 +226,18 @@
         return play(name, { startedAt: start })
       }
       function pose (wanted) {
-        if (!active && wanted === 'sit' && lastCompleted?.pose === 'sit') return true
+        // 0008_01 官方骨架就是原生坐姿：immediate 坐下/近距落座直接回官方骨架（180ms 淡入），
+        // 绝不播 10 秒 stand_to_sit；行走/起身流仍只在真实长距离移动时启用。
+        if (wanted === 'sit') {
+          if (active) restore()
+          lastCompleted = null
+          return true
+        }
+        if (!active && lastCompleted?.pose === 'stand') return true
         // A walk owns both turns and its seated finish; a repeated sit cannot reset it.
         if (active && /^flow_/.test(active) && !complete) return true
-        if (active && (wanted === 'sit' ? /^(flow_|stand_to_sit)/ : /^(sit_to_stand|walk_)/).test(active)) return true
-        return play(wanted === 'sit' ? 'stand_to_sit' : 'sit_to_stand')
+        if (active && /^sit_to_stand/.test(active)) return true
+        return play('sit_to_stand')
       }
       function snapshot () {
         return { active, complete, time: appliedTime, phase: lastPhase, events: events.slice(), calibration, lastCompleted,
@@ -220,8 +245,12 @@
           originalAnimations: integration.originalAnimationCount, totalAnimations: data.animations.length,
           ...controller.status(), error: errorText }
       }
+      // 0.98.53-rc.27-b39：owns 保持「视频层仍占着插槽」（含 complete 静态尾帧），
+      // busy 只表示仍在播放——playSpineAction 用 `owns() && !busy()` 自动 restore 恢复官方骨架。
+      function owns () { return !!active }
+      function busy () { return !!active && !complete }
       return { play, walk, pose, restore, step, snapshot,
-        owns: () => !!active, busy: () => !!active && !complete,
+        owns, busy,
         dispose () { restore(); disposed = true; for (const name of [...cache.keys()]) drop(name) }
       }
     }

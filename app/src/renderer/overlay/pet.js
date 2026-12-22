@@ -406,6 +406,7 @@ function spineTalk (on) {
   if (ctx.video?.owns()) return
   if (on) {
     if (spineTalkActive) { console.warn('[pet-ov] 口型 spine 上一轮未收尾（active 残留），本次不重启'); return }
+    try { spineExprMixer?.setTalkActive?.(true) } catch {}
     /* 0.57.x 的三次翻车都在这段：先写 entry.time（4.x 是哑字段）、再用「开口度×时长」
        线性推播放头（0.02s 就张满）、最后改用曲线反查（中等音量落到片尾那一帧）。
        真机反馈「像是把所有张嘴的动作一起放了」，根子在 scrub 这条动画本身：
@@ -484,6 +485,7 @@ function spineTalk (on) {
 function spineTalkStop () {
   if (spineTalkGestureTimer) { clearInterval(spineTalkGestureTimer); spineTalkGestureTimer = null }
   spineTalkActive = false
+  try { spineExprMixer?.setTalkActive?.(false) } catch {}
   spineTalkEnv = null
   spineTalkAudio = null
   spineTalkDynamics = null
@@ -859,7 +861,22 @@ function cleanForSpeech (text) {
  *  标记折进「下一段」的 acts——那段开口的瞬间执行动作（边说边演）。
  *  返回 [{ say, acts:[] }...]，say 可为空串（纯动作段，不发音只演）。 */
 function splitSpeechScript (text) {
-  return window.speechScript.splitSpeechScript(text)
+  try { if (window.speechScript && typeof window.speechScript.splitSpeechScript === 'function') return window.speechScript.splitSpeechScript(text) } catch {}
+  return [{ say: String(text || ''), acts: [] }]
+}
+
+/** Extract ⟦act:...⟧ action words from the raw reply regardless of TTS state. */
+function extractReplyActs (text) {
+  try {
+    if (window.speechScript && typeof window.speechScript.actsOf === 'function') return window.speechScript.actsOf(text)
+  } catch {}
+  const out = []
+  try {
+    for (const seg of splitSpeechScript(String(text || ''))) {
+      for (const a of (seg.acts || [])) { const w = String(a || '').trim(); if (w && !out.includes(w)) out.push(w) }
+    }
+  } catch {}
+  return out
 }
 
 /** 0.52.2 分句流水线：批量合成（主进程并发 2 路）+ 逐段顺序播 + 段首动作。
@@ -1407,6 +1424,7 @@ function applyPetLook (c) {
  * 表情走轨道 1（不打断身体动作），身体动作走轨道 0 并自动接回 idle。 */
 let spineAnimCtx = null // { state, anims, idle, faceTimer, skelBase }
 let quietUntil = 0 // pet_quiet：安静截止时间（主进程到点会再广播解除）
+const presetMod = window.RyzaExpressionPresets
 
 function isQuiet () { return Date.now() < quietUntil }
 
@@ -1425,6 +1443,7 @@ function blinkGate () {
   if (spineAnimCtx.video?.owns()) return false
   if (napShow.on) return false            // 打盹/真睡着：闭眼优先
   if (document.hidden) return false       // 看不见的窗口不值得动眼皮
+  if (spineExprMixer && spineExprMixer.eyeHeld && spineExprMixer.eyeHeld()) return false
   return !!spineAnimByName('facial_eye_002_active')
 }
 function blinkApply (spec) {
@@ -1534,11 +1553,34 @@ function spineAnimByName (n) {
 function playSpineAction (names) {
   const ctx = spineAnimCtx
   if (!ctx || !ctx.state) return false
+  // 0.98.53-rc.27-b39：预置表情套件（preset:xxx / 中英文神态词命中）→ 身体手势+drv+眉/眼/嘴/特效 全套联动
+  const presetMod = window.RyzaExpressionPresets
+  const expanded = []
+  for (const raw of (names || [])) {
+    const n = String(raw || '').trim()
+    if (!n) continue
+    const p = presetMod && !/^facial_|^motion_|^drv:/i.test(n) ? presetMod.resolvePreset(n) : null
+    if (p) {
+      for (const a of presetMod.presetAnimations(p)) if (!expanded.includes(a)) expanded.push(a)
+      const faceOnly = spineExprMixer ? { fx: p.fx, brow: p.brow, eye: p.eye, mouth: p.mouth } : null
+      if (faceOnly) { try { spineExprMixer.set({ ...faceOnly, holdMs: 6000 }) } catch {} }
+      if (p.body && p.body.length) {
+        try { playSpineAction([...p.body, ...(p.driver ? ['drv:' + p.driver] : [])]) } catch {}
+      }
+      continue
+    }
+    expanded.push(n)
+  }
+  // 0.98.53-rc.27-b39：面部动画不预先过滤，统一交给下方多轨混合器按通道分层处理。
+  names = expanded
+  if (!names.length) return true
   if (ctx.video) {
     if (names.includes('video_restore_official')) return ctx.video.restore()
     const videoName = names.find(name => window.SpineVideoProfile.LABELS[name])
     if (videoName) return ctx.video.play(videoName)
     if (ctx.video.busy()) return true
+    // 0.98.53-rc.27-b39：停在静态尾帧（sit_to_stand 等）或无播放中的视频流 → 自动回官方 Spine 骨架，
+    // 不再让静态视频层吞掉聊天动作/表情/眨眼/口型。
     if (ctx.video.owns()) ctx.video.restore()
   }
   if (names.some(n => window.SpinePosture.CROSS.test(n))) {
@@ -1569,20 +1611,30 @@ function playSpineAction (names) {
       else wishDriveStart(wish[0].slice(4))
     }
     if (face.length) {
-      // 0.73.0 facial 特效是 0 时长贴片切换（blush/sweat/tear 的 _on）：
-      // 按一次性播会 600ms 就被清掉，脸红一闪而过——改循环播放并停 6s 再清
-      const fa0 = spineAnimByName(face[0])
-      const fd0 = Number(fa0 && fa0.duration) || 0
-      const isFx = fd0 < 0.3
-      ctx.state.setAnimation(5, face[0], isFx)
-      clearTimeout(ctx.faceTimer)
-      const fa = spineAnimByName(face[0])
-      const fd = Number(fa && fa.duration) || 1.2
-      const timer = setTimeout(() => {
-        try { ctx.state.setEmptyAnimation(5, 0.25) } catch {}
-        finally { if (ctx.faceTimer === timer) ctx.faceTimer = null }
-      }, isFx ? 6000 : Math.max(600, fd * 1000))
-      ctx.faceTimer = timer
+      // 0.98.53-rc.27-b39：面部表情走多轨混合器（特效轨5/眉9/眼10/嘴11 互不覆盖）。
+      const ch = { fx: null, brow: null, eye: null, mouth: null }
+      for (const n of face) {
+        const c = spineExprMixer?.classify ? spineExprMixer.classify(n) : (/facial_add_/i.test(n) ? 'fx' : null)
+        if (c && !ch[c]) ch[c] = n
+      }
+      if (spineExprMixer) {
+        if (Object.values(ch).some(Boolean)) {
+          const res = spineExprMixer.set({ ...ch, holdMs: 6000 })
+          if (res.applied.length) clearTimeout(ctx.faceTimer)
+        } else {
+          // 兼容旧调用：非 channel 的 facial_* 仍放轨5，按原时长清轨
+          ctx.state.setAnimation(5, face[0], false)
+          clearTimeout(ctx.faceTimer)
+          ctx.faceTimer = null
+          const timer = setTimeout(() => { try { ctx.state.setEmptyAnimation(5, 0.3) } catch {} finally { if (ctx.faceTimer === timer) ctx.faceTimer = null } }, 6000)
+          ctx.faceTimer = timer
+        }
+      } else {
+        ctx.state.setAnimation(5, face[0], false)
+        clearTimeout(ctx.faceTimer)
+        const timer = setTimeout(() => { try { ctx.state.setEmptyAnimation(5, 0.3) } catch {} finally { if (ctx.faceTimer === timer) ctx.faceTimer = null } }, 6000)
+        ctx.faceTimer = timer
+      }
     }
     if (oneshot.length) {
       ctx.state.setAnimation(0, oneshot[0], false)
@@ -1607,17 +1659,29 @@ function playSpineAction (names) {
   } catch (e) { console.warn('[pet-ov] spine 动作播放失败', names.join('/'), e && e.message); return false }
 }
 
+/** 组动画解析：先取当前目录组；0008_01 等原生坐姿骨架缺失组用官方 F/G/E 映射补齐。 */
+function spineGroupNames (mode, gid) {
+  const info = (window.SPINE_GROUP_CATALOG || {})[mode] && window.SPINE_GROUP_CATALOG[mode][gid]
+  const own = info && (info.anims || []).filter((n) => /^drv:/i.test(n) || spineAnimByName(n))
+  if (own && own.length) return own
+  const ov = presetMod && presetMod.GROUP_OVERRIDES_0008 && presetMod.GROUP_OVERRIDES_0008[gid]
+  if (ov) {
+    const mapped = ov.filter((n) => /^drv:/i.test(n) || spineAnimByName(n))
+    if (mapped.length) return mapped
+  }
+  return []
+}
+
 /** 词 → 动画组（spine-words.js 目录，站/坐骨架各试一次；只收当前骨架真有的动画） */
 function resolveSpineWord (w) {
   const map = window.SPINE_WORD_MAP || {}
-  const cat = window.SPINE_GROUP_CATALOG || {}
   const entry = map[w]
   if (!entry || !spineAnimCtx) return null
   const order = spineSkelMode === 'sit' ? ['sit', 'stand'] : ['stand', 'sit']
   for (const sk of order) {
     const gid = entry[sk]
-    if (!gid || !cat[sk] || !cat[sk][gid]) continue
-    const names = (cat[sk][gid].anims || []).filter((n) => /^drv:/i.test(n) || spineAnimByName(n))
+    if (!gid) continue
+    const names = spineGroupNames(sk, gid)
     if (!names.length) continue
     let dur = 0
     for (const n of names) { const a = spineAnimByName(n); if (a) dur = Math.max(dur, Number(a.duration) || 0) }
@@ -1888,10 +1952,17 @@ function playSemanticAction (tag) {
     const cat = window.SPINE_GROUP_CATALOG || {}
     const sk = spineSkelMode === 'sit' ? 'sit' : 'stand'
     const modes = [sk, sk === 'sit' ? 'stand' : 'sit']
+    let hasSlot = false
     for (const m of modes) {
-      const info = cat[m] && cat[m][t]
-      const names = info && (info.anims || []).filter((n) => /^drv:/i.test(n) || spineAnimByName(n))
-      if (names && names.length) { console.warn('[pet-ov] 语义动作[组]', t, '→', m, names[0]); return playSpineAction(names) }
+      if (!((window.SPINE_GROUP_CATALOG || {})[m] && window.SPINE_GROUP_CATALOG[m][t])) continue
+      hasSlot = true
+      const names = spineGroupNames(m, t)
+      if (names.length) { console.warn('[pet-ov] 语义动作[组]', t, '→', m, names[0]); return playSpineAction(names) }
+    }
+    if (hasSlot) {
+      // 组存在但当前骨架缺动画（例如 0008_01 无 motion_add_B_*）→ 用官方映射补齐
+      const mapped = spineGroupNames(sk, t)
+      if (mapped.length) { console.warn('[pet-ov] 语义动作[组映射]', t, '→', sk, mapped[0]); return playSpineAction(mapped) }
     }
     /* 0.76.0 组号在本骨架缺失的兜底：退到「通用可见小动作」组（坐/站各挑存在的那组）。
      * 三明治复合词的身体段落空时她至少还有个可见动作，不会原地只动眼神。 */
@@ -1906,9 +1977,8 @@ function playSemanticAction (tag) {
   const plan = ((window.SPINE_ACTION_PLANS || {})[mode] || {})[t]
   if (!plan) return false
   for (const gid of plan.groups || []) {
-    const info = (window.SPINE_GROUP_CATALOG || {})[mode] && window.SPINE_GROUP_CATALOG[mode][gid]
-    const names = info && (info.anims || []).filter((n) => /^drv:/i.test(n) || spineAnimByName(n))
-    if (names && names.length) { console.warn('[pet-ov] 语义动作', t, '→', gid, names[0]); return playSpineAction(names) }
+    const names = spineGroupNames(mode, gid)
+    if (names.length) { console.warn('[pet-ov] 语义动作', t, '→', gid, names[0]); return playSpineAction(names) }
   }
   if (plan.oneShot && spineAnimByName(plan.oneShot)) {
     console.warn('[pet-ov] 语义动作', t, '→ 回退', plan.oneShot)
@@ -1956,8 +2026,13 @@ function playActionWord (word) {
     for (const s of segs) { if (playActionWord(s)) any = true }
     return any
   }
-  // 0.65.0 收起中（让位/未加载）：骨架不在，播了也白播——暂存等角色回来补演
+  // 0.65.0 收起中（让位/未加载）：骨架不在，播了也白播——原词暂存等角色回来补演
   if (petSuspendHidden) { stashSuspendActs([w0]); return true }
+  // 0.98.53-rc.27-b39：preset 词典优先（开心/害羞/惊讶/思考/叉腰/俏皮/委屈/困倦…全套身体+表情）
+  if (presetMod && !/^(play|act|look|figure|motion|grp|facial|action:|drv:)/i.test(w0)) {
+    const p = presetMod.resolvePreset(w0)
+    if (p) return playSpineAction(['preset:' + p.id])
+  }
   // 0.46.9 语义标签词（pet_act 里传来的 'action:think' / 'action:grp_fg_106'）
   if (/^action:/i.test(w0)) return playSemanticAction(w0.slice(7))
   vrmEmotion(w0)
@@ -2111,6 +2186,8 @@ async function applyScale (s, reload) {
   if (s === petScale) return
   petScale = s
   document.documentElement.style.setProperty('--pet-scale', String(s))
+  try { syncVideoHeadroom() } catch {}
+  try { if (spineRuntime && typeof spineRuntime.resize === 'function') spineRuntime.resize() } catch {}
   // 舞台尺寸变了 → 相机锁定失效，重建渲染
   if (reload && spineRuntime) {
     try {
@@ -2123,12 +2200,18 @@ async function applyScale (s, reload) {
 async function assetUrl (p) { return p ? window.aura.assetUrl(p) : '' }
 
 let spineLoading = null // { sig, gen, promise }：showSpine 单飞锁，防同帧双发互相 disposeSpine()
+let spineExprMixer = null // 多轨面部表情混合器（眉/眼/嘴/特效）；disposeSpine 与测试切片需可见
+let resetGaze = () => {} // WebGL 骨架加载后赋值（跨 setupChat 的单飞回调可用）
+const bindResetGaze = (fn) => { resetGaze = typeof fn === 'function' ? fn : (() => {}) }
+let syncVideoHeadroom = () => 0 // showSpine 加载 0008_01 后安装：按当前舞台高度重算 +22% headroom 与相机视口
 
 function disposeSpine () {
   onTapHook = null
   resetPendingTouch()
   spineVideoLoadGeneration++
   if (typeof spineLoading !== 'undefined') spineLoading = null
+  if (typeof spineExprMixer !== 'undefined' && spineExprMixer) { try { spineExprMixer.reset() } catch {} ; spineExprMixer = null }
+  syncVideoHeadroom = () => 0
   if (spineAnimCtx?.video) spineAnimCtx.video.dispose()
   if (spineRuntime) { spineRuntime.render = false; spineRuntime = null }
   spineTalkStop()   // 0.46.61 口型定时器跟着骨架一起失效（旧 state 引用不能再摸）
@@ -2480,15 +2563,19 @@ async function showSpine (v) {
   if (isStaleLoad()) return false
   // Keep the existing projection and bottom anchor, with room above the stage
   // for the calibrated standing silhouette. The native seated size stays fixed.
-  let videoHeadroom = 0
-  if (videoResources) {
-    videoHeadroom = Math.round(canvas.parentElement.clientHeight * 0.22)
+  syncVideoHeadroom = () => {
+    if (!videoResources || !canvas.parentElement) {
+      canvas.style.height = ''; canvas.style.top = ''
+      if (canvas.parentElement) canvas.parentElement.style.overflow = ''
+      return 0
+    }
+    const videoHeadroom = Math.round(canvas.parentElement.clientHeight * 0.22)
     canvas.style.height = 'calc(100% + ' + videoHeadroom + 'px)'
     canvas.style.top = -videoHeadroom + 'px'
     canvas.parentElement.style.overflow = 'visible'
-  } else {
-    canvas.style.height = ''; canvas.style.top = ''; canvas.parentElement.style.overflow = ''
+    return videoHeadroom
   }
+  syncVideoHeadroom()
   let videoFade = null
   function fadeVideoToOfficial () {
     const copy = document.createElement('canvas')
@@ -2544,6 +2631,16 @@ async function showSpine (v) {
   if (spineTalkTimer) { try { clearInterval(spineTalkTimer); clearTimeout(spineTalkTimer) } catch {} spineTalkTimer = null }
   // S3：动作词表挂到模块级，供 pet_act / pet_say 标记使用
   spineAnimCtx = { state, anims, idle, idlePool, lastIdleName: idle && idle.name, faceTimer: null, skelBase: spineSkelMode, skeleton }
+  // 0.98.53-rc.27-b39：多轨表情混合器（眉/眼/嘴/特效独立分轨；口型开时嘴型轨让位）
+  if (window.SpineExpressions) {
+    spineExprMixer = window.SpineExpressions.create({
+      hasAnim: (n) => !!spineAnimByName(n),
+      setAnimation: (track, anim, loop) => {
+        if (anim) state.setAnimation(track, anim, !!loop)
+        else state.setEmptyAnimation(track, 0.3)
+      }
+    })
+  }
   spineAnimCtx.posture = window.SpinePosture.create(state, skeleton.data)
   if (videoResources) {
     const owner = spineAnimCtx
@@ -2578,6 +2675,13 @@ async function showSpine (v) {
     window.__ryzaVideoMotion = () => spineAnimCtx?.video?.snapshot() || null
   }
   if (crossedLegsWanted && spineSkelMode === 'sit') spineAnimCtx.posture.enter('sit', true)
+  // 0.98.53-rc.27-b39：视频动作完成态不锁死表情/手型/眨眼/口型插槽（避免 sit_to_stand 尾帧锁死）。
+  spineAnimCtx.videoUnlock = () => {
+    const c = spineAnimCtx
+    if (!c || !c.video) return false
+    if (c.video.owns() && !c.video.busy()) c.video.restore()
+    return true
+  }
   // 0.91.0（A）：骨架就绪 → 清醒眨眼调度挂上（旧代作废，模块级只此一套）
   blinkSkelGen++
   startBlinkScheduler()
@@ -2757,6 +2861,7 @@ async function showSpine (v) {
         P(b).y = b.__gy
       }
     }
+    bindResetGaze(resetGaze)
     /* ---- 0.71.0 官方姿态驱动许愿（gesture.json DriverDefs，规格 1:1 抄官方零自造） ----
      * yaw/pitch/roll 弧度区间；pitch 负=上看/正=下看；driver:'eye'=眼动头轻跟；
      * followers=[{part,scale,delay}] 身体跟随；rollFollowSpeed 倾斜平滑速度。 */
@@ -3401,6 +3506,12 @@ function renderFurniture (d) {
   if (d) furnData = d
   const box = document.getElementById('petFurniture')
   if (!box) return
+  // 0.98.53-rc.27-b39：bounded 模式由主进程独立静态有界家具小窗渲染，角色小窗内不再画家具。
+  if (window.__overlayBounded) {
+    furnSig = ''
+    if (!box.hidden) { box.hidden = true; box.innerHTML = '' }
+    return
+  }
   const data = d || furnData
   const sig = data ? JSON.stringify(data) : ''
   // 诊断：家具广播是否到达、items 几件（14:12 真机出现「零日志静默」，取证用）
@@ -3541,8 +3652,11 @@ function setupChat () {
     clearTimeout(bubbleTimer)
     bubble.classList.remove('fading')
     bubble.hidden = false
-    // 0.52.2 ⟦act:…⟧ 内联动作标记只演不显示（气泡里出现标记字符非常出戏）
-    const shown = String(text == null ? '' : text).replace(/⟦act:[^⟧]*⟧/g, '').replace(/[ \t]{2,}/g, ' ')
+    // 0.52.2 ⟦act:…⟧ 内联动作标记只演不显示（气泡里出现标记字符非常出戏）；
+    // 0.98.53-rc.27-b39：流式/终态气泡统一走过 replyDelivery.visible（裸标签/【舞台描写】不闪现）。
+    let shown = String(text == null ? '' : text).replace(/⟦act:[^⟧]*⟧/g, '')
+    try { if (window.replyDelivery && typeof window.replyDelivery.visible === 'function') shown = window.replyDelivery.visible(shown) } catch {}
+    shown = shown.replace(/[ \t]{2,}/g, ' ')
     const nextText = shown
     // 0.18.0 第一批说话声：流式增量按「新增字数」打音节（替换整句时不补，避免刷屏）
     if (nextText.startsWith(lastBubbleText)) {
@@ -3580,6 +3694,14 @@ function setupChat () {
     let my = ++bubbleSeq
     voiceBubbleOwner = 0
     let revealed = false
+    let actionRunByBubble = !!opts?.inlineActsHandled
+    const runBubbleActs = () => {
+      if (actionRunByBubble) return
+      const lineActs = extractReplyActs(content)
+      if (!lineActs.length) return
+      actionRunByBubble = true
+      try { playActions(lineActs, { priority: 'say', source: 'inline-fallback' }) } catch {}
+    }
     const showCaption = text => {
       if (my !== bubbleSeq || !petHosted || (opts?.isCurrentSpeechPlan && !opts.isCurrentSpeechPlan())) return
       // Once a caption was shown, a later translation must not resurrect a
@@ -3590,6 +3712,7 @@ function setupChat () {
       const sameCaption = revealed && !bubble.hidden && String(bubble.textContent || '') === String(caption)
       if (!sameCaption) bubbleShow(caption)
       revealed = true
+      runBubbleActs()
       my = bubbleSeq
       voiceBubbleOwner = my
       if (!sameCaption) opts?.onDisplayed?.(caption)
@@ -3612,6 +3735,7 @@ function setupChat () {
     } else if(content) {
       bubbleShow(opts?.display || content)
       revealed = true
+      runBubbleActs()
       my = bubbleSeq
       opts?.onDisplayed?.(opts?.display || content)
       reportPetDelivery(Number(opts && opts.seq)||0,'failed','voice-off')
@@ -3831,6 +3955,11 @@ function setupChat () {
     })
     assistantSpeechCancel = () => { speechPlanController?.revoke(); if (pendingSpeechSubtitle) pendingSpeechSubtitle.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(pendingSpeechSubtitle); pendingSpeechSubtitle = null; clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(asstScope); if (typeof resetGaze === 'function') resetGaze(); statusClear() }
     if (window.aura.onAssistantSpeechPlan) window.aura.onAssistantSpeechPlan(plan => speechPlanController?.offer(plan))
+    // 0.98.53-rc.27-b39：流式预显前先清洗（!readReply||isQuiet 时不再让裸标签/【舞台指示】闪现）
+    const streamVisible = (raw) => {
+      try { return window.replyDelivery && typeof window.replyDelivery.visible === 'function' ? window.replyDelivery.visible(raw) : String(raw || '') } catch { return String(raw || '') }
+    }
+    const bubbleHoldVoiceAsync = bubbleHoldVoice
     window.aura.onAssistantDelta(({ seq, text, reset, turnId, roleId, workspace, generation, canThink: allowThinking }) => {
       if (asstScope?.historyCleared && !reset) return
       if (reset || seq !== asstSeq) {
@@ -3855,12 +3984,12 @@ function setupChat () {
         }
         // 0.49.0 等待期不显示「…」；<listen>（她决定不接话）也不显示
         if (asstBuf.trim() === '<listen>') { bubbleKeep(1); return }
-        if (asstBuf && (!readReply || isQuiet())) { bubbleShow(asstBuf); asstScope.bubbleSeq = bubbleSeq }
+        if (asstBuf && (!readReply || isQuiet())) { const st = streamVisible(asstBuf); if (st) bubbleShow(st); asstScope.bubbleSeq = bubbleSeq }
         return
       }
       asstBuf += String(text || '')
       if (asstBuf.trim() === '<listen>') { clearThinkTimer(); bubbleKeep(1); return } // 0.49.0 她决定不接话
-      if (!readReply || isQuiet()) { bubbleShow(asstBuf); asstScope.bubbleSeq = bubbleSeq }
+      if (!readReply || isQuiet()) { const st = streamVisible(asstBuf); if (st) bubbleShow(st); asstScope.bubbleSeq = bubbleSeq }
     })
     // 工具调用 → 状态气泡按 kind 显示（不再直接贴工具名）
     window.aura.onAssistantTool(({ name }) => {
@@ -3903,6 +4032,14 @@ function setupChat () {
       const line = String(content || '')
       const txt = display || line
       if(!window.replyDelivery.visible(line)){statusSet('work','未收到回复，请重试');return}
+      // 0.98.53-rc.27-b39：无论 TTS 开关 / 静音 / 游戏模式 / speechPlan，只要正文带 ⟦act:…⟧
+      // 或回复情绪词，都在气泡展示时执行动作与表情（绝不因 !readReply || isQuiet() 早退丢动作）。
+      const doneActs = typeof extractReplyActs === 'function' ? extractReplyActs(line) : []
+      for (const seg of (typeof splitSpeechScript === 'function' ? splitSpeechScript(line) : [])) {
+        for (const a of (seg.acts || [])) { const w = String(a || '').trim(); if (w && !doneActs.includes(w)) doneActs.push(w) }
+      }
+      if (doneActs.length) { try { playActions(doneActs, { priority: 'say', source: 'assistant-done' }) } catch {} }
+      const doneActOpts = { inlineActsHandled: doneActs.length > 0 }
       // 会说话的伙伴：回复朗读 + 气泡跟着语音走（念完才淡出）
       // 0.46.56 朗读只由角色所在屏发起：两块屏都跑这段 = 合成双跑 + 竞速输家抢念系统嗓
       //（真机实锤：10:44/10:46/10:47/10:50 每条回复 fish key 连打两次，一次被 abort）
@@ -3925,7 +4062,7 @@ function setupChat () {
         if (typeof pendingSpeechSubtitle !== 'undefined' && pendingSpeechSubtitle && !pendingSpeechSubtitle.plan && pendingSpeechSubtitle.turnId === turnId) return
         const active = { seq, turnId, roleId, workspace, generation, poseOwner: typeof asstScope !== 'undefined' ? asstScope : null, display: txt, started: false, live: true, refresh: null, slowTimer: null, isCurrentSpeechPlan: () => active.live && (typeof matchesAssistantScope === 'function' ? matchesAssistantScope(active) : seq === asstSeq) }
         if (typeof pendingSpeechSubtitle !== 'undefined') pendingSpeechSubtitle = active
-        const voice = bubbleHoldVoice(line, { display: txt, captionText: text => active.display || text, singleParagraph: true, isCurrentSpeechPlan: active.isCurrentSpeechPlan, onCaptionControl: refresh => { active.refresh = refresh }, onPlayingUnit: text => { if (!active.isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
+        const voice = bubbleHoldVoice(line, { ...doneActOpts, display: txt, captionText: text => active.display || text, singleParagraph: true, isCurrentSpeechPlan: active.isCurrentSpeechPlan, onCaptionControl: refresh => { active.refresh = refresh }, onPlayingUnit: text => { if (!active.isCurrentSpeechPlan()) return; active.started = true; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof clearThinkTimer === 'function') clearThinkTimer(); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); statusClear(); if (typeof resetGaze === 'function') resetGaze(); reportQuestion(questionReceipt, 'playback-started', text) }, onDisplayed: text => { if (String(text) === String(txt)) reportQuestion(questionReceipt, 'displayed', text) } })
         if (typeof armSlowCaption === 'function') armSlowCaption(active, txt, questionReceipt)
         Promise.resolve(voice).finally(() => { active.live = false; if (typeof clearSpeechSubtitleTimer === 'function') clearSpeechSubtitleTimer(active); if (typeof stopThinkingPose === 'function') stopThinkingPose(active.poseOwner); if (seq === asstSeq) statusClear() })
       } else statusClear()
@@ -4048,6 +4185,9 @@ function setupChat () {
              归属判定改成按消息比对（见 say-sub），阈值只在无 seq 的旧调用方兜底。 */
           if (askId) askClose() // 新说话会顶掉还没回答的提问（与主进程一致）
           if (cmd.lead && cmd.lead.length) await playActions(cmd.lead, { priority: 'say', source: 'say-lead' })
+          // 0.98.53-rc.27-b39：speak:false / 静音 / 静音气泡 / dm 下也要 100% 执行 ⟦act:⟧。
+          const sayActs = extractReplyActs(cmd.text || '')
+          if (sayActs.length) { try { playActions(sayActs, { priority: 'say', source: 'say-inline' }) } catch {} }
           if(messageSeq!==curSaySeq || commandReadSeq!==readSeq || !petHosted){reportPetDelivery(messageSeq,'interrupted','stale');break}
           if(sourceCurrent&&!await sourceCurrent()){reportPetDelivery(messageSeq,'failed','stale-source');break}
           let inlineDone = false
@@ -4066,7 +4206,7 @@ function setupChat () {
             const volOpts = { vol: cmd.vol, seq:messageSeq, onDisplayed, preparedVoice:cmd.preparedVoice, sourceCurrent }
             if (cmd.speak === false) { bubbleShow(cmd.text);onDisplayed();bubbleKeep(Math.max(2500, Math.min(9000, cmd.text.length * 200))) }
             else if(cmd.diagnosticAudio && readReply) { reportPetDelivery(messageSeq,'speech-requested','delivered');playVoice(cmd.diagnosticAudio,1,cmd.vol,null,{seq:messageSeq,onStart:()=>{bubbleShow(cmd.text);onDisplayed()}}).then(()=>bubbleKeep(1800)) }
-            else bubbleHoldVoice(cmd.text, volOpts)
+            else bubbleHoldVoice(cmd.text, { ...volOpts, inlineActsHandled: sayActs.length > 0 })
           }
           // Game danmaku owns the display, never the voice. It must not swallow
           // an otherwise enabled narration request.
@@ -4962,7 +5102,8 @@ function applyGlobalPos () {
   // stage 超出窗口的部分自然裁剪（与跨屏拖拽的裁剪语义一致）。无提示保持原判定。
   // A-afmf21 有界原生窗模式下全进程唯一宿主窗，始终由本窗接管。
   const hostIsMe = !!petHostHint && Math.abs(petHostHint.x - wx) <= 2 && Math.abs(petHostHint.y - wy) <= 2
-  const inside = window.__overlayBounded ? true : (petHostHint ? (hostIsMe || (inX && inY)) : (inX && inY))
+  const hintInside = (() => { const inside = petHostHint ? (hostIsMe || (inX && inY)) : (inX && inY); return inside })()
+  const inside = window.__overlayBounded ? true : hintInside
   // 「住在角色」与「显示角色」是两件事：
   //  · petHosted（音频/麦克风/气泡的所有者）永远只有锚点所在那块屏
   //  · 显示则分两种：平时只让宿主画（省一份渲染）；拖拽期间两块屏都画
