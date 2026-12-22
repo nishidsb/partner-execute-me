@@ -580,6 +580,18 @@ function proactivePreferenceNow () {
     return pref.allows(curWsDir, 'proactive', Date.now(), { scene: pref.sceneNow({ gaming: isGameHeavyNow() }) })
   } catch { return { level: 'normal' } }
 }
+// Real welcome-back greetings are decided by the expression candidate lane
+// (nudge tick), not only the watch time-event gate. Read the same scoped
+// greeting preference here so "don't greet me every time / greet me more"
+// reaches that actual consumer; failure is conservative (default greeting).
+function greetingPreferenceNow () {
+  try {
+    const pref = require('./interactionPref')
+    let gaming = false
+    try { gaming = !!spark.readGates().gameOn } catch { }
+    return pref.allows(curWsDir, 'greeting', Date.now(), { scene: pref.sceneNow({ gaming }) })
+  } catch { return { level: 'normal', mult: 1, item: null, scene: 'any' } }
+}
 function personaCadenceNow () {
   const card = character.get() || {}
   const scoped = curWsDir && String(card.id || '') === curRoleId()
@@ -3960,7 +3972,8 @@ function startNudge () {
             lastSaidAt: (() => { try { return expression.lastSaidAt({ kind: 'back' }) } catch { return 0 } })(),
             gapMs: expression.GAP_MS.back,
             greetExclMs: GREET_EXCL_MS,
-            lastGreetAt: welcomeGreetAt
+            lastGreetAt: welcomeGreetAt,
+            greetingPref: greetingPreferenceNow()
           })
           const gate = decideNow()
           if (!gate.ok) drop(gate.why)

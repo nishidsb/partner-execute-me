@@ -19,6 +19,10 @@
  * than one theme, and grouping is canonical rather than insertion-dependent.
  * Opposite polarities in one theme are kept as "conflict" unless a reliable
  * current correction explicitly supersedes the earlier positive evidence.
+ * Explicit evidence also carries a finite freshness confidence: only rows
+ * observed within FRESH_WINDOW_MS of the read clock count as stable/current;
+ * older or future-dated explicit rows are kept as stale "limited reference"
+ * auxiliary evidence and never auto-refresh or form on their own.
  */
 const path = require('node:path')
 
@@ -27,6 +31,19 @@ const HINT_LIMIT = 160
 const MAX_ITEMS = 40
 const MAX_THEMES = 8
 const THEME_LIMIT = 12
+const FRESH_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
+
+// Freshness is a read-time projection over the host-granted observedAt, never
+// a stored field. Direct clusterGroups fixtures without observedAt predate the
+// timer and stay fresh for compatibility; persisted schema2 rows always carry
+// a validated timestamp. Future/malformed clocks fall out of stable evidence.
+function explicitIsFresh (row, now) {
+  if (!row || row.kind !== 'explicit') return false
+  if (row.observedAt === undefined) return true
+  if (typeof row.observedAt !== 'number' || !Number.isFinite(row.observedAt)) return false
+  const age = now - row.observedAt
+  return age >= 0 && age < FRESH_WINDOW_MS
+}
 
 // Generic stance/frequency bigrams carry little topical identity. Removing them
 // keeps lexical fallback from merging unrelated short notes on "特别喜欢".
@@ -526,9 +543,12 @@ function summarize (group, allItems, now) {
   // handling applies within explicit rows; inference and temporary rows can
   // never supersede, cancel or pad explicit observations.
   const explicitRows = rawRows.filter((r) => r.kind === 'explicit')
+  for (const r of explicitRows) r.fresh = explicitIsFresh(r, now)
   for (let i = 0; i < explicitRows.length; i++) {
     const correction = explicitRows[i]
     if (!correction.currentCorrection || correction.uncertain || correction.polarity >= 0) continue
+    // A stale correction is auxiliary history, not a live veto over fresh evidence.
+    if (!correction.fresh) continue
     for (let j = 0; j < i; j++) {
       const prior = explicitRows[j]
       if (prior.polarity > 0 && !prior.uncertain && !prior.currentCorrection) prior.superseded = true
@@ -538,21 +558,28 @@ function summarize (group, allItems, now) {
   const tempRows = rawRows.filter((r) => r.kind === 'temporary' && r.expiresAt > now).sort(compareRows)
   const inferredRows = rawRows.filter((r) => r.kind === 'inferred').sort(compareRows)
   const legacyRows = rawRows.filter((r) => r.kind === 'legacy').sort(compareRows)
-  const activeExplicit = explicitRows.filter((r) => !r.superseded)
-  const pos = activeExplicit.filter((r) => r.polarity > 0).length
-  const neg = activeExplicit.filter((r) => r.polarity < 0).length
-  const uncertainRows = activeExplicit.filter((r) => r.uncertain).length
-  const currentRows = activeExplicit.filter((r) => r.currentCorrection === true && !r.uncertain && r.polarity < 0)
-  const distinct = new Set(activeExplicit.map((r) => r.id)).size
+  const activeFresh = explicitRows.filter((r) => r.fresh && !r.superseded)
+  const activeStale = explicitRows.filter((r) => !r.fresh && !r.superseded)
+  const pos = activeFresh.filter((r) => r.polarity > 0).length
+  const neg = activeFresh.filter((r) => r.polarity < 0).length
+  const uncertainRows = activeFresh.filter((r) => r.uncertain).length
+  const currentRows = activeFresh.filter((r) => r.currentCorrection === true && !r.uncertain && r.polarity < 0)
+  const distinct = new Set(activeFresh.map((r) => r.id)).size
+  const stalePos = activeStale.filter((r) => r.polarity > 0).length
+  const staleNeg = activeStale.filter((r) => r.polarity < 0).length
+  const staleUncertainRows = activeStale.filter((r) => r.uncertain).length
+  const staleDistinct = new Set(activeStale.map((r) => r.id)).size
   const isCurrent = currentRows.length > 0 && uncertainRows === 0 && pos === 0
   let explicitState = null
-  if (explicitRows.length) {
+  if (activeFresh.length) {
     explicitState = 'tentative'
     if (isCurrent) explicitState = 'current'
     else if (pos > 0 && neg > 0) explicitState = 'conflict'
     else if (uncertainRows > 0) explicitState = 'tentative'
     else if (distinct >= 2 && (pos > 0 || neg > 0)) explicitState = 'formed'
     else if (distinct >= 2) explicitState = 'formed'
+  } else if (activeStale.length) {
+    explicitState = 'stale'
   }
   let state = explicitState
   if (!state) {
@@ -561,7 +588,7 @@ function summarize (group, allItems, now) {
     else if (legacyRows.length) state = 'legacy'
   }
   if (!state) return null
-  const activeRows = explicitState ? activeExplicit : (state === 'temporary' ? tempRows : state === 'speculative' ? inferredRows : legacyRows)
+  const activeRows = explicitState === 'stale' ? activeStale : explicitState ? activeFresh : (state === 'temporary' ? tempRows : state === 'speculative' ? inferredRows : legacyRows)
   const latest = explicitState && isCurrent ? currentRows[currentRows.length - 1] : activeRows[activeRows.length - 1]
   const first = activeRows[0]
   const otherSigns = explicitState ? null : distinctSigns(activeRows)
@@ -573,15 +600,23 @@ function summarize (group, allItems, now) {
   for (const label of concepts) if (!cues.includes(label) && cues.length < 6) cues.push(label)
   return {
     state,
-    count: activeRows.length,
-    distinct: explicitState ? distinct : new Set(activeRows.map((r) => r.id)).size,
-    uncertain: explicitState ? uncertainRows > 0 : otherSigns.uncertain,
-    polarity: explicitState ? (isCurrent ? currentRows[currentRows.length - 1].polarity : (uncertainRows > 0 ? 0 : (pos > 0 && neg === 0 ? 1 : (neg > 0 && pos === 0 ? -1 : 0)))) : otherSigns.polarity,
+    count: state === 'stale' ? activeStale.length : explicitState ? activeFresh.length : activeRows.length,
+    distinct: explicitState === 'stale' ? staleDistinct : explicitState ? distinct : new Set(activeRows.map((r) => r.id)).size,
+    staleCount: activeStale.length,
+    uncertain: explicitState ? (explicitState === 'stale' ? staleUncertainRows > 0 : uncertainRows > 0) : otherSigns.uncertain,
+    polarity: explicitState
+      ? (isCurrent ? currentRows[currentRows.length - 1].polarity
+        : explicitState === 'stale'
+          ? (staleUncertainRows > 0 ? 0 : (stalePos > 0 && staleNeg === 0 ? 1 : (staleNeg > 0 && stalePos === 0 ? -1 : 0)))
+          : (uncertainRows > 0 ? 0 : (pos > 0 && neg === 0 ? 1 : (neg > 0 && pos === 0 ? -1 : 0))))
+      : otherSigns.polarity,
     firstDate: first.date,
     lastDate: latest.date,
     text: latest.text,
-    counts: { explicit: activeExplicit.length, temporary: tempRows.length, inferred: inferredRows.length, legacy: legacyRows.length },
+    // Stable counts cover fresh explicit rows only; stale rows are auxiliary.
+    counts: { explicit: activeFresh.length, temporary: tempRows.length, inferred: inferredRows.length, legacy: legacyRows.length },
     rows: allRows.map((r) => ({ date: r.date, text: r.text, polarity: r.polarity, uncertain: !!r.uncertain, superseded: r.superseded === true, kind: r.kind,
+      ...(r.kind === 'explicit' ? { stale: r.fresh !== true } : {}),
       ...(r.kind === 'temporary' ? { expiresAt: r.expiresAt } : {}) })),
     cues,
     concepts,
@@ -603,7 +638,9 @@ function formatAuxRows (rows) {
 }
 
 function formatTheme (theme, now) {
-  const activeRows = theme.rows.filter((r) => r.kind === 'explicit' && !r.superseded)
+  const freshRows = theme.rows.filter((r) => r.kind === 'explicit' && !r.superseded && r.stale === false)
+  const staleRows = theme.rows.filter((r) => r.kind === 'explicit' && r.stale === true && !r.superseded)
+  const activeRows = theme.state === 'stale' ? staleRows : freshRows
   const range = theme.firstDate === theme.lastDate ? theme.firstDate : (theme.firstDate + '~' + theme.lastDate)
   if (theme.state === 'temporary') {
     const temps = theme.rows.filter((r) => r.kind === 'temporary')
@@ -617,7 +654,9 @@ function formatTheme (theme, now) {
     return '- [旧记录·未核实] ' + formatAuxRows(theme.rows.filter((r) => r.kind === 'legacy')) + '（' + theme.lastDate + '）'
   }
   let primary = ''
-  if (theme.state === 'current') {
+  if (theme.state === 'stale') {
+    primary = '- [待复验·有限参考] ' + formatAuxRows(staleRows) + '（' + range + '）'
+  } else if (theme.state === 'current') {
     const evidence = []
     for (const r of activeRows) if (!evidence.includes(r.text)) evidence.push(r.text)
     primary = '- [当前·不喜欢] ' + evidence.join(' / ').slice(0, 72) + '（' + range + '）'
@@ -634,9 +673,14 @@ function formatTheme (theme, now) {
   const temps = theme.rows.filter((r) => r.kind === 'temporary')
   const inferred = theme.rows.filter((r) => r.kind === 'inferred')
   const legacy = theme.rows.filter((r) => r.kind === 'legacy')
+  const stale = theme.rows.filter((r) => r.kind === 'explicit' && r.stale === true && !r.superseded)
   if (temps.length) {
     const until = formatExpiry(Math.min(...temps.map((r) => r.expiresAt)), now)
     aux.push('- [短期状态·别当长期] ' + formatAuxRows(temps) + '（有效至 ' + until + '，临时）')
+  }
+  if (stale.length && theme.state !== 'stale') {
+    const staleRange = stale[0].date === stale[stale.length - 1].date ? stale[0].date : (stale[0].date + '~' + stale[stale.length - 1].date)
+    aux.push('- [待复验·有限参考] ' + formatAuxRows(stale) + '（' + staleRange + '）')
   }
   if (inferred.length) aux.push('- [只是推测·未核实] ' + formatAuxRows(inferred) + '（' + theme.lastDate + '）')
   if (legacy.length) aux.push('- [旧记录·未核实] ' + formatAuxRows(legacy) + '（' + theme.lastDate + '）')
@@ -650,7 +694,7 @@ function formatTheme (theme, now) {
 function reminderState (theme, now) {
   const state = theme && theme.state
   if (state === 'current' || state === 'conflict' || state === 'temporary') return state
-  if (state === 'formed' || state === 'tentative') {
+  if (state === 'formed' || state === 'tentative' || state === 'stale') {
     const activeTemporary = Array.isArray(theme.rows) && theme.rows.some((r) => r && r.kind === 'temporary' && Number.isFinite(r.expiresAt) && r.expiresAt > now)
     if (activeTemporary) return 'temporary'
   }
@@ -673,7 +717,7 @@ function relevantHint (themes, userText, now = Date.now()) {
     const hits = lexical + conceptual
     return { t, hits, state: reminderState(t, now) }
   }).filter((x) => x.hits > 0).sort((a, b) => {
-    const rank = { current: 7, conflict: 6, temporary: 5, formed: 4, tentative: 3, speculative: 2, legacy: 1 }
+    const rank = { current: 8, conflict: 7, temporary: 6, formed: 5, tentative: 4, stale: 3, speculative: 2, legacy: 1 }
     return (rank[b.state] - rank[a.state]) || (b.hits - a.hits)
   }).slice(0, 2)
   if (!scored.length) return ''
@@ -684,6 +728,7 @@ function relevantHint (themes, userText, now = Date.now()) {
     else if (state === 'conflict') parts.push('关于这条他给过相反说法，先别当定论，自然确认一下')
     else if (state === 'temporary') parts.push('这是他此刻的短期状态、只在有限时间内有效，自然照顾一下就好，别当成长期认识或定论')
     else if (state === 'formed') parts.push('可以自然顾及这条已经形成的观察（但允许他哪天改主意）')
+    else if (state === 'stale') parts.push('这条印象有一阵子没再确认了，已待复验，只能当有限参考，别直接当成他现在的样子，合适时自然问一句或按他此刻的说法理解')
     else if (state === 'speculative') parts.push('这只是你自己的推测、还没被明确证实，别当定论，也别专门提起')
     else if (state === 'legacy') parts.push('这只是旧档案里没核实的记录，别当定论，也别专门提起')
     else if (t.uncertain) parts.push('关于这条你还没把握，别当定论，也别专门提起')
@@ -750,6 +795,7 @@ function clusterGroups (items, now = Date.now()) {
         text: entry.text,
         id: entry.id,
         kind: entry.kind,
+        ...(entry.kind === 'explicit' && entry.observedAt !== undefined ? { observedAt: entry.observedAt } : {}),
         ...(entry.kind === 'temporary' ? { expiresAt: entry.expiresAt } : {}),
         polarity: m.polarity,
         uncertain: m.uncertain,
@@ -778,6 +824,7 @@ function clusterGroups (items, now = Date.now()) {
       text: entry.text,
       id: entry.id,
       kind: entry.kind,
+      ...(entry.kind === 'explicit' && entry.observedAt !== undefined ? { observedAt: entry.observedAt } : {}),
       ...(entry.kind === 'temporary' ? { expiresAt: entry.expiresAt } : {}),
       polarity: entry.polarity,
       uncertain: entry.uncertain,
@@ -796,4 +843,4 @@ function clusterGroups (items, now = Date.now()) {
   return rawThemes.map((g) => summarize(g, items, now)).filter(Boolean)
 }
 
-module.exports = { build, bigrams, polarityOf, analyzePolarity, splitClauses, attributeThemes, clusterGroups, validItems, topicCues, topicSignals, topicDetails, BLOCK_LIMIT, HINT_LIMIT }
+module.exports = { build, bigrams, polarityOf, analyzePolarity, splitClauses, attributeThemes, clusterGroups, validItems, topicCues, topicSignals, topicDetails, BLOCK_LIMIT, HINT_LIMIT, FRESH_WINDOW_MS }

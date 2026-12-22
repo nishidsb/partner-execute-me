@@ -530,7 +530,7 @@ function lastSaidAt (o) {
  * 所有判定都从 ctx 注入（这一层不认识 index 的模块），规则直判不掷骰。
  * @param {object} cand 候选
  * @param {{now, hushAllows, sleepQuiet, displeasure, lastUserAt, talkExclMs,
- *          lastSaidAt, gapMs, greetExclMs, lastGreetAt}} ctx
+ *          lastSaidAt, gapMs, greetExclMs, lastGreetAt, greetingPref}} ctx
  * @returns {{ok:boolean, why:string}}
  */
 function decide (cand, ctx) {
@@ -547,6 +547,12 @@ function decide (cand, ctx) {
   const d = Number(k.displeasure) || 0
   if (!funcKind && d >= 0.75) return { ok: false, why: 'displeasure' }
   if (c.kind === 'back') {
+    // Explicit user greeting preference shares this single welcome decision
+    // entry instead of opening a second scheduler. less retires this candidate
+    // (no catch-up); more only shortens the existing welcome gap and never
+    // bypasses higher-priority presence, quiet, negative-feedback or mutual-exclusion gates.
+    const gp = k.greetingPref && typeof k.greetingPref === 'object' ? k.greetingPref : null
+    if (gp && gp.level === 'less') return { ok: false, why: 'pref-less' }
     // 他 5 分钟内还在打字/说话——人就在电脑前，不存在「欢迎回来」
     const lu = Number(k.lastUserAt) || 0
     if (lu && now - lu < (Number(k.talkExclMs) || 5 * 60e3)) return { ok: false, why: 'just-talked' }
@@ -555,7 +561,13 @@ function decide (cand, ctx) {
     const act = Number((c.data && c.data.actAgeMs) || 0)
     if (awayMs && awayMs < BACK_MIN_MS && !(act && act < 60 * 60e3)) return { ok: false, why: 'too-short' }
     const last = Number(k.lastSaidAt) || 0
-    if (last && now - last < (Number(k.gapMs) || GAP_MS.back)) return { ok: false, why: 'welcome-gap' }
+    let welcomeGap = Number(k.gapMs) || GAP_MS.back
+    if (gp && gp.level === 'more') {
+      const raw = Number(gp.mult)
+      const factor = Number.isFinite(raw) && raw > 0 ? Math.min(1, raw) : 0.6
+      welcomeGap *= factor
+    }
+    if (last && now - last < welcomeGap) return { ok: false, why: 'welcome-gap' }
     // 0.54.4 问候互斥：watch 的时间观念链刚问候过，这句让位（防同一分钟内两次早上好）
     const lg = Number(k.lastGreetAt) || 0
     if (lg && now - lg < (Number(k.greetExclMs) || 10 * 60e3)) return { ok: false, why: 'greet-exclusive' }
