@@ -52,10 +52,10 @@ const SUSTAIN_RE = /(以后|最近|这阵子|这几天|这段时间|工作时|�
 /* 明确未来/习惯性要求视为持续到用户改口；短期措辞仍走 60 天过期。 */
 const DURABLE_RE = /(以后|往后|今后|长期|一直|始终|总是|每次|平时|一般)/u
 const TEMPORARY_RE = /(最近|这阵子|这几天|这段时间)/u
-/* 工作的场景词 */
-const WORK_RE = /(工作|上班|办公|加班|开会|写代码|赶工|忙的?时候|做事的时候)/u
-/* 休息的场景词 */
-const LEISURE_RE = /(休息|下班|放假|周末|玩的时候|闲着|摸鱼|睡前)/u
+/* 工作的场景词：只认明确时间语境，不把话题里的裸“工作”当工作时段 */
+const WORK_RE = /(工作(?:的)?时候|工作时|上班(?:的)?时候|上班时|在(?:工作|上班|忙)|办公|加班|开会|写代码|赶工|忙的?时候|做事的时候)/u
+/* 休息的场景词：明确时间语境优先于话题词 */
+const LEISURE_RE = /(休息(?:的)?时候|休息时|下班|放假|周末|玩的时候|闲着|摸鱼|睡前)/u
 /* 引述别人的话：不是他对角色的要求 */
 const QUOTE_RE = /(他说|她说|他们说|别人说|同事说|朋友说|我妈说|我爸说|老板说|有人跟我说|他让我|她让我)/u
 /* 假设/反问：不落成长期偏好 */
@@ -64,6 +64,8 @@ const HYPOTHETICAL_RE = /(如果|假如|要是|万一|假设)[^。！？]{0,24}(
 const CORRECT_RE = /(其实|不过|话说回来|刚刚|刚才|前面|说错|收回|改一下)/u
 /* 撤销 */
 const REVOKE_RE = /(算了|当我没说过|当我没说|取消|撤销|恢复(以前|原来|之前)?那样|改回(以前|原来|之前)?)/u
+/* 忙/换题/当下停止：不是对长期相处规则的纠正或撤销 */
+const TRANSIENT_RE = /(换题|换个话题|别问了|别追|别说了|闭嘴|别吵|安静|先别|我(?:有点|在)?忙|停一下)/u
 
 /* 提取规则：祈使 + 对象。顺序即优先级。 */
 const RULES = [
@@ -71,6 +73,7 @@ const RULES = [
   { re: /(不要|别|不用|别再)[^，。！？]{0,4}(少|减少|降低)[^，。！？]{0,6}(提醒|打扰|催我|叫我|弹窗)/u, scope: 'nudge', action: 'more', why: '别减少提醒' },
   { re: /(别|不要|不用|少|减少)[^，。！？]{0,8}(提醒|打扰|催我|叫我|弹窗)/u, scope: 'nudge', action: 'less', why: '少提醒' },
   { re: /(提醒|打扰|催)[^，。！？]{0,6}(少一点|少些|少来|别来|不要)/u, scope: 'nudge', action: 'less', why: '少提醒' },
+  { re: /(多提醒|多催|多找我)/u, scope: 'nudge', action: 'more', why: '多提醒' },
   { re: /(提醒|叫我|找我)[^，。！？]{0,4}(多一点|勤一点|频繁一点)/u, scope: 'nudge', action: 'more', why: '多提醒' },
   { re: /(别|不要|少)[^，。！？]{0,6}(问|追问|盘问|打听)/u, scope: 'question', action: 'less', why: '少追问' },
   { re: /(多问|追问多|多关心我)/u, scope: 'question', action: 'more', why: '多问一点' },
@@ -125,8 +128,8 @@ function sceneOf (o) {
 }
 
 function sceneFromText (t) {
-  if (WORK_RE.test(t)) return 'work'
   if (LEISURE_RE.test(t)) return 'leisure'
+  if (WORK_RE.test(t)) return 'work'
   return 'any'
 }
 
@@ -167,7 +170,7 @@ function extract (text, ctx) {
   const out = []
 
   /* 撤销：只作用于「最近改过的那一条」，避免一句话把所有偏好清空 */
-  if (REVOKE_RE.test(t) && !/(少|多)/.test(t)) {
+  if (REVOKE_RE.test(t) && !/(少|多)/.test(t) && !TRANSIENT_RE.test(t)) {
     const last = live.slice().sort((a, b) => num(b.at) - num(a.at))[0]
     if (last) {
       out.push({
@@ -184,7 +187,8 @@ function extract (text, ctx) {
   }
 
   /* 纠正：「其实你可以多说一点」——短句、没有场景词，但有明确方向 + 刚才那条同面偏好 */
-  const isCorrection = CORRECT_RE.test(t) || (!sustained && !sceneFromText(t).match(/^(work|leisure)$/) && live.length > 0 && t.length <= 24)
+  const isCorrection = CORRECT_RE.test(t) ||
+    (!sustained && !TRANSIENT_RE.test(t) && !sceneFromText(t).match(/^(work|leisure)$/) && live.length > 0 && t.length <= 24)
   let target = null
   for (const r of RULES) {
     if (!r.re.test(t)) continue
