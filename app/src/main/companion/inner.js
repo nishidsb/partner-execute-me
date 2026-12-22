@@ -214,15 +214,46 @@ function noteNarration (text, meta) {
  *  开头和内容几乎原样又讲了一遍——回复链的镜子里从来没有她自己的回复
  *  （say/narration 60 字截断，回复给 160 字，开头+正文判断都够用）。 */
 const VOICE_SLICE = { default: 60, reply: 160 }
+/* 事件按本地日落盘，但防复读窗口是跨越零点的真实时长。只回看窗口需要覆盖的
+   最近两个本地日（现有调用最大 24h；无窗口取昨天+今天），不扫描全部历史。 */
+const MAX_VOICE_DAYS = 2
+function voiceDays (now, since) {
+  const out = []
+  const cursor = new Date(now)
+  let floor = ''
+  if (since) floor = self.dateStr(since)
+  else {
+    cursor.setDate(cursor.getDate() - 1)
+    floor = self.dateStr(cursor.getTime())
+    cursor.setTime(now)
+  }
+  while (out.length < MAX_VOICE_DAYS) {
+    const key = self.dateStr(cursor.getTime())
+    out.unshift(key)
+    if (key === floor) break
+    const before = key
+    cursor.setDate(cursor.getDate() - 1)
+    if (self.dateStr(cursor.getTime()) === before) break
+  }
+  return out
+}
 function recentVoices (n, sinceMs) {
   if (!ctx.wsDir) return []
   try {
     // 0.46.42 可选时间窗（毫秒）：复读闸/提示词镜子只要最近一段时间的，
     // 事件文件跨天留存，无界取「最近 8 句」在话说得少的下午能横跨几小时
-    const since = Number(sinceMs) > 0 ? Date.now() - Number(sinceMs) : 0
-    const list = self.readEvents(ctx.wsDir)
+    const now = Date.now()
+    const since = Number(sinceMs) > 0 ? now - Number(sinceMs) : 0
+    const events = []
+    for (const day of voiceDays(now, since)) {
+      try {
+        for (const row of self.readEvents(ctx.wsDir, day)) events.push(row)
+      } catch { }
+    }
+    events.sort((a, b) => (Number(a && a.t) || 0) - (Number(b && b.t) || 0))
+    const list = events
       .filter((e) => e && (e.kind === self.SAY || e.kind === self.NARRATION || e.kind === 'reply') && e.text)
-      .filter((e) => (Number(e.t) || 0) <= Date.now() && (!since || (Number(e.t) || 0) >= since))
+      .filter((e) => (Number(e.t) || 0) <= now && (!since || (Number(e.t) || 0) >= since))
     const k = Number(n)
     return (k > 0 ? list.slice(-k) : list)
       .map((e) => String(e.text).replace(/\s+/g, ' ').slice(0, VOICE_SLICE[e.kind] || VOICE_SLICE.default))
