@@ -766,3 +766,84 @@ test('H1.4 production host → real Session request: interleaved evidence yields
     assert.equal(afterMessages.at(-1).role, 'user')
   } finally { mod.setLifeBlocks(null) }
 })
+
+test('H1.4 F01: an explicit past-to-current correction with an omitted object cannot form the obsolete positive preference', async (t) => {
+  const w = world(t)
+  const first = '他喜欢喝咖啡'
+  const correction = '他以前喜欢喝咖啡，现在不喜欢了'
+  assert.equal(w.apply({ note: first }).ok, true)
+  assert.equal(w.apply({ note: correction }).ok, true)
+
+  const attributed = relation.attributeThemes(correction).memberships.find((m) => m.conceptId === 'coffee')
+  assert.ok(attributed, 'correction still retains the source object')
+  assert.equal(attributed.polarity, -1, JSON.stringify(attributed))
+  assert.equal(attributed.uncertain, false, JSON.stringify(attributed))
+
+  const out = relation.build({ wsDir: w.ws, roleId: w.role, userText: '要喝咖啡吗？', memory })
+  const coffee = out.themes.find((x) => x.conceptIds.includes('coffee'))
+  assert.ok(coffee, JSON.stringify(out.themes))
+  assert.notEqual(coffee.state, 'formed', JSON.stringify(coffee))
+  assert.deepEqual(new Set(coffee.rows.map((r) => r.polarity)), new Set([1, -1]))
+  assert.ok(!out.block.includes('[已形成·2次]'), out.block)
+  assert.ok(!out.hint.includes('已经形成'), out.hint)
+  assert.ok(out.block.includes(correction), out.block)
+
+  // Follow the production path and inspect the actual provider request. The
+  // next request must preserve the source and correction while withholding the
+  // old formed-positive reminder.
+  const host = productionHost(w)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryza-h14-f01-wire-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const config = await imp('config.js')
+  config.initDataDir(dir)
+  config.getConfig().provider = { type: 'mock', model: 'mock' }
+  config.getConfig().languageGuard = false
+  const mod = await imp('core/session.js')
+  mod.setLifeBlocks(host.life)
+  try {
+    const session = new mod.Session({ id: w.role, name: '莱莎', persona: '你是莱莎，记得相处中的观察。', systemPrompt: '', systemReplace: false, worldInfo: [] })
+    const requests = []
+    session.provider.chat = async (request) => {
+      requests.push(structuredClone(request.messages))
+      return { content: '那先不急着喝。', toolCalls: [] }
+    }
+    await session.send('要喝咖啡吗？')
+    assert.equal(requests.length, 1)
+    const system = requests[0][0].content
+    assert.ok(system.includes(correction), system)
+    assert.ok(!system.includes('[已形成·2次]'), system)
+    assert.ok(!system.includes('可以自然顾及这条已经形成'), system)
+    assert.ok(system.includes('[待确认·相反]'), system)
+    assert.equal(requests[0].at(-1).role, 'user')
+  } finally { mod.setLifeBlocks(null) }
+})
+
+test('H1.4 F01 paired controls: current agreement still forms and explicit opposition still conflicts', () => {
+  const changedSubject = relation.attributeThemes('他喜欢喝咖啡，她现在不喜欢了').memberships.find((m) => m.conceptId === 'coffee')
+  assert.ok(changedSubject && changedSubject.polarity === 1 && changedSubject.uncertain === false, JSON.stringify(changedSubject))
+  const prefixedSubject = relation.attributeThemes('他喜欢喝咖啡，现在我不喜欢了').memberships.find((m) => m.conceptId === 'coffee')
+  assert.ok(prefixedSubject && prefixedSubject.polarity === 1 && prefixedSubject.uncertain === false, JSON.stringify(prefixedSubject))
+  const conditional = relation.attributeThemes('他喜欢喝咖啡，工作时不喜欢了').memberships.find((m) => m.conceptId === 'coffee')
+  assert.ok(conditional && conditional.polarity === 1 && conditional.uncertain === false, JSON.stringify(conditional))
+  const uncertainCorrection = relation.clusterGroups([
+    { id: 'a', date: '2026-12-20', text: '他喜欢喝咖啡' },
+    { id: 'b', date: '2026-12-20', text: '他以前喜欢喝咖啡，现在可能不喜欢了' }
+  ]).find((x) => x.conceptIds.includes('coffee'))
+  assert.ok(uncertainCorrection && uncertainCorrection.state === 'tentative', JSON.stringify(uncertainCorrection))
+  assert.ok(uncertainCorrection.rows.some((r) => r.uncertain), JSON.stringify(uncertainCorrection))
+
+  const positive = [
+    { id: 'a', date: '2026-12-20', text: '他喜欢喝咖啡' },
+    { id: 'b', date: '2026-12-20', text: '他现在喜欢喝咖啡' }
+  ]
+  const formed = relation.clusterGroups(positive).find((x) => x.conceptIds.includes('coffee'))
+  assert.ok(formed && formed.state === 'formed', JSON.stringify(formed))
+  assert.deepEqual(formed.rows.map((r) => r.polarity), [1, 1])
+
+  const conflict = relation.clusterGroups([
+    { id: 'a', date: '2026-12-20', text: '他喜欢喝咖啡' },
+    { id: 'b', date: '2026-12-20', text: '他讨厌喝咖啡' }
+  ]).find((x) => x.conceptIds.includes('coffee'))
+  assert.ok(conflict && conflict.state === 'conflict', JSON.stringify(conflict))
+  assert.deepEqual(new Set(conflict.rows.map((r) => r.polarity)), new Set([1, -1]))
+})

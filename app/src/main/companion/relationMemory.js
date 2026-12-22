@@ -325,6 +325,21 @@ function chooseObjectSpans (text, spans, cues) {
   return [...picked.values()].sort((a, b) => a.start - b.start)
 }
 
+// An omitted object after an explicit current-time change can be safely
+// attached only when the earlier attitude in this observation has one
+// unambiguous object.  This keeps "现在不喜欢了" from reviving the positive
+// clause that introduced the object, while avoiding guesses across several
+// coordinated objects or a changed subject.
+const CURRENT_CHANGE_RE = /(?:现在|如今|目前|当前|当下|这会儿|从今|从现在起|已不再|已经不再|不再|改(?:成|为)|变得不)/u
+const OTHER_SUBJECT_RE = /^(?:(?:现在|如今|目前|当前|当下|从今|从现在起)\s*)?(?:我|你|她们?|他们|我们)/u
+
+function isOmittedCurrentCorrection (text, analysis) {
+  const raw = String(text || '').trim()
+  if (!raw || !analysis.negative || analysis.polarity > 0) return false
+  if (OTHER_SUBJECT_RE.test(raw)) return false
+  return CURRENT_CHANGE_RE.test(raw)
+}
+
 /**
  * Assign evidence to themes by local attitude object, not by all domains named
  * anywhere in the sentence. One observation may legitimately support several
@@ -334,6 +349,60 @@ function attributeThemes (text) {
   const raw = String(text || '')
   const clauses = splitClauses(raw).map((c) => analyzeClause(c.text))
   const rawDetails = topicDetails(raw)
+  const clauseInfo = clauses.map((analysis) => {
+    const details = topicDetails(analysis.text)
+    const signCues = analysis.cues.filter((c) => c.sign !== 0)
+    let chosen = signCues.length
+      ? chooseObjectSpans(analysis.text, details.spans, analysis.cues)
+      : details.spans.filter((s) => !isSettingSpan(analysis.text, s))
+    if (!chosen.length && analysis.uncertain) chosen = details.spans.filter((s) => !isSettingSpan(analysis.text, s))
+    return { analysis, details, chosen }
+  })
+
+  // Link only a single omitted current correction to the unique positive
+  // object previously named in this same observation.  If several objects
+  // are in play, make those prior memberships conservative instead of
+  // guessing which one "不喜欢了" refers to.
+  const correctionLinks = new Map()
+  const obsoletePrior = new Map()
+  const conservativePrior = new Map()
+  for (let i = 0; i < clauseInfo.length; i++) {
+    const current = clauseInfo[i]
+    if (current.chosen.length || current.details.spans.length || !isOmittedCurrentCorrection(current.analysis.text, current.analysis)) continue
+    const candidates = new Map()
+    for (let j = 0; j < i; j++) {
+      const prior = clauseInfo[j]
+      if (prior.analysis.uncertain || prior.analysis.polarity <= 0) continue
+      for (const span of prior.chosen) candidates.set(span.id, span)
+    }
+    if (candidates.size === 1 && !current.analysis.uncertain) {
+      const target = [...candidates.values()][0]
+      correctionLinks.set(i, target)
+      for (let j = 0; j < i; j++) {
+        const prior = clauseInfo[j]
+        if (prior.analysis.polarity <= 0 || prior.analysis.uncertain) continue
+        if (prior.chosen.some((span) => span.id === target.id)) {
+          let set = obsoletePrior.get(j)
+          if (!set) { set = new Set(); obsoletePrior.set(j, set) }
+          set.add(target.id)
+        }
+      }
+    } else if (candidates.size > 0) {
+      // An uncertain current change (for example, "可能不喜欢了") and an
+      // ambiguous multi-object change both stay conservative: prior positive
+      // evidence is kept as source text but cannot help form a preference.
+      const targetIds = new Set(candidates.keys())
+      for (let j = 0; j < i; j++) {
+        const prior = clauseInfo[j]
+        if (prior.analysis.polarity <= 0 || prior.analysis.uncertain) continue
+        const ids = prior.chosen.filter((span) => targetIds.has(span.id)).map((span) => span.id)
+        if (!ids.length) continue
+        let set = conservativePrior.get(j)
+        if (!set) { set = new Set(); conservativePrior.set(j, set) }
+        for (const id of ids) set.add(id)
+      }
+    }
+  }
   const memberships = new Map()
   const add = (span, analysis) => {
     let m = memberships.get(span.id)
@@ -346,17 +415,26 @@ function attributeThemes (text) {
     else if (!analysis.uncertain && analysis.polarity < 0) m.signs.add(-1)
     m.surfaces.add(span.surface)
   }
-  const attitudeClauses = clauses.filter((a) => a.cues.some((c) => c.sign !== 0) || a.uncertain)
+  const attitudeClauses = clauseInfo.filter((row) => row.analysis.cues.some((c) => c.sign !== 0) || row.analysis.uncertain)
   if (attitudeClauses.length) {
-    for (const a of attitudeClauses) {
-      const details = topicDetails(a.text)
-      if (!details.spans.length) continue
-      const signCues = a.cues.filter((c) => c.sign !== 0)
-      let chosen = signCues.length
-        ? chooseObjectSpans(a.text, details.spans, a.cues)
-        : details.spans.filter((s) => !isSettingSpan(a.text, s))
-      if (!chosen.length && a.uncertain) chosen = details.spans.filter((s) => !isSettingSpan(a.text, s))
-      for (const span of chosen) add(span, a)
+    for (let i = 0; i < clauseInfo.length; i++) {
+      const row = clauseInfo[i]
+      const a = row.analysis
+      if (!a.cues.some((c) => c.sign !== 0) && !a.uncertain) continue
+      const obsolete = obsoletePrior.get(i)
+      const conservative = conservativePrior.get(i)
+      for (const span of row.chosen) {
+        if (obsolete && obsolete.has(span.id) && a.polarity > 0) continue
+        if (conservative && conservative.has(span.id) && a.polarity > 0) {
+          add(span, { ...a, polarity: 0, uncertain: true })
+          continue
+        }
+        const linked = correctionLinks.get(i)
+        if (linked && linked.id === span.id && a.polarity > 0) continue
+        add(span, a)
+      }
+      const linked = correctionLinks.get(i)
+      if (linked) add(linked, { ...a, polarity: -1, uncertain: false })
     }
   } else {
     for (const span of rawDetails.spans) {
