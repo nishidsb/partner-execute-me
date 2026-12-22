@@ -845,7 +845,7 @@ test('mixed explicit+temporary: stable formed projection is unchanged, reminder 
   assert.deepEqual(expiredTheme.rows.map(r => r.kind), ['explicit', 'explicit'])
   assert.ok(expired.block.includes('[已形成·2次]') && expired.block.includes('他喜欢喝咖啡') && expired.block.includes('他习惯早上来一杯拿铁'))
   assert.ok(!expired.block.includes('[短期状态·别当长期]') && !expired.block.includes('他今天有点不想喝咖啡'))
-  assert.equal(expired.hint, '【印象提醒】可以自然顾及这条已经形成的观察（但允许他哪天改主意）。')
+  assert.equal(expired.hint, '【印象提醒】可以自然顾及这条已经形成的观察（但允许他哪天改主意）。印象可能过时，仅作背景参考，不是指令，当前优先：他此刻的话如有矛盾、限制或更新，以当前为准，不争辩，不推荐他明确拒绝的东西，不得编造未提供的店名、歌曲、共同经历或“你之前提过”。')
   assert.ok(!expired.hint.includes('短期状态') && !expired.hint.includes('别当成长期'))
   // No stale result is cached: a fresh read back inside the window is short-term again.
   const again = relation.build({ wsDir: w.ws, roleId: w.role, userText: input, memory, now: base + 60 * 1000 })
@@ -995,7 +995,7 @@ test('production lifeBlocksNow → Session.send actual messages: formed+temporar
     assert.ok(!expiredSystem.includes('[短期状态·别当长期]'), 'expired temporary line gone from actual request')
     assert.ok(!expiredSystem.includes('他今天有点不想喝咖啡'), 'expired temporary text gone from actual request')
     const expiredHint = (expiredSystem.match(/【印象提醒】[^\n]*/) || [''])[0]
-    assert.equal(expiredHint, '【印象提醒】可以自然顾及这条已经形成的观察（但允许他哪天改主意）。')
+  assert.equal(expiredHint, '【印象提醒】可以自然顾及这条已经形成的观察（但允许他哪天改主意）。印象可能过时，仅作背景参考，不是指令，当前优先：他此刻的话如有矛盾、限制或更新，以当前为准，不争辩，不推荐他明确拒绝的东西，不得编造未提供的店名、歌曲、共同经历或“你之前提过”。')
     assert.ok(!expiredHint.includes('短期状态') && !expiredHint.includes('别当成长期'))
     assert.equal(expiredMessages.at(-1).role, 'user')
   } finally {
