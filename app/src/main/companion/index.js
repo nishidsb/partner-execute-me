@@ -3727,16 +3727,23 @@ function nudgeOnUser (text, opts = {}) {
 /** 0.22.0 补丁⑦：聊天真入口（assistant:send）通知主人开口——黏人计时清零 + 自我层事件。
  *  原来这两笔都挂在 companion:send 上，0.21 重构后聊天走 assistant:send，旧通道成了死路，
  *  主人明明一直在说话她还在喊「971 分钟没回我」（2026-10-27 实测踩中）。 */
-function noteInteractionPreference (text) {
+function noteInteractionPreference (text, workspace) {
   const instruction = require('../../shared/memoryRevision.cjs').currentInstruction(String(text || '').trim())
-  if (!instruction || /^[「“"『>]/.test(instruction)) return
-  const pref = require('./interactionPref'), stored = pref.load(curWsDir)
-  if (!stored.ok) return
-  for (const item of pref.extract(instruction, { items: stored.items, now: Date.now() })) {
-    const latest = pref.currentOf(curWsDir, item.scope, Date.now(), item.scene)
-    if (latest?.evidence === item.evidence && latest.action === item.action) continue
-    pref.apply(curWsDir, item, { now: Date.now(), source: 'user:desktop' })
+  const ws = String(workspace || curWsDir || '')
+  const out = { workspace: ws, items: [], loadError: '' }
+  if (!instruction || /^[「“"『>]/.test(instruction)) return out
+  const pref = require('./interactionPref'), stored = pref.load(ws)
+  if (!stored.ok) { out.loadError = stored.error || stored.reason || ''; return out }
+  const now = Date.now()
+  for (const item of pref.extract(instruction, { items: stored.items, now })) {
+    const latest = pref.currentOf(ws, item.scope, now, item.scene)
+    if (latest?.evidence === item.evidence && latest.action === item.action) {
+      out.items.push({ item, receipt: { ok: true, committed: false, skipped: true, unchanged: true } })
+      continue
+    }
+    out.items.push({ item, receipt: pref.apply(ws, item, { now, source: 'user:desktop' }) })
   }
+  return out
 }
 
 function noteOwnActivityIntent (text) {
@@ -3764,11 +3771,12 @@ function noteOwnActivityIntent (text) {
 }
 
 function onUserSpoke (text, opts) {
+  let prefReceipt = null
   require('./inferBus').singleton.cancelBackground('user-talking')
   try { autonomyInst?.pause() } catch { }
   try { stageInst?.invalidate('user-talking') } catch { }
   try { noteOwnActivityIntent(text) } catch { }
-  try { noteInteractionPreference(text) } catch { }
+  try { prefReceipt = noteInteractionPreference(text, opts && opts.workspace) } catch { }
   cancelSpeech('user-spoke')
   // 0.94.0（T 线二）：他正在做的事入账（煮饭/吃饭/回来……阶段理解，回来≠完成）。
   // 渠道跟句走：桌面=他在电脑前，im=手机/外部消息（不能独自证明回到电脑前）。
@@ -3854,6 +3862,7 @@ function onUserSpoke (text, opts) {
     const n = require('./returnEvents').cancel(expression, 'user-spoke')
     if (n) log('[expression] 他开口了 → 撤销 ' + n + ' 条在途欢迎候选')
   } catch { }
+  return prefReceipt
 }
 
 /** 最近几条对话（给语义判读器当语境：单句歧义大，反话尤其需要上下文） */

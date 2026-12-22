@@ -174,6 +174,7 @@ function extract (text, ctx) {
         scope: last.scope,
         action: 'reset',
         scene: last.scene || 'any',
+        retention: retentionOf(last),
         label: (SCOPES[last.scope] || last.scope) + '：恢复默认',
         evidence: t.slice(0, 80),
         why: '撤销'
@@ -253,7 +254,15 @@ function save (ws, st, options = {}) {
     return fail('ledger-changed', '相处偏好已被更新，本次未覆盖新记录')
   }
   const io = options.fsApi || fs
-  const items = st.items.slice(-MAX_ITEMS)
+  const now = num(options.now) || Date.now()
+  // Keep every still-active preference (durable baseline, temporary overlay,
+  // reset) ahead of inactive history; only the oldest inactive rows are trimmed.
+  const indexed = st.items.map((item, index) => ({ item, index }))
+  const keep = new Set(indexed.filter(x => activeAt(x.item, now))
+    .sort((a, b) => num(b.item.at) - num(a.item.at) || b.index - a.index)
+    .slice(0, MAX_ITEMS).map(x => x.index))
+  for (let i = indexed.length - 1; i >= 0 && keep.size < MAX_ITEMS; i--) keep.add(i)
+  const items = indexed.filter(x => keep.has(x.index)).map(x => x.item)
   let tempFile = ''
   try {
     io.mkdirSync(path.dirname(f), { recursive: true })
@@ -285,7 +294,9 @@ function apply (ws, item, o) {
   }
   const scene = SCENES[item.scene] ? item.scene : 'any'
   const action = ['more', 'reset'].includes(item.action) ? item.action : 'less'
-  const retention = item.retention === 'until-superseded' ? 'until-superseded' : 'temporary'
+  const retention = item.retention === 'until-superseded' || (action === 'reset' && item.retention !== 'temporary')
+    ? 'until-superseded'
+    : 'temporary'
   const rec = {
     id: newId(now),
     scope: String(item.scope || ''),
@@ -311,10 +322,16 @@ function apply (ws, item, o) {
     if (!overlap) continue
     // A temporary request is an overlay on an explicit durable baseline. Once
     // the overlay expires, the earlier preference becomes effective again.
-    if (action !== 'reset' && retention === 'temporary' && retentionOf(old) === 'until-superseded') continue
+    if (retention === 'temporary' && retentionOf(old) === 'until-superseded') continue
     old.supersededBy = rec.id
     old.supersededAt = now
     superseded = old
+  }
+  if (action === 'reset' && retention === 'temporary') {
+    // Revoking a temporary overlay restores whatever was underneath; the
+    // reset is kept as history but must not mask an active durable baseline.
+    rec.supersededBy = 'revoked-temporary'
+    rec.supersededAt = now
   }
   candidate.items.push(rec)
   const saved = save(ws, candidate, opt)

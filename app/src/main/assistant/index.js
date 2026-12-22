@@ -823,7 +823,8 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
   // 安静回应模式下，攒着的互动在主人开口这一刻先注入，让她「一起回应」
   try { if (touchBuf.length) flushTouch() } catch { }
   // 0.22.0 补丁⑦：主人开口 → 黏人计时清零 + 自我层事件（不调用会在她眼里永远是「主人没理我」）
-  try { require('../companion').onUserSpoke(t, { channel }) } catch { }
+  let prefReceipt = null
+  try { prefReceipt = require('../companion').onUserSpoke(t, { channel, workspace: turnScope.workspace }) } catch { }
   // 0.71.2 许愿直感：主人消息里点名了眼神/姿态（偷瞄/抬头看/低头/打盹…）→ 立刻演，
   // 不等模型配合（她 200 条历史全是【…】舞台指示惯性，[action:] 教了也不嵌——
   // 聊到就做必须走用户消息这条确定性输入）。manual:true 豁免动作闸（主人点播）。
@@ -954,13 +955,17 @@ async function handleSend (_e, text, images, voice, channel = 'desktop') {
   try {
     const pref = require('../companion/interactionPref')
     const ws = turnScope.workspace
+    const early = typeof prefReceipt !== 'undefined' && prefReceipt && prefReceipt.workspace === ws ? prefReceipt : null
     const storedPrefs = pref.load(ws)
-    const got = pref.extract(t, { items: storedPrefs.items, now: Date.now() })
+    const got = early ? early.items.map(x => x.item) : pref.extract(t, { items: storedPrefs.items, now: Date.now() })
+    const receipts = early ? early.items.map(x => x.receipt || {}) : got.map(it => pref.apply(ws, it, { source: 'chat', now: Date.now() }))
     const failedPrefScopes = new Set()
     const committedPrefs = []
-    for (const it of got) {
-      const receipt = pref.apply(ws, it, { source: 'chat', now: Date.now() })
-      if (receipt.ok && receipt.committed) committedPrefs.push(it)
+    for (let i = 0; i < got.length; i++) {
+      const it = got[i], receipt = receipts[i] || {}
+      if (receipt.ok && (receipt.committed || receipt.skipped || receipt.unchanged)) {
+        if (receipt.committed) committedPrefs.push(it)
+      }
       else {
         failedPrefScopes.add(it.scope)
         log('[chat] 相处偏好未保存: ' + it.label + '（' + (receipt.error || '保存未确认') + '）')
